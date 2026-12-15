@@ -627,7 +627,8 @@ nothing would ever end, and Stop could not end it either.
 - **A turn's opening is on disk first.** Its `turnStarted` and its prompt (the user's message
   or the agent messages) are fsynced in the journal: one fsync per turn. On restart, a turn the
   journal shows started and not ended is reconciled like a running one, even if the runtime
-  file lost it. A definite "none" ends it as interrupted and expires its pending harness
+  file lost it. Startup reads that from the end of the journal file, back to the last turn
+  boundary, without loading the rest (`lazy-journals`). A definite "none" ends it as interrupted and expires its pending harness
   requests. If the status is unknown, the turn and its pending requests stay open and the
   transcript says that hirdd could not verify the turn.
 
@@ -1546,9 +1547,12 @@ Rules:
 - **Transcripts are cached lazily and bounded.** Only opened threads are stored, with a size cap
   and least-recently-used eviction. The sidebar index is always complete.
 - **Items and position commit together**, in one transaction
-  ([protocol](03-protocol.md#journal-and-replay)).
+  ([protocol](03-protocol.md#journal-and-replay)). A batch of a thread's events writes each
+  item it changed once, as it stands after the batch, so a streamed message is not rewritten
+  whole for every delta.
 - **Schema changes drop the cache.** There is no migration path to maintain; the cache carries
-  a version and is rebuilt from the targets when it changes.
+  a version and is rebuilt from the targets when it changes. An added index is not a schema
+  change: the hub creates it if missing (`cache-additive-index`).
 - **The cache is not a model authority.** See
   [models are never hardcoded](04-providers.md#models-are-never-hardcoded).
 - **Window-side choices (`ui_state`) are the hub's, shared by every window and client.** The

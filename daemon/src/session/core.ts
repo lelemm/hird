@@ -163,6 +163,12 @@ async function within(p: Promise<unknown>, ms: number): Promise<boolean> {
   }
 }
 const SNAPSHOT_MAX = 64;
+/** An idle thread's journal records leave memory after this long unused (lazy-journals). */
+export const DEFAULT_JOURNAL_IDLE_MS = 60_000;
+/** At most this many idle journals keep their records in memory, the most recently used. */
+export const DEFAULT_JOURNAL_RESIDENT_MAX = 16;
+/** A journal used this recently is never unloaded, whatever the count. */
+const JOURNAL_MIN_RESIDENT_MS = 2_000;
 const REQUEST_STORAGE_RETRY_MS = 500;
 /** How long a `now` delivery waits for an interrupted turn to end before giving up. */
 const NOW_INTERRUPT_WAIT_MS = 5000;
@@ -186,6 +192,10 @@ export interface CoreOptions {
   /** Overrides `ACTIVITY_TOUCH_MS`. */
   activityTouchMs?: number;
   journal: JournalOptions;
+  /** Unload an unpinned journal's records after this long unused; 0 keeps every journal loaded. */
+  journalIdleMs?: number;
+  /** Idle journals kept loaded beyond that, most recently used first. */
+  journalResidentMax?: number;
   /** The previous daemon stopped cleanly. */
   cleanStart: boolean;
   indexCheckpoint?: unknown;
@@ -397,13 +407,10 @@ function controlFor(holder: Holder, clientKey: string): { control: ThreadSummary
 
 const NOW_WHILE_ASKING = "an approval or other request is waiting; a message can only be queued now";
 
-/** The journal's last turn that started and did not end, if any. */
-function openTurnOf(entries: readonly JournalEntry[]): { turnId: TurnId; origin: TurnOrigin | null } | null {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const ev = entries[i]!.event;
-    if (ev.type === "turnCompleted") return null;
-    if (ev.type === "turnStarted") return { turnId: ev.turnId, origin: (ev.origin as TurnOrigin | undefined) ?? null };
-  }
+/** The turn started and not ended, from the journal's last turn boundary (`Journal.findLastEvent`). */
+function openTurnOf(last: JournalEntry | undefined): { turnId: TurnId; origin: TurnOrigin | null } | null {
+  const ev = last?.event;
+  if (ev?.type === "turnStarted") return { turnId: ev.turnId, origin: (ev.origin as TurnOrigin | undefined) ?? null };
   return null;
 }
 
@@ -600,6 +607,7 @@ export class Core {
   private readonly repoLookups = new Map<string, Promise<RepoLocation | null>>();
   private gitTimer: NodeJS.Timeout | null = null;
   private controlTimer: NodeJS.Timeout | null = null;
+  private journalIdleTimer: NodeJS.Timeout | null = null;
   private controlTicking = false;
   /** `thread/older` results, by thread id: what is needed to bring one in when it is opened. */
   private olderMemo = new Map<string, { instance: string; store: string | null | undefined; info: NativeThreadInfo }>();
@@ -757,6 +765,45 @@ export class Core {
       this.controlTimer = setInterval(() => void this.refreshHeldThreads(), controlEvery);
       this.controlTimer.unref();
     }
+    const idleMs = this.opts.journalIdleMs ?? DEFAULT_JOURNAL_IDLE_MS;
+    if (idleMs > 0) {
+      this.journalIdleTimer = setInterval(() => this.unloadIdleJournals(), Math.min(30_000, Math.max(JOURNAL_MIN_RESIDENT_MS, idleMs / 2)));
+      this.journalIdleTimer.unref();
+    }
+  }
+
+  /**
+   * Journals on demand (lazy-journals): a thread's records stay in memory only while it is in
+   * use. Unloading is invisible to callers: the records are exactly the replay file, read again
+   * on the next use. Returns how many journals were unloaded.
+   */
+  unloadIdleJournals(now = Date.now()): number {
+    const idleMs = this.opts.journalIdleMs ?? DEFAULT_JOURNAL_IDLE_MS;
+    if (idleMs <= 0 || this.admissionStopped || this.closing) return 0;
+    const max = this.opts.journalResidentMax ?? DEFAULT_JOURNAL_RESIDENT_MAX;
+    const idle = [...this.threads.values()].filter((rt) => rt.journal?.resident && !this.journalPinned(rt))
+      .sort((a, b) => a.journal!.lastUsedAt - b.journal!.lastUsedAt);
+    let resident = idle.length;
+    let unloaded = 0;
+    for (const rt of idle) {
+      const unused = now - rt.journal!.lastUsedAt;
+      if (unused < JOURNAL_MIN_RESIDENT_MS || (unused < idleMs && resident <= max)) break;
+      if (!rt.journal!.unload()) continue;
+      resident--;
+      unloaded++;
+      // The projection is rebuilt from the journal (and harness history) when it is next read.
+      if (!rt.projectionLoading && !this.isOpen(rt)) rt.projection = null;
+    }
+    return unloaded;
+  }
+
+  /** In use: a turn, an open request, a subscriber, a write or maintenance in flight. */
+  private journalPinned(rt: ThreadRuntime): boolean {
+    return rt.deleted || rt.opening || !!rt.activeTurn || rt.dispatching || !!rt.compactDriver || !!rt.projectionLoading
+      || rt.pendingDeltas.size > 0 || rt.flushTimer !== null || rt.outputs.size > 0
+      || [...rt.requests.values()].some((r) => r.state !== "resolved" && r.state !== "dismissed" && r.state !== "expired")
+      || this.requestStorage.has(rt) || this.journalsDue.has(rt) || this.deferredIndex.has(rt)
+      || this.providerTails.has(this.nativeKey(rt.record.instance, rt.record.native)) || this.isOpen(rt);
   }
 
   /**
@@ -904,7 +951,8 @@ export class Core {
       // The journal can know a running turn the runtime file lost: a crash of the whole
       // machine loses what had not reached the disk yet. Its last turn started and not ended.
       if (!rt.activeTurn) {
-        const open = openTurnOf(journal.entries());
+        // Read backwards from the end: an unloaded journal stays unloaded when its last turn ended.
+        const open = openTurnOf(journal.findLastEvent((event) => event.type === "turnCompleted" || event.type === "turnStarted"));
         if (open) {
           rt.activeTurn = open.turnId;
           rt.turnOrigin = open.origin;
@@ -932,8 +980,10 @@ export class Core {
         const provider = this.registry.get(rt.record.instance)?.provider;
         interrupted = (await provider?.wasTurnInterrupted?.(rt.record.native, turn, rt.record.storeKey ?? undefined).catch(() => false)) === true;
       }
-      const endings = new Set(journal.entries().flatMap(({ event }) =>
-        event.type === "turnCompleted" ? [event.turnId] : []));
+      // Read only when a request needs it: most threads have none.
+      let endingSet: Set<string> | undefined;
+      const endings = { has: (turnId: string) => (endingSet ??= new Set(journal.entries().flatMap(({ event }) =>
+        event.type === "turnCompleted" ? [event.turnId] : []))).has(turnId) };
       // A saved answer or an accepted Stop can outlive the runtime and the
       // original turn's journal prefix. A definitive provider probe is evidence;
       // a missing local runner or a disconnected provider is not.
@@ -1271,7 +1321,7 @@ export class Core {
   /** Whether the project a folder belongs to (the matching rule) has its discovery off (P428). */
   private folderDiscoveryOff(folder: string, repo: RepoLocation | null): boolean {
     if (!folder) return false;
-    return matchProject(this.projects.list(), { folder, repo })?.discovery === "disabled";
+    return matchProject(this.projects.byName(), { folder, repo })?.discovery === "disabled";
   }
 
   // ── Discovery caps, lookup by id, older threads ────────────────────────────────────────
@@ -2317,7 +2367,7 @@ export class Core {
     if (subagents > 0) s.children = (s.children ?? 0) + subagents;
     // Where the user moved it (D144) wins over the folder rule, while its project exists.
     const placed = r.placement ? this.projects.get(r.placement.projectId) : undefined;
-    s.project = placed ? userProjectRef(placed) : projectRefFor(this.projects.list(), { folder: r.cwd, repo: r.repo ?? null });
+    s.project = placed ? userProjectRef(placed) : projectRefFor(this.projects.byName(), { folder: r.cwd, repo: r.repo ?? null });
     if (placed && r.placement) {
       const pl: ThreadPlacement = { project: placed.id };
       const root = r.placement.worktree;
@@ -4816,7 +4866,7 @@ ${plan.markdown}` : p.feedback!;
     if (!FolderTrust.applies(instance)) return null;
     try {
       const folder = path.resolve(cwd);
-      if (!matchProject(this.projects.list(), { folder, repo: await this.repoOf(folder, true) })) return null;
+      if (!matchProject(this.projects.byName(), { folder, repo: await this.repoOf(folder, true) })) return null;
       return await this.folderTrust.ensure(instance, folder);
     } catch (e) {
       this.opts.log(`folder trust skipped: ${(e as Error).message}`);
@@ -6211,6 +6261,8 @@ ${plan.markdown}` : p.feedback!;
   /** The journal is the decision of record if a crash preceded the ledger rewrite.
    * Never replay the provider decline: there is no durable acknowledgement of its delivery. */
   private async recoverQuestionDismissals(rt: ThreadRuntime): Promise<void> {
+    // Only a pending question can change; do not read the journal of a thread with none.
+    if (![...rt.requests.values()].some((rec) => rec.state === "pending" && this.isQuestion(rec))) return;
     for (const { event, meta } of this.journalOf(rt).entries()) {
       if (event.type === "requestChanged" && meta?.dismissStop) {
         const rec = rt.requests.get(event.requestId);
@@ -8813,6 +8865,8 @@ ${plan.markdown}` : p.feedback!;
     this.gitTimer = null;
     if (this.controlTimer) clearInterval(this.controlTimer);
     this.controlTimer = null;
+    if (this.journalIdleTimer) clearInterval(this.journalIdleTimer);
+    this.journalIdleTimer = null;
   }
 
   /** Drain effects first, then detach the providers while their journal sinks still exist. */

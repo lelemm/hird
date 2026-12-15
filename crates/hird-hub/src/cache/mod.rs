@@ -6,7 +6,7 @@
 //! | --- | --- |
 //! | `targets` | Last known target facts and connection state |
 //! | `providers` | One descriptor per instance, with its `revision` |
-//! | `threads` | One `ThreadSummary` per thread; `sync_tokens` holds the per-target token |
+//! | `threads` | One `ThreadSummary` per thread, indexed newest first per target (`threads_by_update`); `sync_tokens` holds the per-target token |
 //! | `thread_positions` | For each cached transcript: the journal position it is valid at, and the thread's live state |
 //! | `items` | Cached transcripts, in order |
 //! | `projects` | Each target's user-created projects (one JSON list per target) |
@@ -51,6 +51,9 @@ const ICON_SCHEMA: &str = r"CREATE TABLE project_icon_variants (
     PRIMARY KEY (icon_key,digest,edge)
 );
 ";
+
+/// The index's order for paged listings ([`Cache::threads_page`], [`Cache::threads`]).
+const UPDATE_INDEX: &str = "CREATE INDEX IF NOT EXISTS threads_by_update ON threads (target_id, updated_at DESC, thread_id);";
 
 const SCHEMA: &str = r"
 CREATE TABLE targets (
@@ -257,6 +260,11 @@ impl Cache {
         } else if version != CACHE_SCHEMA {
             return Ok(None);
         }
+        // Additive, so not a schema change: a file without it is the same schema (an older
+        // hub's), and a reader that does not know it is unaffected.
+        conn.execute_batch(UPDATE_INDEX)?;
+        // Every write of a thread's events and index rows reuses its statements.
+        conn.set_prepared_statement_cache_capacity(64);
         Ok(Some(Self { conn, path: path.to_owned(), fault: None, load: Default::default() }))
     }
 
@@ -304,6 +312,7 @@ impl Cache {
         };
         let mut at = stored.as_ref().map(|(p, _, _)| *p);
         let mut delta_writes = DeltaWrites::default();
+        let mut touched = Touched::default();
         for event in events {
             let after = event.position_after();
             if let Some(p) = at {
@@ -317,9 +326,10 @@ impl Cache {
             if event.seq.0 > at.map_or(1, |p| p.seq.0.saturating_add(1)) {
                 return Err(CacheError::JournalGap);
             }
-            apply_one(&tx, target, thread, &event.event, &mut live, &mut bytes, &mut delta_writes)?;
+            apply_one(&tx, target, thread, &event.event, &mut live, &mut touched, &mut delta_writes)?;
             at = Some(after);
         }
+        bytes += touched.store(&tx, target, thread, &mut delta_writes)?;
         if fault == Some(Fault::BeforePosition) {
             return Err(CacheError::Injected); // dropping `tx` rolls everything back
         }
@@ -348,16 +358,14 @@ impl Cache {
         live: &LiveState,
     ) -> Result<(), CacheError> {
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM items WHERE target_id = ?1 AND thread_id = ?2", params![target.as_str(), thread.as_str()])?;
+        tx.prepare_cached("DELETE FROM items WHERE target_id = ?1 AND thread_id = ?2")?.execute(params![target.as_str(), thread.as_str()])?;
         let mut bytes = 0i64;
         for (ord, item) in items_oldest_first.iter().enumerate() {
             let mut item = item.clone();
             apply::redact_secrets(&mut item);
             let json = serde_json::to_string(&item)?;
             bytes += to_i64(json.len() as u64);
-            tx.execute(
-                "INSERT OR REPLACE INTO items (target_id, thread_id, item_id, ord, turn_id, kind, item) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![target.as_str(), thread.as_str(), item.id.as_str(), to_i64(ord as u64 + 1), item.turn_id.as_str(), item.kind(), json],
+            tx.prepare_cached("INSERT OR REPLACE INTO items (target_id, thread_id, item_id, ord, turn_id, kind, item) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?.execute(params![target.as_str(), thread.as_str(), item.id.as_str(), to_i64(ord as u64 + 1), item.turn_id.as_str(), item.kind(), json],
             )?;
         }
         write_position(&tx, target, thread, position, live, bytes)?;
@@ -393,7 +401,7 @@ impl Cache {
     /// Replaces the target's provider descriptors (`provider/list` on connect).
     pub fn replace_providers(&mut self, target: &TargetId, providers: &[ProviderDescriptor]) -> Result<(), CacheError> {
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM providers WHERE target_id = ?1", params![target.as_str()])?;
+        tx.prepare_cached("DELETE FROM providers WHERE target_id = ?1")?.execute(params![target.as_str()])?;
         for p in providers {
             upsert_provider(&tx, target, p)?;
         }
@@ -421,12 +429,10 @@ impl Cache {
     ) -> Result<(), CacheError> {
         let tx = self.conn.transaction()?;
         if full_first_page {
-            tx.execute("DELETE FROM threads WHERE target_id = ?1", params![target.as_str()])?;
+            tx.prepare_cached("DELETE FROM threads WHERE target_id = ?1")?.execute(params![target.as_str()])?;
         }
         for summary in changed {
-            tx.execute(
-                "INSERT OR REPLACE INTO threads (target_id, thread_id, state, updated_at, summary) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
+            tx.prepare_cached("INSERT OR REPLACE INTO threads (target_id, thread_id, state, updated_at, summary) VALUES (?1, ?2, ?3, ?4, ?5)")?.execute(params![
                     target.as_str(),
                     summary.id.as_str(),
                     summary.state.as_str(),
@@ -436,16 +442,12 @@ impl Cache {
             )?;
         }
         for id in removed {
-            tx.execute("DELETE FROM threads WHERE target_id = ?1 AND thread_id = ?2", params![target.as_str(), id.as_str()])?;
-            tx.execute("DELETE FROM items WHERE target_id = ?1 AND thread_id = ?2", params![target.as_str(), id.as_str()])?;
-            tx.execute(
-                "DELETE FROM thread_positions WHERE target_id = ?1 AND thread_id = ?2",
-                params![target.as_str(), id.as_str()],
+            tx.prepare_cached("DELETE FROM threads WHERE target_id = ?1 AND thread_id = ?2")?.execute(params![target.as_str(), id.as_str()])?;
+            tx.prepare_cached("DELETE FROM items WHERE target_id = ?1 AND thread_id = ?2")?.execute(params![target.as_str(), id.as_str()])?;
+            tx.prepare_cached("DELETE FROM thread_positions WHERE target_id = ?1 AND thread_id = ?2")?.execute(params![target.as_str(), id.as_str()],
             )?;
         }
-        tx.execute(
-            "INSERT OR REPLACE INTO sync_tokens (target_id, token) VALUES (?1, ?2)",
-            params![target.as_str(), token.as_str()],
+        tx.prepare_cached("INSERT OR REPLACE INTO sync_tokens (target_id, token) VALUES (?1, ?2)")?.execute(params![target.as_str(), token.as_str()],
         )?;
         tx.commit()?;
         Ok(())
@@ -594,8 +596,8 @@ impl Cache {
             if protected.contains(&key) {
                 continue;
             }
-            tx.execute("DELETE FROM items WHERE target_id = ?1 AND thread_id = ?2", params![target, thread])?;
-            tx.execute("DELETE FROM thread_positions WHERE target_id = ?1 AND thread_id = ?2", params![target, thread])?;
+            tx.prepare_cached("DELETE FROM items WHERE target_id = ?1 AND thread_id = ?2")?.execute(params![target, thread])?;
+            tx.prepare_cached("DELETE FROM thread_positions WHERE target_id = ?1 AND thread_id = ?2")?.execute(params![target, thread])?;
             over = over.saturating_sub(to_u64(bytes));
             evicted.push(key);
         }
@@ -704,6 +706,68 @@ impl Cache {
         Ok(out)
     }
 
+    /// One page of the target's cached index, newest first (`updatedAt` descending, then id),
+    /// starting after the row `after` names (`(updatedAt, id)`, which need not exist any more):
+    /// rows until their serialized summaries would pass `max_bytes` (at least one), and
+    /// whether rows remain. Reads only the page's rows, in the order of `threads_by_update`.
+    pub fn threads_page(
+        &self,
+        target: &TargetId,
+        after: Option<(&str, &str)>,
+        max_bytes: usize,
+    ) -> Result<(Vec<ThreadSummary>, bool), CacheError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT summary FROM threads INDEXED BY threads_by_update WHERE target_id = ?1
+             AND (?2 IS NULL OR updated_at < ?2 OR (updated_at = ?2 AND thread_id > ?3))
+             ORDER BY updated_at DESC, thread_id ASC",
+        )?;
+        let (updated, id) = after.unzip();
+        let mut rows = stmt.query(params![target.as_str(), updated, id])?;
+        let mut out = Vec::new();
+        let mut bytes = 0;
+        while let Some(row) = rows.next()? {
+            let summary: ThreadSummary = serde_json::from_str(row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?)?;
+            let size = serde_json::to_vec(&summary).map_or(0, |v| v.len());
+            if !out.is_empty() && bytes + size > max_bytes {
+                return Ok((out, true));
+            }
+            bytes += size;
+            out.push(summary);
+        }
+        Ok((out, false))
+    }
+
+    /// The target's cached summaries that `keep` wants, in [`Cache::threads`]'s order. `keep`
+    /// is given each row's id, conversation id, title and state, read without decoding the
+    /// rest; only the rows it keeps are decoded whole (a search over thousands of threads).
+    pub fn threads_where(
+        &self,
+        target: &TargetId,
+        mut keep: impl FnMut(&str, Option<&str>, &str, &str) -> bool,
+    ) -> Result<Vec<ThreadSummary>, CacheError> {
+        #[derive(serde::Deserialize)]
+        struct Row<'a> {
+            #[serde(borrow, default, rename = "nativeId")]
+            native_id: Option<std::borrow::Cow<'a, str>>,
+            #[serde(borrow, default)]
+            title: std::borrow::Cow<'a, str>,
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT thread_id, state, summary FROM threads WHERE target_id = ?1 ORDER BY updated_at DESC",
+        )?;
+        let mut rows = stmt.query(params![target.as_str()])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let text = |i| row.get_ref(i).and_then(|v| v.as_str().map_err(rusqlite::Error::from));
+            let summary = text(2)?;
+            let lite: Row<'_> = serde_json::from_str(summary)?;
+            if keep(text(0)?, lite.native_id.as_deref(), &lite.title, text(1)?) {
+                out.push(serde_json::from_str(summary)?);
+            }
+        }
+        Ok(out)
+    }
+
     /// Next eligible checkout in a stable round-robin order. Only read a single id;
     /// do not load every cached conversation on the periodic PR polling path.
     pub(crate) fn settle_candidate(&self, target: &TargetId, after: Option<&ThreadId>) -> Result<Option<ThreadId>, CacheError> {
@@ -804,11 +868,9 @@ impl Cache {
 }
 
 fn upsert_provider(tx: &Transaction<'_>, target: &TargetId, p: &ProviderDescriptor) -> Result<(), CacheError> {
-    tx.execute(
-        "INSERT INTO providers (target_id, instance_id, revision, descriptor) VALUES (?1, ?2, ?3, ?4)
+    tx.prepare_cached("INSERT INTO providers (target_id, instance_id, revision, descriptor) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (target_id, instance_id) DO UPDATE SET revision = excluded.revision, descriptor = excluded.descriptor
-         WHERE excluded.revision >= providers.revision",
-        params![target.as_str(), p.instance.as_str(), to_i64(p.revision), serde_json::to_string(p)?],
+         WHERE excluded.revision >= providers.revision")?.execute(params![target.as_str(), p.instance.as_str(), to_i64(p.revision), serde_json::to_string(p)?],
     )?;
     Ok(())
 }
@@ -819,9 +881,7 @@ fn read_position(
     thread: &ThreadId,
 ) -> Result<Option<(JournalPosition, LiveState, i64)>, CacheError> {
     let row = tx
-        .query_row(
-            "SELECT epoch, seq, live, bytes FROM thread_positions WHERE target_id = ?1 AND thread_id = ?2",
-            params![target.as_str(), thread.as_str()],
+        .prepare_cached("SELECT epoch, seq, live, bytes FROM thread_positions WHERE target_id = ?1 AND thread_id = ?2")?.query_row(params![target.as_str(), thread.as_str()],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)),
         )
         .optional()?;
@@ -838,9 +898,7 @@ fn write_position(
     live: &LiveState,
     bytes: i64,
 ) -> Result<(), CacheError> {
-    tx.execute(
-        "INSERT OR REPLACE INTO thread_positions (target_id, thread_id, epoch, seq, live, bytes, last_used) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
+    tx.prepare_cached("INSERT OR REPLACE INTO thread_positions (target_id, thread_id, epoch, seq, live, bytes, last_used) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?.execute(params![
             target.as_str(),
             thread.as_str(),
             to_i64(position.epoch.0),
@@ -855,9 +913,7 @@ fn write_position(
 
 fn load_item(tx: &Transaction<'_>, target: &TargetId, thread: &ThreadId, item: &str) -> Result<Option<Item>, CacheError> {
     let text = tx
-        .query_row(
-            "SELECT item FROM items WHERE target_id = ?1 AND thread_id = ?2 AND item_id = ?3",
-            params![target.as_str(), thread.as_str(), item],
+        .prepare_cached("SELECT item FROM items WHERE target_id = ?1 AND thread_id = ?2 AND item_id = ?3")?.query_row(params![target.as_str(), thread.as_str(), item],
             |r| r.get::<_, String>(0),
         )
         .optional()?;
@@ -870,28 +926,78 @@ fn store_item(tx: &Transaction<'_>, target: &TargetId, thread: &ThreadId, item: 
     apply::redact_secrets(&mut item);
     let json = serde_json::to_string(&item)?;
     let existing: Option<(i64, i64)> = tx
-        .query_row(
-            "SELECT ord, length(item) FROM items WHERE target_id = ?1 AND thread_id = ?2 AND item_id = ?3",
-            params![target.as_str(), thread.as_str(), item.id.as_str()],
+        .prepare_cached("SELECT ord, length(item) FROM items WHERE target_id = ?1 AND thread_id = ?2 AND item_id = ?3")?.query_row(params![target.as_str(), thread.as_str(), item.id.as_str()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
     let (ord, old_len) = match existing {
         Some(found) => found,
         None => {
-            let max: i64 = tx.query_row(
-                "SELECT COALESCE(MAX(ord), 0) FROM items WHERE target_id = ?1 AND thread_id = ?2",
-                params![target.as_str(), thread.as_str()],
+            let max: i64 = tx.prepare_cached("SELECT COALESCE(MAX(ord), 0) FROM items WHERE target_id = ?1 AND thread_id = ?2")?.query_row(params![target.as_str(), thread.as_str()],
                 |r| r.get(0),
             )?;
             (max + 1, 0)
         }
     };
-    tx.execute(
-        "INSERT OR REPLACE INTO items (target_id, thread_id, item_id, ord, turn_id, kind, item) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![target.as_str(), thread.as_str(), item.id.as_str(), ord, item.turn_id.as_str(), item.kind(), json],
+    tx.prepare_cached("INSERT OR REPLACE INTO items (target_id, thread_id, item_id, ord, turn_id, kind, item) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?.execute(params![target.as_str(), thread.as_str(), item.id.as_str(), ord, item.turn_id.as_str(), item.kind(), json],
     )?;
     Ok((to_i64(json.len() as u64) - old_len, json.len() as u64))
+}
+
+/// The items a batch of events changed, held until the batch ends and then written once each
+/// (a streamed message's thousands of deltas would otherwise rewrite the whole item each time,
+/// quadratic in its length). Each is held as it is stored — secrets redacted — so a later event
+/// of the batch sees what it would have read back.
+#[derive(Default)]
+struct Touched {
+    /// In the order first changed, which is the order new items are numbered in.
+    items: Vec<(Item, bool)>,
+    at: std::collections::HashMap<String, usize>,
+}
+
+impl Touched {
+    /// The item as it stands in this batch: held, or read from the cache.
+    fn get(&mut self, tx: &Transaction<'_>, target: &TargetId, thread: &ThreadId, id: &str) -> Result<Option<Item>, CacheError> {
+        match self.at.get(id) {
+            Some(&i) => Ok(Some(self.items[i].0.clone())),
+            None => load_item(tx, target, thread, id),
+        }
+    }
+
+    /// Replaces the item; `delta`: changed by a delta (for the load counters).
+    fn put(&mut self, mut item: Item, delta: bool) {
+        apply::redact_secrets(&mut item);
+        match self.at.get(item.id.as_str()) {
+            Some(&i) => {
+                let entry = &mut self.items[i];
+                entry.1 |= delta;
+                entry.0 = item;
+            }
+            None => {
+                self.at.insert(item.id.as_str().to_owned(), self.items.len());
+                self.items.push((item, delta));
+            }
+        }
+    }
+
+    /// Whether `id` is held (a delta then changes it in place, without a copy).
+    fn held_mut(&mut self, id: &str) -> Option<&mut (Item, bool)> {
+        self.at.get(id).map(|&i| &mut self.items[i])
+    }
+
+    /// Writes every held item; the storage size change.
+    fn store(self, tx: &Transaction<'_>, target: &TargetId, thread: &ThreadId, delta_writes: &mut DeltaWrites) -> Result<i64, CacheError> {
+        let mut bytes = 0;
+        for (item, delta) in self.items {
+            let (size_change, written) = store_item(tx, target, thread, &item)?;
+            bytes += size_change;
+            if delta {
+                delta_writes.rows += 1;
+                delta_writes.item_bytes += written;
+            }
+        }
+        Ok(bytes)
+    }
 }
 
 fn apply_one(
@@ -900,25 +1006,36 @@ fn apply_one(
     thread: &ThreadId,
     event: &ThreadEvent,
     live: &mut LiveState,
-    bytes: &mut i64,
+    touched: &mut Touched,
     delta_writes: &mut DeltaWrites,
 ) -> Result<(), CacheError> {
     match event {
-        ThreadEvent::ItemStarted(e) | ThreadEvent::ItemCompleted(e) => *bytes += store_item(tx, target, thread, &e.item)?.0,
-        ThreadEvent::ItemUpdated(e) => *bytes += store_item(tx, target, thread, &e.item)?.0,
+        ThreadEvent::ItemStarted(e) | ThreadEvent::ItemCompleted(e) => touched.put(e.item.clone(), false),
+        ThreadEvent::ItemUpdated(e) => touched.put(e.item.clone(), false),
         ThreadEvent::ItemDelta(e) => {
-            if let Some(mut item) = load_item(tx, target, thread, e.item_id.as_str())?
-                && apply::apply_delta(&mut item, &e.field, &e.delta)
-            {
-                let (size_change, written) = store_item(tx, target, thread, &item)?;
-                *bytes += size_change;
-                delta_writes.rows += 1;
-                delta_writes.item_bytes += written;
+            let applied = match touched.held_mut(e.item_id.as_str()) {
+                Some((item, delta)) => {
+                    let applied = apply::apply_delta(item, &e.field, &e.delta);
+                    *delta |= applied;
+                    applied
+                }
+                None => match load_item(tx, target, thread, e.item_id.as_str())? {
+                    Some(mut item) => {
+                        let applied = apply::apply_delta(&mut item, &e.field, &e.delta);
+                        if applied {
+                            touched.put(item, true);
+                        }
+                        applied
+                    }
+                    None => false,
+                },
+            };
+            if applied {
                 delta_writes.delta_bytes += e.delta.len() as u64;
             }
         }
         ThreadEvent::RequestChanged(e) => {
-            if let Some(mut item) = load_item(tx, target, thread, e.item_id.as_str())?
+            if let Some(mut item) = touched.get(tx, target, thread, e.item_id.as_str())?
                 && let ItemBody::Request(request) = &mut item.body
             {
                 request.state = e.state.clone();
@@ -936,7 +1053,7 @@ fn apply_one(
                 if e.resolution.is_some() {
                     request.resolution = e.resolution.clone();
                 }
-                *bytes += store_item(tx, target, thread, &item)?.0;
+                touched.put(item, false);
             }
         }
         ThreadEvent::TurnStarted(e) => live.active_turn = Some(e.turn_id.clone()),
@@ -991,6 +1108,119 @@ mod ack_checkpoint_tests {
         reader.conn.execute_batch("ROLLBACK").unwrap();
         assert!(cache.sync_ack_positions().unwrap());
         assert!(cache.holds_position(&target, &thread, second).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn event(seq: u64, event: serde_json::Value) -> ThreadEventParams {
+        serde_json::from_value(json!({ "threadId": "th", "epoch": 1, "seq": seq, "event": event })).unwrap()
+    }
+
+    /// A turn with a secret question answered, two streamed messages, a tool's output, and
+    /// deltas that do not apply.
+    fn turn() -> Vec<ThreadEventParams> {
+        let msg = |id: &str, text: &str, status: &str| json!({ "type": "itemStarted", "item": {
+            "id": id, "turnId": "u1", "status": status, "kind": "agentMessage", "text": text } });
+        let delta = |id: &str, field: &str, d: String| json!({ "type": "itemDelta", "itemId": id, "field": field, "delta": d });
+        let mut events = vec![
+            json!({ "type": "turnStarted", "turnId": "u1", "origin": "user" }),
+            json!({ "type": "itemStarted", "item": { "id": "request:q1", "turnId": "u1", "status": "inProgress", "kind": "request",
+                "requestId": "q1", "requestKind": "question", "state": "pending", "blocking": true,
+                "questions": [{ "id": "pw", "text": "Password?", "secret": true }, { "id": "name", "text": "Name?" }] } }),
+            msg("m1", "", "inProgress"),
+        ];
+        for i in 0..40 {
+            events.push(delta("m1", "text", format!("w{i} ")));
+            if i == 10 {
+                events.push(json!({ "type": "requestChanged", "itemId": "request:q1", "requestId": "q1", "state": "resolved",
+                    "resolution": { "by": "client", "answer": { "requestKind": "question", "answers": {
+                        "pw": { "selected": [], "other": "hunter2" }, "name": { "selected": [], "other": "Ann" } } } } }));
+            }
+            if i == 20 {
+                events.push(json!({ "type": "itemStarted", "item": { "id": "tool1", "turnId": "u1", "status": "inProgress",
+                    "kind": "toolCall", "tool": "shell", "title": "ls", "input": {}, "output": "" } }));
+            }
+            if i > 20 {
+                events.push(delta("tool1", "output", format!("line {i}\n")));
+                events.push(delta("m1", "reasoning", "not applied".into()));
+                events.push(delta("nowhere", "text", "unknown item".into()));
+            }
+        }
+        events.push(msg("m1", "the final text", "completed"));
+        events.push(msg("m2", "", "inProgress"));
+        events.push(delta("m2", "text", "second".into()));
+        events.push(json!({ "type": "requestChanged", "itemId": "request:q1", "requestId": "q1", "state": "resolved" }));
+        events.push(json!({ "type": "turnCompleted", "turnId": "u1", "status": "completed" }));
+        events.into_iter().enumerate().map(|(i, e)| event(i as u64 + 1, e)).collect()
+    }
+
+    fn stored(cache: &mut Cache) -> (Option<CachedThread>, Vec<(String, i64, String)>, i64) {
+        let (t, th) = (TargetId::new("t"), ThreadId::new("th"));
+        let rows = cache.conn.prepare("SELECT item_id, ord, item FROM items ORDER BY ord").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<Result<_, _>>().unwrap();
+        let bytes = cache.conn.query_row("SELECT bytes FROM thread_positions", [], |r| r.get(0)).unwrap();
+        (cache.thread(&t, &th).unwrap(), rows, bytes)
+    }
+
+    #[test]
+    fn a_batch_stores_exactly_what_its_events_one_by_one_store_and_never_a_secret() {
+        let events = turn();
+        let (t, th) = (TargetId::new("t"), ThreadId::new("th"));
+        let dir = tempfile::tempdir().unwrap();
+        let mut reference = Cache::open(&dir.path().join("one.sqlite")).unwrap();
+        for e in &events {
+            reference.commit_events(&t, &th, std::slice::from_ref(e), e.position_after()).unwrap();
+        }
+        let want = stored(&mut reference);
+        assert!(!want.1.iter().any(|(_, _, item)| item.contains("hunter2")), "the secret is never written");
+        assert!(want.1.iter().any(|(_, _, item)| item.contains("Ann")));
+        for size in [2, 3, 7, 25, events.len()] {
+            let mut cache = Cache::open(&dir.path().join(format!("b{size}.sqlite"))).unwrap();
+            for batch in events.chunks(size) {
+                cache.commit_events(&t, &th, batch, batch.last().unwrap().position_after()).unwrap();
+            }
+            assert_eq!(stored(&mut cache), want, "batches of {size}");
+        }
+        // A repeated, overlapping batch changes nothing.
+        let mut cache = Cache::open(&dir.path().join("again.sqlite")).unwrap();
+        cache.commit_events(&t, &th, &events[..30], events[29].position_after()).unwrap();
+        cache.commit_events(&t, &th, &events[10..], events.last().unwrap().position_after()).unwrap();
+        assert_eq!(stored(&mut cache), want);
+    }
+}
+
+#[cfg(test)]
+mod index_read_tests {
+    use super::*;
+
+    #[test]
+    fn a_filtered_read_gives_the_kept_rows_whole_in_the_order_of_a_full_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = Cache::open(&dir.path().join("cache.sqlite")).unwrap();
+        let target = TargetId::new("t");
+        let rows: Vec<ThreadSummary> = (0..50).map(|i| {
+            let mut v = serde_json::json!({ "id": format!("r{i:02}"), "title": format!("title \"{i}\" é"), "instance": "fake",
+                "cwd": "/w", "state": if i % 2 == 0 { "idle" } else { "running" }, "control": "free", "originKind": "hird",
+                "createdAt": "2026-01-01", "updatedAt": format!("2026-01-{:02}", 1 + i % 7) });
+            if i % 5 == 0 { v["nativeId"] = serde_json::json!(format!("n-{i}")); }
+            serde_json::from_value(v).unwrap()
+        }).collect();
+        cache.apply_index(&target, &rows, &[], &SyncToken::new("s"), true).unwrap();
+        cache.apply_index(&TargetId::new("u"), &rows[..3], &[], &SyncToken::new("s"), true).unwrap();
+        let all = cache.threads(&target).unwrap();
+        assert_eq!(cache.threads_where(&target, |_, _, _, _| true).unwrap(), all);
+        let mut seen = Vec::new();
+        let some = cache.threads_where(&target, |id, native, title, state| {
+            seen.push((id.to_owned(), native.map(str::to_owned), title.to_owned(), state.to_owned()));
+            state == "running"
+        }).unwrap();
+        assert_eq!(some, all.iter().filter(|s| s.state.as_str() == "running").cloned().collect::<Vec<_>>());
+        let expected: Vec<_> = all.iter().map(|s| (s.id.as_str().to_owned(), s.native_id.clone(), s.title.clone(), s.state.as_str().to_owned())).collect();
+        assert_eq!(seen, expected, "each row's fields as its summary has them");
     }
 }
 

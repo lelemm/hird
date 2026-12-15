@@ -1229,6 +1229,12 @@ a client is attached. A journal position is a pair:
   on platforms that support directory fsync.
   Recovery discards an unterminated final append. An unreadable file or an invalid complete
   event or position record prevents startup and leaves that file available for recovery.
+  A journal sealed by a clean stop is opened without reading its records
+  (`lazy-journals`); the same checks run when they are first read, and fail only that thread.
+- **Journals on demand.** Whether a journal's records are in memory is invisible to clients.
+  An idle thread's records are read again from its replay file on the next subscribe, read,
+  replay or append, with the same epoch and positions. If the file is not the one the daemon
+  left, the epoch changes and clients rebuild, as after an unclean restart.
   A write that makes partial progress continues at the next byte. A failed append or fsync
   prevents further appends to that journal until recovery. Operation records and durable
   thread snapshots likewise require the full bytes before their fsync can support a reply.

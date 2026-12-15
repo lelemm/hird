@@ -20,10 +20,23 @@ export function components(p: string): string[] {
   return p.split(/[\\/]+/).filter((c) => c.length > 0 && c !== ".");
 }
 
+// Placing every thread compares its folder with every project's: the same few strings are
+// split again and again. Bounded: cleared when full.
+const splitCache = new Map<string, readonly string[]>();
+function cachedComponents(p: string): readonly string[] {
+  let parts = splitCache.get(p);
+  if (parts === undefined) {
+    if (splitCache.size >= 4096) splitCache.clear();
+    parts = components(p);
+    splitCache.set(p, parts);
+  }
+  return parts;
+}
+
 /** Whether `inner` is `outer` or inside it, by whole components. */
 export function contains(outer: string, inner: string): boolean {
-  const o = components(outer);
-  const i = components(inner);
+  const o = cachedComponents(outer);
+  const i = cachedComponents(inner);
   return o.length <= i.length && o.every((c, k) => c === i[k]);
 }
 
@@ -40,7 +53,7 @@ export function matchProject<P extends { folder: string; repo?: RepoLocation | n
     let depth = -1;
     for (const p of projects) {
       if (!p.repo || path.relative(p.repo.repo, repo.repo) !== "" || !contains(p.repo.relative, repo.relative)) continue;
-      const d = components(p.repo.relative).length;
+      const d = cachedComponents(p.repo.relative).length;
       if (d > depth) {
         best = p;
         depth = d;
@@ -55,7 +68,7 @@ export function matchProject<P extends { folder: string; repo?: RepoLocation | n
   let depth = -1;
   for (const p of projects) {
     if (!contains(p.folder, loc.folder) && (p.repo || !main || !contains(p.folder, main))) continue;
-    const d = components(p.folder).length;
+    const d = cachedComponents(p.folder).length;
     if (d > depth) {
       best = p;
       depth = d;
@@ -107,6 +120,7 @@ interface StoreFile {
 export class ProjectStore {
   private data: StoreFile;
   private tail: Promise<unknown> = Promise.resolve();
+  private sorted?: { data: StoreFile; projects: readonly Project[] };
 
   constructor(private readonly file: string, private readonly persistence: Persistence) {
     const loaded = recoveryJson<StoreFile>(file);
@@ -119,7 +133,19 @@ export class ProjectStore {
 
   /** Every project, by name, as clients see it: `discovery` is always said (P428). */
   list(): Project[] {
-    return [...this.data.projects].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)).map(wire);
+    return this.byName().map(wire);
+  }
+
+  /**
+   * Every project as stored, in `list()`'s order (which decides ties in `matchProject`), for
+   * placing threads: no copy, no sort and no folder check per call. Rebuilt when the store
+   * changes. Callers must not modify what it returns.
+   */
+  byName(): readonly Project[] {
+    if (this.sorted?.data !== this.data) {
+      this.sorted = { data: this.data, projects: [...this.data.projects].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)) };
+    }
+    return this.sorted.projects;
   }
 
   /** The projects whose thread discovery is off (P428); empty, as it usually is, costs nothing. */

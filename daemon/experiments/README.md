@@ -85,3 +85,80 @@ encoding. Median operation wall time decreased from 29.37 ms to 0.071 ms.
 All preview strings matched exactly; the correctness test separately covers
 UTF-8 boundaries and unpaired surrogates. This is the preview operation only,
 not full receipt, hashing, spool writes or decoding of that output.
+
+## Scale probes: long journals, many threads, many projects
+
+Each probe takes a compiled test tree (`node node_modules/typescript/bin/tsc -p
+tsconfig.test.json` in `daemon/`, giving `daemon/dist/test-build`), uses a temporary directory
+(`EXP_TMP`, default the system one) and prints one JSON line. They are on demand only: no CI,
+no thresholds. To compare two revisions, compile each into its own tree and alternate runs.
+
+```sh
+cd daemon
+node experiments/scale-compact.mjs dist/test-build 2000 20              # fold 2,000 streamed messages
+node experiments/scale-replay.mjs dist/test-build 2000 20 subscribe     # catch up 44k events from seq 0
+node experiments/scale-replay.mjs dist/test-build 2000 20 read          # thread/read of the same thread
+node experiments/scale-index.mjs dist/test-build 5000                   # full paged thread/sync
+node experiments/scale-startup.mjs dist/test-build 5000 40              # start + full sync, 5,000 threads in 40 projects
+node experiments/scale-canonical.mjs dist/test-build 20000              # canonical JSON of a message mix
+```
+
+`scale-replay` creates its thread through the fake provider, then appends the long turn to the
+journal on disk while the daemon is stopped, so nothing is compacted before the client
+subscribes (the hub was away during a long turn). `scale-canonical` prints a digest of its
+encoded messages: equal digests mean byte-identical output.
+
+### Scale results (2026-12-15)
+
+Node 22.23.5, Linux x86-64, 4 reserved cores. Before is `ae60eccf`, after is the change that
+added these notes. Five alternating runs per side, median wall ms.
+
+| Probe | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| `scale-compact` 2,000 × 20 (44k entries) | 399.5 | 54.1 | −86.5 % |
+| `scale-replay` subscribe from seq 0 | 1,162.7 | 156.5 | −86.5 % |
+| `scale-replay` read | 75.1 | 71.6 | −4.7 % |
+| `scale-index` 5,000 threads | 84.2 | 40.5 | −51.9 % |
+| `scale-index` 20,000 threads | 964.7 | 158.0 | −83.6 % |
+| `scale-startup` 5,000 threads / 40 projects: start | 3,981.3 | 1,798.5 | −54.8 % |
+| `scale-startup` full sync | 196.1 | 131.2 | −33.1 % |
+| `scale-canonical` 20,000 rounds | 6,131.0 | 4,852.7 | −20.8 % |
+
+The canonical digests and the replayed event counts were equal on both sides. The streaming
+`load` probe (300 threads, ~8,500 events/s) did not change: daemon CPU 75.7 % before and 75.9 %
+after, median of three alternating runs.
+
+## Journals in memory: many threads with realistic histories
+
+`scale-journals` seeds a home with compacted journals (2 % near the 8 MiB ceiling, the rest
+exponential around 400 KiB; about 550 KiB per thread), starts and stops it once so every
+journal carries a clean seal, then measures one start: RSS and heap after garbage collection
+while idle, the first read and subscribe of three threads nothing has opened yet, memory after
+them and after they are idle again, and the clean stop. Run `measure` with `--expose-gc`; a
+build that keeps every journal in memory needs `--max-old-space-size` for 5,000 threads.
+
+```sh
+cd daemon
+node experiments/scale-journals.mjs seed dist/test-build /tmp/journals-1000 1000 7
+node --expose-gc --max-old-space-size=12000 experiments/scale-journals.mjs measure dist/test-build /tmp/journals-1000
+```
+
+### Journals in memory: results (2026-12-15)
+
+Node 22.23.5, Linux x86-64, homes on tmpfs (file reads come from memory; on disk the first
+read of a cold thread also pays I/O). Before is `3483ab57`, after is `lazy-journals`. Three
+alternating runs per side, medians. RSS includes about 95 MiB of the probe process itself
+(its baseline before the daemon starts).
+
+| Measure | 1,000 threads, 540 MiB | | 5,000 threads, 2,772 MiB | |
+| --- | ---: | ---: | ---: | ---: |
+| | before | after | before | after |
+| Start, ms | 2,061 | 355 | 11,273 | 1,412 |
+| Idle RSS, MiB | 733 | 161 | 3,286 | 219 |
+| Idle heap after GC, MiB | 608 | 32 | 3,033 | 79 |
+| Journals with records in memory, idle | 1,000 | 0 | 5,000 | 0 |
+| First `thread/read`, largest thread (7.9 MiB journal), ms | 138 | 184 | 184 | 173 |
+| First `thread/read`, median thread (~300 KiB), ms | 7.2 | 6.7 | 9.6 | 7.5 |
+| First `thread/read`, small thread (~60 KiB), ms | 1.1 | 1.3 | 1.1 | 1.5 |
+| Heap after those reads, once idle, MiB | 631 | 48 | 3,056 | 94 |
+| Clean stop, ms | 44 | 35 | 198 | 149 |

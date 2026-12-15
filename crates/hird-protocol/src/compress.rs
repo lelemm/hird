@@ -160,12 +160,24 @@ pub fn stays_plain(frame: &[u8]) -> bool {
         return data_stream(frame) == Some(StreamId(0));
     }
     let payload = &frame[LENGTH_PREFIX + 1..];
-    match std::str::from_utf8(payload) {
-        // Replies have no method name. Match the Entra result even in a routed envelope.
-        Ok(text) => text.contains("\"aadNonce\"") || SECRET_METHODS.iter().any(|m| text.contains(m)),
-        // Not text: cannot tell, so keep it out of the context.
-        Err(_) => true,
-    }
+    // Not text: cannot tell, so keep it out of the context. Replies have no method name:
+    // match the Entra result even in a routed envelope.
+    std::str::from_utf8(payload).is_err()
+        || aad_nonce_finder().find(payload).is_some()
+        || secret_finders().iter().any(|m| m.find(payload).is_some())
+}
+
+/// `"aadNonce"`, the Entra result's field, as a vectorised substring search built once.
+fn aad_nonce_finder() -> &'static memchr::memmem::Finder<'static> {
+    static FINDER: std::sync::OnceLock<memchr::memmem::Finder<'static>> = std::sync::OnceLock::new();
+    FINDER.get_or_init(|| memchr::memmem::Finder::new(b"\"aadNonce\""))
+}
+
+/// [`SECRET_METHODS`] as vectorised substring searches, built once: every frame a sender
+/// writes is searched, so a plain `str::contains` per method was a visible part of the cost.
+fn secret_finders() -> &'static [memchr::memmem::Finder<'static>; SECRET_METHODS.len()] {
+    static FINDERS: std::sync::OnceLock<[memchr::memmem::Finder<'static>; SECRET_METHODS.len()]> = std::sync::OnceLock::new();
+    FINDERS.get_or_init(|| SECRET_METHODS.map(|m| memchr::memmem::Finder::new(m.as_bytes())))
 }
 
 /// Data streams that bypass compression on one outbound link (P697). A queued
@@ -825,6 +837,46 @@ mod tests {
             let got = decoder(algorithm).decode(&wire).unwrap();
             assert_eq!(got.len(), 5);
             assert_eq!(got[1], Frame::Message(secret[5..].to_vec()));
+        }
+    }
+
+    /// [`stays_plain`] as it was before its search was vectorised, kept as the reference.
+    fn stays_plain_reference(frame: &[u8]) -> bool {
+        if frame.get(LENGTH_PREFIX) == Some(&KIND_DATA) {
+            return frame.get(LENGTH_PREFIX + 1..LENGTH_PREFIX + 5) == Some(&[0, 0, 0, 0][..]);
+        }
+        if frame.get(LENGTH_PREFIX) != Some(&KIND_MESSAGE) {
+            return false;
+        }
+        match std::str::from_utf8(&frame[LENGTH_PREFIX + 1..]) {
+            Ok(text) => text.contains("\"aadNonce\"") || SECRET_METHODS.iter().any(|m| text.contains(m)),
+            Err(_) => true,
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn stays_plain_matches_the_reference(
+            before in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64),
+            ascii in "[a-z\"/{}:,]{0,40}",
+            method in 0..6usize,
+            cut in 0..20usize,
+            after in "[a-zé\"/{}:,]{0,40}",
+            kind in proptest::sample::select(vec![KIND_MESSAGE, KIND_DATA, KIND_COMPRESSED, 0x7f]),
+        ) {
+            // A whole method, a cut-off one, or none, between text and possibly invalid bytes.
+            let needles: Vec<&str> = SECRET_METHODS.iter().copied().chain(["\"aadNonce\""]).collect();
+            let needle = needles.get(method).map_or("", |m| &m[..m.len().saturating_sub(cut % 3)]);
+            for payload in [
+                [ascii.as_bytes(), needle.as_bytes(), after.as_bytes()].concat(),
+                [&before[..], needle.as_bytes(), after.as_bytes()].concat(),
+                [needle.as_bytes(), &before[..]].concat(),
+            ] {
+                let mut frame = vec![0; LENGTH_PREFIX];
+                frame.push(kind);
+                frame.extend_from_slice(&payload);
+                proptest::prop_assert_eq!(stays_plain(&frame), stays_plain_reference(&frame));
+            }
         }
     }
 

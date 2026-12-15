@@ -4,7 +4,7 @@
 // The envelope order (`id`, `method`, then `params`/`result`/`error`) is applied by rpc.ts.
 // This matches the Rust side byte for byte, which the frozen-core fixture test proves.
 
-function compareCodePoints(a: string, b: string): number {
+function compareCodePointsSlow(a: string, b: string): number {
   const ia = a[Symbol.iterator]();
   const ib = b[Symbol.iterator]();
   for (;;) {
@@ -16,6 +16,22 @@ function compareCodePoints(a: string, b: string): number {
     const cy = y.value.codePointAt(0)!;
     if (cx !== cy) return cx < cy ? -1 : 1;
   }
+}
+
+/**
+ * Orders by code point. Code-unit order is the same up to the first differing unit unless that
+ * unit is a surrogate in either string; only then is the string walked by code point.
+ */
+function compareCodePoints(a: string, b: string): number {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    const x = a.charCodeAt(i);
+    const y = b.charCodeAt(i);
+    if (x === y) continue;
+    if ((x & 0xf800) === 0xd800 || (y & 0xf800) === 0xd800) return compareCodePointsSlow(a, b);
+    return x < y ? -1 : 1;
+  }
+  return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
 }
 
 /** Replaces lone surrogates with U+FFFD (`String.prototype.toWellFormed`, ES2024; Node 20+). */
@@ -46,17 +62,32 @@ export function canonical(value: unknown): string {
       return value.toString();
     case "object": {
       if (Array.isArray(value)) {
-        return `[${value.map((v) => (v === undefined || typeof v === "function" ? "null" : canonical(v))).join(",")}]`;
+        let out = "[";
+        for (let i = 0; i < value.length; i++) {
+          const v: unknown = value[i];
+          if (i) out += ",";
+          out += v === undefined || typeof v === "function" ? "null" : canonical(v);
+        }
+        return out + "]";
       }
       const maybe = value as { toJSON?: () => unknown };
       if (typeof maybe.toJSON === "function") return canonical(maybe.toJSON());
-      const entries = Object.keys(value)
-        .filter((k) => {
-          const v = (value as Record<string, unknown>)[k];
-          return v !== undefined && typeof v !== "function";
-        })
-        .sort(compareCodePoints);
-      return `{${entries.map((k) => `${JSON.stringify(wellFormed(k))}:${canonical((value as Record<string, unknown>)[k])}`).join(",")}}`;
+      const record = value as Record<string, unknown>;
+      const keys: string[] = [];
+      for (const k of Object.keys(record)) {
+        const v = record[k];
+        if (v !== undefined && typeof v !== "function") keys.push(k);
+      }
+      keys.sort(compareCodePoints);
+      let out = "{";
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i]!;
+        if (i) out += ",";
+        out += JSON.stringify(wellFormed(k));
+        out += ":";
+        out += canonical(record[k]);
+      }
+      return out + "}";
     }
     default:
       return "null";

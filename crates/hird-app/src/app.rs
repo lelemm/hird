@@ -1554,6 +1554,8 @@ pub(crate) struct HirdApp {
     drafts_flushed: f64,
     /// The host's time zone (D91): every time shown or asked for is local to this computer.
     pub zone: hird_core::time::Zone,
+    /// The sidebar's projection and the attention map, kept between frames.
+    pub(crate) sidebar_cache: crate::sidebar_cache::Cache,
     zone_checked: f64,
     saved_prefs: UiPrefs,
     last_tick: f64,
@@ -2007,6 +2009,7 @@ impl HirdApp {
             host_windows: launch.host_windows,
             ssh,
             zone: host_zone(),
+            sidebar_cache: Default::default(),
             zone_checked: 0.0,
             saved_prefs,
             last_tick: 0.0,
@@ -4672,7 +4675,7 @@ impl HirdApp {
             // pending): from here the rest of the input is that dialog's.
             crate::ux_dialog::hold_keys(&ctx, &self.requested_dialogs());
         }
-        let map = AttentionMap::compute(&self.client.state);
+        let map = crate::sidebar_cache::attention(self);
         let now = self.now();
         // The window's own title strip (D104): the strip's empty part drags the window; the
         // content's widgets in it come later and win; the buttons are drawn last, on top.
@@ -4827,6 +4830,8 @@ pub(crate) fn refused_client(message: String, hub_build: Option<String>, remote:
 #[cfg(test)]
 pub(crate) mod tests {
     mod perf_probe;
+    #[cfg(feature = "desktop")]
+    mod sidebar_cache;
     mod input_traces;
 
     use hird_core::demo::threads;

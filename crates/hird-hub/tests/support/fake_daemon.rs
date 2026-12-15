@@ -329,6 +329,16 @@ impl FakeDaemon {
         );
     }
 
+    /// Adds a thread with this summary (idle, empty journal), without telling connections.
+    pub fn add_thread_with(&self, summary: ThreadSummary) {
+        let mut s = self.lock();
+        s.index_changes += 1;
+        s.threads.insert(
+            summary.id.clone(),
+            FakeThread { summary, epoch: Epoch(1), journal: Vec::new(), items: Vec::new() },
+        );
+    }
+
     pub fn add_worker(&self, id: &str, parent: hird_protocol::Address) {
         self.add_thread(id);
         self.lock().threads.get_mut(&ThreadId::new(id)).unwrap().summary.spawned_by = Some(parent);
@@ -1202,13 +1212,32 @@ impl FakeDaemon {
                 Ok(json!({ "instances": s.rate_limits }))
             }
             names::THREAD_SYNC => {
-                let changed: Vec<ThreadSummary> =
-                    s.threads.values().map(|t| t.summary.clone()).collect();
+                // A full listing, paged by `maxBytes` like the daemon's when it does not fit
+                // (an index of thousands of threads); a small index is one page.
+                let skip = params["token"]
+                    .as_str()
+                    .and_then(|t| t.strip_prefix("fakepage:"))
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let max_bytes = params["maxBytes"].as_u64().map_or(usize::MAX, |n| n as usize);
+                let mut changed = Vec::new();
+                let mut bytes = 0;
+                for t in s.threads.values().skip(skip) {
+                    let size = serde_json::to_vec(&t.summary).unwrap().len();
+                    if !changed.is_empty() && bytes + size > max_bytes {
+                        break;
+                    }
+                    bytes += size;
+                    changed.push(t.summary.clone());
+                }
+                let next = skip + changed.len();
+                let more = next < s.threads.len();
+                let token = if more { format!("fakepage:{next}") } else { format!("fake:{}", s.index_changes) };
                 let result = ThreadSyncResult {
                     changed,
                     removed: vec![],
-                    token: hird_protocol::SyncToken::new(format!("fake:{}", s.index_changes)),
-                    more: false,
+                    token: hird_protocol::SyncToken::new(token),
+                    more,
                     full: true,
                     stale_instances: vec![],
                 };

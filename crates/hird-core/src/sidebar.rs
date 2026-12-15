@@ -4,7 +4,7 @@
 //! ticked composes the header text, and with nothing ticked there are no headers, newest
 //! first (docs/05-threads.md#sidebar-grouping, flattened).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use hird_protocol::attach::ConnectionStatus;
 use hird_protocol::{TargetId, ThreadSummary};
@@ -621,9 +621,13 @@ pub fn history_location(state: &AppState, key: &ThreadKey, section: &Section) ->
 
 /// A row's second line: the harness logo, then (in git) the branch and the counts.
 pub fn line2_of(state: &AppState, key: &ThreadKey) -> Option<Line2> {
-    let s = state.summary(key)?;
-    let kind = state.provider_of(key).map(|p| p.kind.to_string());
-    Some(match &s.git {
+    Some(line2_from(state, key, state.summary(key)?))
+}
+
+/// [`line2_of`] from the summary already in hand.
+fn line2_from(state: &AppState, key: &ThreadKey, s: &ThreadSummary) -> Line2 {
+    let kind = state.target(&key.target).and_then(|t| t.provider(&s.instance)).map(|p| p.kind.to_string());
+    match &s.git {
         Some(g) => Line2 {
             kind,
             branch: g.branch.clone().or_else(|| s.branch.clone()).unwrap_or_default(),
@@ -635,7 +639,7 @@ pub fn line2_of(state: &AppState, key: &ThreadKey) -> Option<Line2> {
             workers: s.children,
         },
         None => Line2 { kind, branch: String::new(), added: 0, modified: 0, deleted: 0, ahead: 0, behind: 0, workers: s.children },
-    })
+    }
 }
 
 /// D115: how a narrow row shares its width. Every mark keeps its room (`marks`, in points,
@@ -654,13 +658,23 @@ fn user_project_ref(s: &ThreadSummary) -> Option<(&str, &str)> {
 
 /// The section a thread is listed under, and its header.
 fn group_of(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping) -> (String, Option<Header>) {
+    group_parts(state, key, s, g, true)
+}
+
+/// The section a thread is listed under, without building its header: most threads join a
+/// group that already has one.
+fn group_id(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping) -> String {
+    group_parts(state, key, s, g, false).0
+}
+
+fn group_parts(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping, with_header: bool) -> (String, Option<Header>) {
     let mut id = String::from("g");
     let mut left: Vec<String> = Vec::new();
     let mut temporary = false;
     let mut folder = None;
     let mut project = None;
     if g.project {
-        match state.project_of(key) {
+        match state.project_of_summary(key, s) {
             Some(p) => {
                 id.push_str(&format!("|p:{}", p.id));
                 left.push(p.name.clone());
@@ -689,7 +703,7 @@ fn group_of(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping) -
     if g.machine {
         id.push_str(&format!("|m:{}", key.target));
     }
-    if !(g.machine || g.project || g.worktree) {
+    if !(g.machine || g.project || g.worktree) || !with_header {
         return (id, None);
     }
     let name = state.target_name(&key.target);
@@ -709,7 +723,7 @@ pub fn section_of(state: &AppState, grouping: Grouping, key: &ThreadKey) -> Opti
     let s = state.summary(key)?;
     if state.is_settled(key) && !state.is_unseen(key) && !s.archived { return Some("settled".into()); }
     if s.resource_incident.is_some() && !s.archived { return Some(RESOURCE_COORDINATORS_ID.into()); }
-    Some(group_of(state, key, s, grouping).0)
+    Some(group_id(state, key, s, grouping))
 }
 
 /// The view key for an unresolved-parent group, independent of target name or connection.
@@ -727,24 +741,79 @@ pub(crate) fn worker_has_parent(state: &AppState, summary: &ThreadSummary) -> bo
     summary.spawned_by.as_ref().is_some_and(|parent| state.key_of(parent).is_some())
 }
 
-/// The chosen order, with the floated threads on top: needs you, then unseen (D116).
-pub(crate) fn row_order(state: &AppState, map: &AttentionMap, ordering: Ordering, a: &ThreadKey, b: &ThreadKey) -> std::cmp::Ordering {
-    let title = |k: &ThreadKey| state.summary(k).map(|s| s.title.as_str()).unwrap_or("");
-    let float = |k: &ThreadKey| {
-        let d = display(state, map, k);
-        if ordering.needs_first && d.attention.is_some() {
-            0
-        } else if ordering.unseen_first && d.unseen {
-            1
-        } else {
-            2
-        }
+/// What [`sort_by_row_order`] compares for one thread, worked out once per row: deriving it
+/// inside the comparator looked the thread up several times and parsed its time on every
+/// comparison, which made sorting a 5 000-thread group most of a frame. Drawing the row reuses
+/// its display and time.
+struct RowSortKey<'a> {
+    float: u8,
+    updated: Option<i64>,
+    title: &'a str,
+    display: ThreadDisplay,
+    summary: Option<&'a ThreadSummary>,
+}
+
+fn row_sort_key<'a>(state: &'a AppState, map: &AttentionMap, ordering: Ordering, key: &ThreadKey) -> RowSortKey<'a> {
+    let summary = state.summary(key);
+    let d = crate::attention::display_of(state, map, key, summary);
+    let float = if ordering.needs_first && d.attention.is_some() {
+        0
+    } else if ordering.unseen_first && d.unseen {
+        1
+    } else {
+        2
     };
-    float(a).cmp(&float(b)).then_with(|| match ordering.order {
-        Order::LastMessage => updated(state, b).cmp(&updated(state, a)),
-        Order::AToZ => natural_cmp(title(a), title(b)),
-        Order::ZToA => natural_cmp(title(b), title(a)),
+    RowSortKey {
+        float,
+        updated: summary.and_then(|s| time::secs(&s.updated_at)),
+        title: summary.map_or("", |s| s.title.as_str()),
+        display: d,
+        summary,
+    }
+}
+
+fn cmp_row_sort_keys(ordering: Ordering, (ka, a): (&RowSortKey<'_>, &ThreadKey), (kb, b): (&RowSortKey<'_>, &ThreadKey)) -> std::cmp::Ordering {
+    ka.float.cmp(&kb.float).then_with(|| match ordering.order {
+        Order::LastMessage => kb.updated.unwrap_or(0).cmp(&ka.updated.unwrap_or(0)),
+        Order::AToZ => natural_cmp(ka.title, kb.title),
+        Order::ZToA => natural_cmp(kb.title, ka.title),
     }).then_with(|| a.cmp(b))
+}
+
+/// Sorts `items` in the chosen order of the thread each one is for, with the floated threads on
+/// top: needs you, then unseen (D116); ties by key. Every row's sort key is computed once.
+pub(crate) fn sort_by_row_order<T>(state: &AppState, map: &AttentionMap, ordering: Ordering, items: &mut Vec<T>, key: impl Fn(&T) -> &ThreadKey) {
+    if items.len() < 2 {
+        return;
+    }
+    let mut keyed: Vec<(RowSortKey<'_>, T)> = items.drain(..).map(|item| (row_sort_key(state, map, ordering, key(&item)), item)).collect();
+    keyed.sort_by(|(ka, a), (kb, b)| cmp_row_sort_keys(ordering, (ka, key(a)), (kb, key(b))));
+    items.extend(keyed.into_iter().map(|(_, item)| item));
+}
+
+/// [`sort_by_row_order`] for bare keys, keeping each one's sort key for drawing its row.
+fn sorted_by_row_order<'a>(state: &'a AppState, map: &AttentionMap, ordering: Ordering, keys: Vec<ThreadKey>) -> Vec<(RowSortKey<'a>, ThreadKey)> {
+    let mut keyed: Vec<(RowSortKey<'_>, ThreadKey)> = keys.into_iter().map(|k| (row_sort_key(state, map, ordering, &k), k)).collect();
+    keyed.sort_by(|(ka, a), (kb, b)| cmp_row_sort_keys(ordering, (ka, a), (kb, b)));
+    keyed
+}
+
+/// Most recently updated first, then by key: each thread's time is parsed once, not on every
+/// comparison.
+fn sort_newest_first(state: &AppState, keys: &mut Vec<ThreadKey>) {
+    let mut keyed: Vec<(i64, ThreadKey)> = keys.drain(..).map(|k| (updated(state, &k), k)).collect();
+    keyed.sort_by(|(ua, a), (ub, b)| ub.cmp(ua).then_with(|| a.cmp(b)));
+    keys.extend(keyed.into_iter().map(|(_, k)| k));
+}
+
+/// Whether `text.to_lowercase()` contains `needle` (already lowercase), without building the
+/// lowercase copy when both are ASCII: the filter tests every thread on every keystroke.
+fn contains_lowercased(text: &str, needle: &str) -> bool {
+    if text.is_ascii() && needle.is_ascii() {
+        let (text, needle) = (text.as_bytes(), needle.as_bytes());
+        return needle.is_empty() || text.windows(needle.len()).any(|w| w.iter().zip(needle).all(|(a, b)| a.to_ascii_lowercase() == *b));
+    }
+    text.to_lowercase().contains(needle)
 }
 
 /// The whole list. `filter` matches title and preview, case-insensitively; `open` expands
@@ -753,7 +822,7 @@ pub(crate) fn row_order(state: &AppState, map: &AttentionMap, ordering: Ordering
 pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, ordering: Ordering, filter: &str, open: Open, now: i64, zone: time::Zone) -> Vec<Section> {
     let needle = filter.trim().to_lowercase();
     let selected = state.selected_thread();
-    let text_matches = |s: &ThreadSummary| needle.is_empty() || s.title.to_lowercase().contains(&needle) || s.preview.to_lowercase().contains(&needle);
+    let text_matches = |s: &ThreadSummary| needle.is_empty() || contains_lowercased(&s.title, &needle) || contains_lowercased(&s.preview, &needle);
     // A native archive may settle while a worker gains a request on another
     // target. Keep the path to that worker visible even if HIRD already saw
     // an archive update for an ancestor.
@@ -770,18 +839,16 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         request_ancestors.contains(key) || map.own.get(key).is_some_and(|a| *a != Attention::BudgetReached)
     };
     let matches = |key: &ThreadKey, s: &ThreadSummary| !s.archived && (grouping.show_dismissed || !state.is_dismissed(key)) && text_matches(s);
-    let age = |key: &ThreadKey| {
-        RowRight::Age(state.summary(key).and_then(|s| time::secs(&s.updated_at)).map(|u| time::short_age(now - u)).unwrap_or_default())
-    };
-    let row = |key: &ThreadKey, right: RowRight, two_lines: bool| -> ThreadRow {
-        let s = state.summary(key);
+    let age_at = |updated: Option<i64>| RowRight::Age(updated.map(|u| time::short_age(now - u)).unwrap_or_default());
+    let age = |key: &ThreadKey| age_at(state.summary(key).and_then(|s| time::secs(&s.updated_at)));
+    let row_with = |key: &ThreadKey, s: Option<&ThreadSummary>, shown: ThreadDisplay, right: RowRight, two_lines: bool| -> ThreadRow {
         // Every row outside Muted has a second line: the harness logo, then (in
         // git) the branch and the counts.
-        let line2 = if two_lines { line2_of(state, key) } else { None };
+        let line2 = if two_lines { s.map(|s| line2_from(state, key, s)) } else { None };
         ThreadRow {
             key: key.clone(),
             title: s.map(|s| s.title.clone()).unwrap_or_default(),
-            display: display(state, map, key),
+            display: shown,
             right,
             line2,
             selected: selected == Some(key),
@@ -789,6 +856,14 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             archived: s.is_some_and(|s| s.archived && (worker_family::is_worker(s) || !protected_root(key))),
             dismissed: state.is_dismissed(key),
         }
+    };
+    let row = |key: &ThreadKey, right: RowRight, two_lines: bool| {
+        let s = state.summary(key);
+        row_with(key, s, crate::attention::display_of(state, map, key, s), right, two_lines)
+    };
+    // Sorted rows reuse the display and time their sort worked out.
+    let sorted_rows = |keys: Vec<ThreadKey>| -> Vec<ThreadRow> {
+        sorted_by_row_order(state, map, ordering, keys).into_iter().map(|(k, key)| row_with(&key, k.summary, k.display, age_at(k.updated), true)).collect()
     };
 
     let mut out = Vec::new();
@@ -878,10 +953,14 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             pinned.push(key.clone());
             continue;
         }
-        let (id, header) = group_of(state, key, s, grouping);
-        groups.entry(id).or_insert_with(|| (header, Vec::new())).1.push(key.clone());
+        match groups.entry(group_id(state, key, s, grouping)) {
+            std::collections::btree_map::Entry::Occupied(mut group) => group.get_mut().1.push(key.clone()),
+            std::collections::btree_map::Entry::Vacant(group) => {
+                group.insert((group_of(state, key, s, grouping).1, vec![key.clone()]));
+            }
+        }
     }
-    let newest_first = |v: &mut Vec<ThreadKey>| v.sort_by(|a, b| updated(state, b).cmp(&updated(state, a)).then_with(|| a.cmp(b)));
+    let newest_first = |v: &mut Vec<ThreadKey>| sort_newest_first(state, v);
     let children = state.threads.keys().any(|k| state.is_unseen(k)).then(|| state.children_index());
     let unseen_of = |keys: &[ThreadKey]| -> Vec<ThreadKey> {
         match &children {
@@ -889,10 +968,16 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             None => Vec::new(),
         }
     };
+    // The same, for rows already sorted: their keys in their order.
+    let unseen_of_rows = |rows: &[ThreadRow]| -> Vec<ThreadKey> {
+        if children.is_none() {
+            return Vec::new();
+        }
+        unseen_of(&rows.iter().map(|r| r.key.clone()).collect::<Vec<_>>())
+    };
     if !coordinators.is_empty() {
-        coordinators.sort_by(|a, b| row_order(state, map, ordering, a, b));
-        let unseen_keys = unseen_of(&coordinators);
-        let rows: Vec<ThreadRow> = coordinators.iter().map(|k| row(k, age(k), true)).collect();
+        let rows = sorted_rows(coordinators);
+        let unseen_keys = unseen_of_rows(&rows);
         out.push(Section {
             id: RESOURCE_COORDINATORS_ID.into(),
             kind: SectionKind::ResourceCoordinators,
@@ -906,9 +991,8 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         });
     }
     if !pinned.is_empty() {
-        pinned.sort_by(|a, b| row_order(state, map, ordering, a, b));
-        let unseen_keys = unseen_of(&pinned);
-        let rows: Vec<ThreadRow> = pinned.iter().map(|k| row(k, age(k), true)).collect();
+        let rows = sorted_rows(pinned);
+        let unseen_keys = unseen_of_rows(&rows);
         out.push(Section {
             id: "pinned".into(),
             kind: SectionKind::Pinned,
@@ -946,18 +1030,18 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             groups.insert(id, (Some(header), Vec::new()));
         }
     }
-    let mut groups: Vec<(String, Group)> = groups.into_iter().collect();
-    // Groups follow their most recent thread, whatever the order inside them.
+    // Groups follow their most recent thread, whatever the order inside them. Each group's
+    // time is worked out once, not on every comparison.
     let latest = |keys: &[ThreadKey]| keys.iter().map(|k| updated(state, k)).max().unwrap_or(0);
-    groups.sort_by(|a, b| latest(&b.1.1).cmp(&latest(&a.1.1)).then_with(|| a.0.cmp(&b.0)));
-    for (id, (header, mut keys)) in groups {
-        keys.sort_by(|a, b| row_order(state, map, ordering, a, b));
-        let unseen_keys = unseen_of(&keys);
-        let rows: Vec<_> = keys.iter().map(|k| row(k, age(k), true)).collect();
+    let mut groups: Vec<(i64, String, Group)> = groups.into_iter().map(|(id, group)| (latest(&group.1), id, group)).collect();
+    groups.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    for (_, id, (header, keys)) in groups {
+        let rows = sorted_rows(keys);
+        let unseen_keys = unseen_of_rows(&rows);
         out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len(), unseen_keys, discovery: None, rows, settled_rows: Vec::new() });
     }
     let worker_section = |kind, id, name: String, mut keys: Vec<ThreadKey>| {
-        keys.sort_by(|a, b| row_order(state, map, ordering, a, b));
+        sort_by_row_order(state, map, ordering, &mut keys, |k| k);
         let unseen_keys = unseen_of(&keys);
         let rows: Vec<_> = keys.iter().map(|key| {
             let flags = match (state.is_muted(key, now), state.summary(key).is_some_and(|s| s.archived)) {
@@ -1146,21 +1230,82 @@ impl Steady {
     pub fn apply(&mut self, mut fresh: Vec<Section>, hold: bool) -> Vec<Section> {
         if hold {
             for s in &mut fresh {
-                let Some(before) = self.shown.get(&s.id) else { continue };
-                let rank = |k: &ThreadKey| before.iter().position(|b| b == k).unwrap_or(usize::MAX);
+                let Some(places) = self.places(&s.id) else { continue };
+                let rank = |k: &ThreadKey| places.get(k).copied().unwrap_or(usize::MAX);
                 // A stable sort: new threads keep their fresh order among themselves, at the end.
-                if let Some(caption) = s.discovery.as_ref().and_then(|d| d.caption_at) {
-                    let (ordinary, discovered) = s.rows.split_at_mut(caption);
-                    ordinary.sort_by_key(|r| rank(&r.key));
-                    discovered.sort_by_key(|r| rank(&r.key));
-                } else {
-                    s.rows.sort_by_key(|r| rank(&r.key));
+                for rows in Self::held_runs(s) {
+                    rows.sort_by_cached_key(|r| rank(&r.key));
                 }
-                s.settled_rows.sort_by_key(|r| rank(&r.key));
             }
         }
-        self.shown = fresh.iter().map(|s| (s.id.clone(), s.rows.iter().chain(&s.settled_rows).map(|r| r.key.clone()).collect())).collect();
+        self.remember(&fresh);
         fresh
+    }
+
+    /// [`Steady::apply`] on sections shared with a cache: the same result, copied only when
+    /// holding actually moves a row.
+    pub fn apply_shared(&mut self, fresh: std::rc::Rc<Vec<Section>>, hold: bool) -> std::rc::Rc<Vec<Section>> {
+        if hold && fresh.iter().any(|s| self.would_move(s)) {
+            return std::rc::Rc::new(self.apply(std::rc::Rc::unwrap_or_clone(fresh), true));
+        }
+        self.remember(&fresh);
+        fresh
+    }
+
+    /// Each key's place in the order `id` was last shown, looked up once: searching the list on
+    /// every comparison made a held 5 000-row section take seconds a frame. A key listed twice
+    /// keeps its first place, as the search found it.
+    fn places(&self, id: &str) -> Option<HashMap<&ThreadKey, usize>> {
+        let before = self.shown.get(id)?;
+        let mut places: HashMap<&ThreadKey, usize> = HashMap::with_capacity(before.len());
+        for (at, key) in before.iter().enumerate() {
+            places.entry(key).or_insert(at);
+        }
+        Some(places)
+    }
+
+    /// The runs of rows a hold sorts, each on its own: the ordinary rows, the discovered ones
+    /// after the caption, and the settled ones.
+    fn held_runs(s: &mut Section) -> impl Iterator<Item = &mut [ThreadRow]> {
+        let caption = s.discovery.as_ref().and_then(|d| d.caption_at);
+        let (ordinary, discovered) = match caption {
+            Some(at) => {
+                let (ordinary, discovered) = s.rows.split_at_mut(at);
+                (ordinary, Some(discovered))
+            }
+            None => (&mut s.rows[..], None),
+        };
+        std::iter::once(ordinary).chain(discovered).chain(std::iter::once(&mut s.settled_rows[..]))
+    }
+
+    /// Whether holding `s` would move a row: a stable sort leaves rows already in rank order
+    /// where they are.
+    fn would_move(&self, s: &Section) -> bool {
+        let Some(places) = self.places(&s.id) else { return false };
+        let rank = |r: &ThreadRow| places.get(&r.key).copied().unwrap_or(usize::MAX);
+        let caption = s.discovery.as_ref().and_then(|d| d.caption_at);
+        let (ordinary, discovered) = match caption {
+            Some(at) => s.rows.split_at(at),
+            None => (&s.rows[..], &[][..]),
+        };
+        [ordinary, discovered, &s.settled_rows[..]].iter().any(|rows| !rows.is_sorted_by_key(rank))
+    }
+
+    /// Remember the order shown. A section shown as before keeps its list rather than cloning
+    /// every key again on every frame.
+    fn remember(&mut self, fresh: &[Section]) {
+        let mut shown = std::mem::take(&mut self.shown);
+        self.shown = fresh
+            .iter()
+            .map(|s| {
+                let keys = s.rows.iter().chain(&s.settled_rows).map(|r| &r.key);
+                let list = match shown.remove(&s.id) {
+                    Some(before) if before.iter().eq(keys.clone()) => before,
+                    _ => keys.cloned().collect(),
+                };
+                (s.id.clone(), list)
+            })
+            .collect();
     }
 }
 
@@ -1322,6 +1467,159 @@ pub fn new_project_targets(state: &AppState) -> Vec<NewProjectTarget> {
 pub fn new_project_choice(state: &AppState, id: &str) -> Option<TargetId> {
     let target = id.strip_prefix(NEW_PROJECT_ID)?.strip_prefix(':')?;
     new_project_targets(state).into_iter().find(|t| t.target.as_str() == target && t.reason.is_none()).map(|t| t.target)
+}
+
+#[cfg(test)]
+mod row_order_tests {
+    use super::*;
+
+    use crate::client::Client;
+    use crate::demo::{DEMO_CLIENT, DemoHub, Scenario};
+    use hird_protocol::ClientId;
+
+    const NOW: i64 = 1_795_197_600;
+
+    #[test]
+    fn the_ascii_filter_matches_as_lowercasing_did() {
+        for (text, needle) in [("Refactor The Reducer", "the r"), ("abc", ""), ("", "a"), ("ÀBC déf", "bc d"), ("İstanbul", "i̇st"), ("ab", "abc"), ("AaAaB", "aab")] {
+            assert_eq!(contains_lowercased(text, needle), text.to_lowercase().contains(needle), "{text:?} {needle:?}");
+        }
+    }
+
+    /// The comparator the sidebar used before its sort keys were computed once per row.
+    fn reference_order(state: &AppState, map: &AttentionMap, ordering: Ordering, a: &ThreadKey, b: &ThreadKey) -> std::cmp::Ordering {
+        let title = |k: &ThreadKey| state.summary(k).map(|s| s.title.as_str()).unwrap_or("");
+        let float = |k: &ThreadKey| {
+            let d = display(state, map, k);
+            if ordering.needs_first && d.attention.is_some() {
+                0
+            } else if ordering.unseen_first && d.unseen {
+                1
+            } else {
+                2
+            }
+        };
+        float(a).cmp(&float(b)).then_with(|| match ordering.order {
+            Order::LastMessage => updated(state, b).cmp(&updated(state, a)),
+            Order::AToZ => natural_cmp(title(a), title(b)),
+            Order::ZToA => natural_cmp(title(b), title(a)),
+        }).then_with(|| a.cmp(b))
+    }
+
+    /// Sorting by keys computed once per row gives exactly the order the per-comparison
+    /// comparator gave, for every ordering choice, with ties in time and title.
+    #[test]
+    fn precomputed_row_keys_sort_as_the_comparator_did() {
+        let hub = DemoHub::new(Scenario::Fleet, NOW);
+        let mut client = Client::new(Box::new(hub.clone()), "test", ClientId::new(DEMO_CLIENT));
+        client.set_warm(hub.all_threads());
+        DemoHub::apply_seams(&mut client.state);
+        for _ in 0..10_000 {
+            if !client.pump() && !hub.tick() {
+                break;
+            }
+        }
+        let (target, template) = {
+            let (key, record) = client.state.threads.iter().next().expect("the demo has threads");
+            (key.target.clone(), record.summary.clone())
+        };
+        for index in 0..400_i64 {
+            let mut thread = template.clone();
+            thread.id = ThreadKey::new(target.clone(), format!("order-{index:03}").as_str()).thread;
+            // Repeated times and titles, so the later keys break ties.
+            thread.title = format!("Thread {}", (index * 37) % 50);
+            thread.spawned_by = None;
+            thread.root = None;
+            thread.archived = false;
+            thread.updated_at = time::timestamp(NOW - (index * 7_919) % 40 * 60);
+            let key = ThreadKey::new(target.clone(), thread.id.clone());
+            client.state.upsert_summary(&target, thread);
+            if index % 3 == 0 {
+                client.state.view.entry(key).or_default().unseen = true;
+            }
+        }
+        let state = &client.state;
+        let map = AttentionMap::compute(state);
+        let keys: Vec<ThreadKey> = state.threads.keys().rev().cloned().collect();
+        assert!(keys.iter().any(|k| map.of(k).is_some()), "some threads need the user");
+        assert!(keys.iter().any(|k| display(state, &map, k).unseen), "some threads are unseen");
+        for order in [Order::LastMessage, Order::AToZ, Order::ZToA] {
+            for (needs_first, unseen_first) in [(true, true), (true, false), (false, true), (false, false)] {
+                let ordering = Ordering { order, needs_first, unseen_first, ..Ordering::default() };
+                let mut expected = keys.clone();
+                expected.sort_by(|a, b| reference_order(state, &map, ordering, a, b));
+                let mut got = keys.clone();
+                sort_by_row_order(state, &map, ordering, &mut got, |k| k);
+                assert_eq!(got, expected, "{ordering:?}");
+            }
+        }
+        let mut expected = keys.clone();
+        expected.sort_by(|a, b| updated(state, b).cmp(&updated(state, a)).then_with(|| a.cmp(b)));
+        let mut got = keys;
+        sort_newest_first(state, &mut got);
+        assert_eq!(got, expected, "newest first");
+
+        // The held order (D116) is the one the linear search gave: last shown first, new rows
+        // after in their fresh order.
+        let fresh = sections(state, &map, Grouping::default(), Ordering::default(), "", Open::default(), NOW, time::Zone::UTC);
+        let mut steady = Steady::default();
+        let mut shown = fresh.clone();
+        for section in &mut shown {
+            section.rows.reverse();
+            section.rows.truncate(section.rows.len() * 2 / 3);
+            section.settled_rows.reverse();
+        }
+        steady.apply(shown, false);
+        let before = steady.shown.clone();
+        let held = steady.apply(fresh.clone(), true);
+        let mut expected = fresh;
+        for section in &mut expected {
+            let Some(before) = before.get(&section.id) else { continue };
+            let rank = |k: &ThreadKey| before.iter().position(|b| b == k).unwrap_or(usize::MAX);
+            match section.discovery.as_ref().and_then(|d| d.caption_at) {
+                Some(caption) => {
+                    let (ordinary, discovered) = section.rows.split_at_mut(caption);
+                    ordinary.sort_by_key(|r| rank(&r.key));
+                    discovered.sort_by_key(|r| rank(&r.key));
+                }
+                None => section.rows.sort_by_key(|r| rank(&r.key)),
+            }
+            section.settled_rows.sort_by_key(|r| rank(&r.key));
+        }
+        assert!(held.iter().any(|s| s.rows.len() > 100), "a large section is held");
+        assert_eq!(held, expected, "held order");
+
+        // Shared sections (the window's cache) give what `apply` gives, and stay shared
+        // when the hold moves nothing.
+        let fresh_again = |state: &AppState, map: &AttentionMap| sections(state, map, Grouping::default(), Ordering::default(), "", Open::default(), NOW, time::Zone::UTC);
+        let shown_again = |fresh: &[Section]| {
+            let mut shown = fresh.to_vec();
+            for section in &mut shown {
+                section.rows.reverse();
+                section.rows.truncate(section.rows.len() * 2 / 3);
+                section.settled_rows.reverse();
+            }
+            shown
+        };
+        let shared = std::rc::Rc::new(fresh_again(state, &map));
+        let mut by_value = Steady::default();
+        let mut by_ref = Steady::default();
+        by_value.apply(shown_again(&shared), false);
+        by_ref.apply(shown_again(&shared), false);
+        let a = by_value.apply((*shared).clone(), true);
+        let b = by_ref.apply_shared(shared.clone(), true);
+        assert_eq!(*b, a, "a moving hold");
+        assert!(!std::rc::Rc::ptr_eq(&b, &shared), "a hold that moves rows copies");
+        assert_eq!(by_ref, by_value);
+        let again = by_ref.apply_shared(std::rc::Rc::new(a.clone()), true);
+        assert_eq!(*again, by_value.apply(a.clone(), true), "a hold that moves nothing");
+        assert_eq!(by_ref, by_value);
+        let a = std::rc::Rc::new(a);
+        assert!(std::rc::Rc::ptr_eq(&by_ref.apply_shared(a.clone(), true), &a), "a still hold stays shared");
+        assert!(std::rc::Rc::ptr_eq(&by_ref.apply_shared(shared.clone(), false), &shared), "no hold stays shared");
+        assert_eq!(*by_ref.apply_shared(shared.clone(), false), by_value.apply((*shared).clone(), false));
+        assert_eq!(by_ref, by_value);
+    }
 }
 
 #[cfg(test)]

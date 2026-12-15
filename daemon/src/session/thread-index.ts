@@ -52,6 +52,10 @@ export class ThreadIndex {
   private saving?: Promise<void>;
   private closing?: Promise<IndexCheckpoint | undefined>;
   private dirty = false;
+  /** Entries by ascending `changeSeq`; replaced entries stay until compacted (see `ordered`). */
+  private order: Array<[string, Entry]> | null = null;
+  /** Rows of `order` that no longer are the live entry of their thread. */
+  private replaced = 0;
   private started = false;
   private closed = false;
 
@@ -81,7 +85,10 @@ export class ThreadIndex {
         delete entry.summary.runningCommands;
         entry.changeSeq = ++loaded.counter;
       }
-      if (!this.closed) this.data = loaded;
+      if (!this.closed) {
+        this.data = loaded;
+        this.order = null;
+      }
     } catch { /* The authoritative records rebuild an unavailable cache. */ }
   }
 
@@ -103,7 +110,11 @@ export class ThreadIndex {
     const base = { ...summary, control: "free" as const, controlHolder: null };
     if (prev && canonical(prev.summary) === canonical(base) && canonical(prev.holder) === canonical(holder)) return false;
     this.data.counter += 1;
-    this.data.entries[summary.id] = { changeSeq: this.data.counter, summary: base, holder };
+    const entry = { changeSeq: this.data.counter, summary: base, holder };
+    this.data.entries[summary.id] = entry;
+    // The counter only grows: appending keeps the order sorted.
+    this.order?.push([summary.id, entry]);
+    if (prev) this.replaced++;
     delete this.data.tombstones[summary.id];
     this.scheduleSave();
     return true;
@@ -112,6 +123,7 @@ export class ThreadIndex {
   remove(id: string): boolean {
     if (!this.data.entries[id]) return false;
     delete this.data.entries[id];
+    this.replaced++;
     this.data.counter += 1;
     this.data.tombstones[id] = this.data.counter;
     const ids = Object.keys(this.data.tombstones);
@@ -153,14 +165,22 @@ export class ThreadIndex {
     const since = this.parse(token);
     const full = since === null;
     const from = since ?? 0;
-    const changed = Object.values(this.data.entries)
-      .filter((e) => e.changeSeq > from)
-      .sort((a, b) => a.changeSeq - b.changeSeq);
+    const order = this.ordered();
+    let lo = 0;
+    let hi = order.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (order[mid]![1].changeSeq > from) hi = mid;
+      else lo = mid + 1;
+    }
     const page: ThreadSummary[] = [];
     let bytes = 0;
     let last = from;
     let more = false;
-    for (const e of changed) {
+    for (let i = lo; i < order.length; i++) {
+      const [id, e] = order[i]!;
+      // Replaced or removed since it was ordered.
+      if (this.data.entries[id] !== e) continue;
       const s = render(e.summary, e.holder);
       const size = Buffer.byteLength(canonical(s));
       if (page.length > 0 && bytes + size > limit) {
@@ -185,6 +205,17 @@ export class ThreadIndex {
     };
     if (this.data.stale.length > 0) result.staleInstances = [...this.data.stale];
     return result;
+  }
+
+  /**
+   * The live entries in change order, built once and then appended to; a page starts with a
+   * binary search instead of sorting every thread (which made a paged full listing quadratic).
+   */
+  private ordered(): Array<[string, Entry]> {
+    if (this.order && this.replaced <= this.order.length / 2 + 64) return this.order;
+    this.order = Object.entries(this.data.entries).sort(([, a], [, b]) => a.changeSeq - b.changeSeq);
+    this.replaced = 0;
+    return this.order;
   }
 
   private scheduleSave(): void {

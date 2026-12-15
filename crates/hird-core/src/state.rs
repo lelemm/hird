@@ -583,6 +583,10 @@ pub enum FsListingState {
 }
 
 /// Everything the window shows, as data.
+///
+/// No interior mutability, anywhere inside (`Cell`, `RefCell`, locks, atomics): the client holds
+/// it as a [`crate::tracked::Tracked`], whose revision only sees changes made through `&mut`,
+/// and the window's caches trust that revision (docs/07-ui.md, "Rendering and memory").
 #[derive(Clone, Debug, Default)]
 pub struct AppState {
     /// The hub.
@@ -1178,7 +1182,11 @@ impl AppState {
     /// (`ProjectRef.kind = user`); a temporary project (or none known) is `None`. A target that
     /// does not resolve projects yet falls back to the folder rule over the known projects.
     pub fn project_of(&self, key: &ThreadKey) -> Option<&crate::projects::Project> {
-        let s = self.summary(key)?;
+        self.project_of_summary(key, self.summary(key)?)
+    }
+
+    /// [`Self::project_of`] from the thread's summary already in hand.
+    pub(crate) fn project_of_summary(&self, key: &ThreadKey, s: &ThreadSummary) -> Option<&crate::projects::Project> {
         match s.project.as_ref().and_then(|p| p.kind.as_ref()) {
             Some(ProjectKind::User) => {
                 let id = s.project.as_ref().and_then(|p| p.id.as_ref())?;
