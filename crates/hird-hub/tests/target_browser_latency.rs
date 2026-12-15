@@ -52,6 +52,7 @@ addEventListener('mousemove',e=>at(e.clientX));
 addEventListener('touchmove',e=>{at(e.touches[0].clientX);e.preventDefault()},{passive:false});
 addEventListener('mousedown',e=>{window.__clicks=(window.__clicks||0)+1;window.__trusted=e.isTrusted});
 if(location.search.includes('blink')){const k=document.createElement('div');k.style.cssText='position:fixed;right:40px;bottom:40px;width:2px;height:18px;background:#000';document.body.appendChild(k);setInterval(()=>k.style.visibility=k.style.visibility?'':'hidden',300)}
+if(location.search.includes('video')||location.search.includes('spin')){const v=location.search.includes('video'),[w,h]=v?[256,192]:[24,24],c=document.createElement('canvas');c.width=w;c.height=h;c.style.cssText=`position:fixed;right:40px;bottom:40px;width:${w}px;height:${h}px`;document.body.appendChild(c);const g=c.getContext('2d');let n=0;const f=()=>{n++;if(v){for(let y=0;y<h;y+=16)for(let x=0;x<w;x+=16){g.fillStyle=`rgb(${(x*7+n*13)&255},${(y*5+n*29)&255},${(x+y+n*41)&255})`;g.fillRect(x,y,16,16)}}else{g.fillStyle=`hsl(${n*12%360},80%,50%)`;g.fillRect(0,0,w,h)}requestAnimationFrame(f)};f()}
 </script>"#;
 
 fn root() -> PathBuf {
@@ -141,9 +142,11 @@ fn cast_latency_through_the_real_hub() {
     let link_kind = std::env::var("HIRD_CAST_LINK").unwrap_or_else(|_| "lan".into());
     let phone = std::env::var("HIRD_CAST_VIEWPORT").is_ok_and(|v| v == "phone");
     let pictures = std::env::var("HIRD_CAST_PICTURES").is_ok_and(|v| v == "1");
-    // `HIRD_CAST_BLINK=1`: a caret-sized mark blinks every 300 ms in a corner, to check that a
-    // small change does not keep the rest of a still page lossy (decision `cast-slow-link`).
-    let blink = std::env::var("HIRD_CAST_BLINK").is_ok_and(|v| v == "1");
+    // `HIRD_CAST_BLINK`: `1`, a caret-sized mark blinking every 300 ms in a corner; `video`, a
+    // 256×192 area changing every frame; `spin`, a 24×24 one. The rest of a still page must
+    // still become exact (decision `cast-slow-link`).
+    let anim = std::env::var("HIRD_CAST_BLINK").ok().filter(|v| matches!(v.as_str(), "1" | "video" | "spin"));
+    let blink = anim.is_some();
     // `HIRD_CAST_PACED=0` takes the pictures without fragment credits, to compare.
     let paced = !std::env::var("HIRD_CAST_PACED").is_ok_and(|v| v == "0");
     let draw_ms: u64 = std::env::var("HIRD_CAST_DRAW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
@@ -211,7 +214,7 @@ fn cast_latency_through_the_real_hub() {
     setup.routed(&target, names::TARGET_BROWSER_USE, json!({ "opId": "use-1", "threadId": thread, "pairing": pairing })).expect("use");
     let port = serve_page();
     let opened = setup.routed(&target, names::TARGET_BROWSER_TAB, json!({ "opId": "tab-1", "threadId": thread,
-        "action": { "kind": "open", "url": format!("http://127.0.0.1:{port}/{}", if blink { "?blink" } else { "" }) } })).expect("tab");
+        "action": { "kind": "open", "url": format!("http://127.0.0.1:{port}/{}", match anim.as_deref() { Some("1") => "?blink", Some("video") => "?video", Some("spin") => "?spin", _ => "" }) } })).expect("tab");
     let tab = opened["tabs"][0]["tab"].as_str().unwrap().to_owned();
     std::thread::sleep(Duration::from_secs(2));
 
@@ -305,8 +308,16 @@ fn cast_latency_through_the_real_hub() {
                     let img = image::RgbaImage::from_raw(u32::from(patch.width), u32::from(patch.height), screen.clone()).unwrap();
                     img.save(out.join(format!("{:05}.png", frames.len() + 1))).unwrap();
                 }
-                // Every tile as the hub's screen holds it (none left from a JPEG).
-                let exact = decoder.approximate() == 0;
+                // Every tile as the hub's screen holds it (none left from a JPEG), but those of an
+                // area that keeps changing (in the bottom right corner, 40 px in, up to 256×192).
+                let (vw, vh) = (usize::from(patch.width), usize::from(patch.height));
+                let moving = hird_desktop_codec::Rect {
+                    left: u16::try_from(vw.saturating_sub(40 + 256)).unwrap_or(0),
+                    top: u16::try_from(vh.saturating_sub(40 + 192)).unwrap_or(0),
+                    right: u16::try_from(vw).unwrap_or(u16::MAX),
+                    bottom: u16::try_from(vh).unwrap_or(u16::MAX),
+                };
+                let exact = if blink { decoder.approximate_outside(moving) == 0 } else { decoder.approximate() == 0 };
                 frames.push(json!({ "seq": 0, "arrive": ms(now), "bytes": len, "w": patch.width, "h": patch.height, "exact": exact,
                     "area": [a.left, a.top, a.right, a.bottom], "rgb": [screen[px], screen[px + 1], screen[px + 2]] }));
             }

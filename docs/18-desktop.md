@@ -486,11 +486,13 @@ The rest of this section is *Proposed*.
     worker, fills gaps from its displayed pixels, presents a single patch and acknowledges it
     once. The hub schedules no second job until the previous job and picture have completed.
     New damage accumulates meanwhile. Once an ordered update is encoded it cannot be skipped.
-  - After 600 ms without new motion, an idle viewer can receive approximate tiles losslessly
-    from the current screen: the first and those right of it in its row, up to eight. Pending
-    damage takes priority at each scheduling opportunity. A refinement already in flight costs
-    at most eight tiles (128 KiB raw) and its acknowledgement. A change of fewer than four tiles
-    (a caret, a clock) does not restart the 600 ms (decision `cast-slow-link`).
+  - An approximate tile unchanged for 600 ms is refined losslessly from the current screen:
+    the first such tile and those right of it in its row, up to eight (on a slow link about
+    50 ms of its measured rate). Each tile counts its own quiet time, so a video, a carousel or a
+    spinner does not keep the text beside it lossy. While change keeps pending, a refinement
+    goes ahead of it at most every 100 ms and never twice in a row; the change follows in the
+    next picture. A refinement in flight costs at most eight tiles (128 KiB raw) and its
+    acknowledgement (decision `cast-slow-link`).
     Refinement stops when every tile is exact. No client polling or repaint timer is needed.
   - **Lean pictures on a slow link** (decision `cast-slow-link`, Proposed). A viewer with paced
     pictures goes lean when its link's bottleneck carries under about 400 KB/s (and stops over
@@ -503,9 +505,8 @@ The rest of this section is *Proposed*.
     to carry one, so a long but fast route does not spread a picture over its round trip.
     A long but fast route or a LAN never goes lean. Lean applies to motion, a change of at least
     four tiles: any tile in it that is not a tiny delta goes as a JPEG at quality 45 (70
-    otherwise). A smaller change (a caret, a clock, a spinner) is never lean and does not
-    postpone refinement, so the rest of the screen becomes exact 600 ms after the last motion
-    while it goes on. On a 1 Mbit/s link this cut a browser cast's pictures from about 10 KB to
+    otherwise). A smaller change (a caret, a clock, a spinner) is never lean. A probe train
+    starts only when the pacing window can send it whole. On a 1 Mbit/s link this cut a browser cast's pictures from about 10 KB to
     about 3 KB.
   - Each endpoint retains one extra RGBA reference per active viewer, 4 bytes per pixel plus
     tile metadata (7.91 MiB at 1920×1080, at most 256 MiB and 16,384 tiles at 8192²).

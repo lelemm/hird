@@ -1219,7 +1219,8 @@ impl Core {
             }
             if let Some(sender) = &mut v.tiles {
                 let lean = v.pacing.as_ref().is_some_and(pacing::Pictures::lean);
-                if sender.schedule(stream, &mut v.dirty, live.session.screen_reader(), &self.tx, lean) {
+                let refine_tiles = v.pacing.as_ref().map_or(8, pacing::Pictures::refine_tiles);
+                if sender.schedule(stream, &mut v.dirty, live.session.screen_reader(), &self.tx, lean, refine_tiles) {
                     continue;
                 }
                 v.tiles = None;

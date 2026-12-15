@@ -1,4 +1,5 @@
 use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+use std::time::{Duration, Instant};
 use zstd::bulk::Compressor;
 
 use super::{Error, FULL, GROUP, Grid, JPEG, MAX_DATA, MAX_PAYLOAD, Rect, SIDE, TILE_BYTES, XOR};
@@ -25,18 +26,35 @@ impl Encoder {
     /// up to [REFINE_TILES] in all (at most 128 KiB of input). A row of text comes back exact
     /// in one picture rather than a tile at a time.
     pub fn refinement(&self) -> Option<Rect> {
+        self.quiet_refinement(None, REFINE_TILES)
+    }
+
+    /// As [Encoder::refinement], but only tiles unchanged since `quiet_since` (a video or a
+    /// spinner keeps changing; the text beside it does not), and at most `max` of them.
+    pub fn quiet_refinement(&self, quiet_since: Option<Instant>, max: usize) -> Option<Rect> {
         let grid = &self.0;
-        let first = grid.tiles.iter().position(|t| !t.exact)?;
+        let quiet = |t: &super::Tile| !t.exact && quiet_since.is_none_or(|q| t.changed.is_none_or(|c| c <= q));
+        let first = grid.tiles.iter().position(quiet)?;
         let cols = usize::from(grid.screen.right.div_ceil(SIDE)).max(1);
         let row_end = (first / cols + 1) * cols;
         let mut last = first;
-        for id in first..row_end.min(grid.tiles.len()).min(first + REFINE_TILES) {
-            if !grid.tiles[id].exact {
+        for id in first..row_end.min(grid.tiles.len()).min(first + max.clamp(1, REFINE_TILES)) {
+            let tile = &grid.tiles[id];
+            if quiet(tile) {
                 last = id;
+            } else if !tile.exact {
+                // A changing tile is not refined: the run ends before it.
+                break;
             }
         }
         let (a, b) = (grid.rect(u16::try_from(first).ok()?), grid.rect(u16::try_from(last).ok()?));
         Some(Rect { left: a.left, top: a.top, right: b.right, bottom: a.bottom })
+    }
+
+    /// When the next approximate tile will have been unchanged for `quiet`, if any is left.
+    pub fn refine_at(&self, quiet: Duration) -> Option<Instant> {
+        self.0.tiles.iter().filter(|t| !t.exact && !t.pixels.is_empty())
+            .map(|t| t.changed.map_or_else(Instant::now, |c| c + quiet)).min()
     }
 
     /// Supply the whole screen on start and resize, otherwise an aligned crop
@@ -142,6 +160,9 @@ impl Encoder {
                 _ => batch.data.extend_from_slice(&source),
             }
             tile.exact = batch.mode != JPEG;
+            if source != tile.pixels {
+                tile.changed = Some(Instant::now());
+            }
             tile.pixels.clear();
             tile.pixels.extend_from_slice(&source);
             count += 1;

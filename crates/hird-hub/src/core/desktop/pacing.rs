@@ -178,6 +178,20 @@ impl Pictures {
         }
     }
 
+    /// The link's measured rate, in bytes per second.
+    fn rate(&self) -> Option<f64> {
+        let mut sorted: Vec<f64> = self.trains.iter().copied().collect();
+        sorted.sort_by(f64::total_cmp);
+        sorted.get(sorted.len() / 2).map(|per_byte| 1. / per_byte)
+    }
+
+    /// Tiles a refinement may cover: about 50 ms of the measured link (a lossless tile of a
+    /// page, mostly flat, is about 1 KB), so one ahead of an input-driven picture delays it
+    /// little; eight while the rate is unknown.
+    pub(super) fn refine_tiles(&self) -> usize {
+        self.rate().map_or(8, |rate| ((rate * 0.05 / 1024.) as usize).clamp(1, 8))
+    }
+
     /// Time between paced fragments: the feedback's spacing (the credit turnaround over the
     /// window), but no more than the link takes to carry one once probe trains have measured
     /// it, so a long but fast route does not spread a picture over a large part of its RTT.
@@ -247,10 +261,13 @@ impl Pictures {
             let mut piece = Vec::with_capacity(1 + end - self.offset);
             piece.push(u8::from(last));
             piece.extend_from_slice(&frame[self.offset..end]);
-            // A picture's first fragments go out together, a probe train (see `measure`); one
-            // the window cut short is never finished and so not counted.
+            // A picture's first fragments go out together, a probe train (see `measure`), only
+            // when the window has room for all of it: a train the window cut short would send
+            // its tail a round trip later yet timed from its start, and mislead the feedback.
             let in_train = matches!(self.sent.back(), Some((_, _, Probe::First | Probe::Next)));
-            let probe = if self.offset == 0 && !last {
+            let pieces = (frame.len() - self.offset).div_ceil(size);
+            let room = self.window.saturating_sub(self.sent.len());
+            let probe = if self.offset == 0 && !last && room >= pieces.min(TRAIN) {
                 self.train = 1;
                 Probe::First
             } else if self.offset > 0 && in_train && self.train < TRAIN {
@@ -335,6 +352,15 @@ mod tests {
         // A one-piece picture is no pair.
         p.send(&tx, vec![1; 10]).unwrap();
         assert_eq!(p.sent.back().unwrap().2, Probe::None);
+    }
+
+    #[test]
+    fn no_train_when_the_window_cannot_send_it_whole() {
+        let (tx, _rx) = attach_writer::channel();
+        let mut p = Pictures::new(StreamId(9), 2);
+        p.credit(&tx, &[0]);
+        p.send(&tx, vec![1; PICTURE_FRAGMENT_BYTES * 3]).unwrap();
+        assert!(p.sent.iter().all(|s| s.2 == Probe::None), "two of three fit: no train");
     }
 
     #[test]

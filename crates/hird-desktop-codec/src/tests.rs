@@ -322,3 +322,27 @@ fn lean_pictures_go_jpeg_and_refinement_still_makes_them_exact() {
     assert_eq!(dec.decode(&refined).unwrap().rgba, disc(36.), "refinement is exact even when lean");
     assert!(lean.refinement().is_none());
 }
+
+/// Refinement takes only tiles that stayed unchanged: a tile that keeps changing (a video) is
+/// left, and the quiet one beside it is refined (decision `cast-slow-link`).
+#[test]
+fn refinement_skips_a_changing_tile_and_takes_the_quiet_one() {
+    let area = screen(128, 64);
+    let mut enc = Encoder::default();
+    enc.set_lean(true);
+    let a = noise(area, 1);
+    picture(&mut enc, area, &a, false);
+    let quiet_since = std::time::Instant::now();
+    // Only the left tile changes afterwards.
+    let mut b = a.clone();
+    let left = Rect { right: 64, ..area };
+    for start in area.offsets(left) {
+        for pixel in b[start..start + left.stride()].as_chunks_mut::<4>().0 {
+            pixel[0] ^= 0x55;
+        }
+    }
+    picture(&mut enc, area, &b, false);
+    let run = enc.quiet_refinement(Some(quiet_since), 8).unwrap();
+    assert_eq!((run.left, run.right), (64, 128), "the quiet right tile only");
+    assert_eq!(enc.refinement().map(|r| (r.left, r.right)), Some((0, 128)), "without a quiet time, the first approximate");
+}

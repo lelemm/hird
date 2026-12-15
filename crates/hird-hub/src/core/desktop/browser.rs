@@ -207,7 +207,8 @@ impl Core {
         }
         let reader = v.source.reader();
         let lean = v.pacing.as_ref().is_some_and(pacing::Pictures::lean);
-        if !v.tiles.schedule(stream, &mut v.dirty, reader, &self.tx, lean) {
+        let refine_tiles = v.pacing.as_ref().map_or(8, pacing::Pictures::refine_tiles);
+        if !v.tiles.schedule(stream, &mut v.dirty, reader, &self.tx, lean, refine_tiles) {
             self.browser_pictures_close(stream);
             return;
         }

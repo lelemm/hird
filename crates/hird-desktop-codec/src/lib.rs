@@ -115,6 +115,8 @@ struct Tile {
     // Empty until first cover.
     pixels: Vec<u8>,
     exact: bool,
+    /// When the encoder last sent it changed (encoder only): refinement waits for it to be quiet.
+    changed: Option<std::time::Instant>,
 }
 
 #[derive(Default, Debug)]

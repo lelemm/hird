@@ -9,10 +9,15 @@ pub(super) const FULL: hird_rdp::Rect = hird_rdp::Rect {
     right: u16::MAX,
     bottom: u16::MAX,
 };
+/// How long an approximate tile must stay unchanged before it is refined. Each tile counts on
+/// its own, so a video, a carousel or a spinner does not keep the text beside it lossy
+/// (decision `cast-slow-link`).
 const QUIET: Duration = Duration::from_millis(600);
-/// Tiles a change must span to count as motion: it postpones refinement and may go lean. A
-/// smaller one (a caret, a clock, a spinner) does neither, so the rest of the screen still
-/// becomes exact while it goes on (decision `cast-slow-link`).
+/// While the screen keeps changing, a refinement picture goes ahead of the pending change at
+/// most this often, and never twice in a row (the change follows in the next picture).
+const REFINE_GAP: Duration = Duration::from_millis(100);
+/// Tiles a change must span to count as motion, which may go lean on a slow link; a smaller one
+/// (a caret, a clock) never does (decision `cast-slow-link`).
 const MOTION_TILES: u32 = 4;
 
 /// Whether `dirty` spans enough tiles to be motion.
@@ -26,6 +31,8 @@ struct Job {
     dirty: Option<hird_rdp::Rect>,
     /// A slow link: cheap pictures in motion (decision `cast-slow-link`).
     lean: bool,
+    /// At most this many tiles in a refinement.
+    refine_tiles: usize,
 }
 
 #[derive(Default, Debug)]
@@ -33,14 +40,17 @@ pub(super) struct Sender {
     generation: Arc<()>,
     worker: Option<std::sync::mpsc::Sender<Job>>,
     busy: bool,
-    approximate: bool,
-    last_change: Option<Instant>,
+    /// When an approximate tile will have been quiet long enough to refine.
+    refine_at: Option<Instant>,
+    last_refine: Option<Instant>,
+    /// The last job was a refinement.
+    refined_last: bool,
 }
 
 #[derive(Debug)]
 pub(crate) struct Output {
     frames: Result<Vec<Vec<u8>>, hird_desktop_codec::Error>,
-    approximate: bool,
+    refine_at: Option<Instant>,
 }
 
 impl Sender {
@@ -48,23 +58,26 @@ impl Sender {
         Arc::ptr_eq(&self.generation, generation)
     }
 
-    /// Records a change about to be encoded. Motion restarts the quiet time before refinement;
-    /// a small change only starts it if nothing had. Returns whether it may go lean.
-    fn note_change(&mut self, dirty: Option<hird_rdp::Rect>, now: Instant) -> bool {
-        let Some(dirty) = dirty else { return false };
-        let moving = motion(dirty);
-        if moving || self.last_change.is_none() {
-            self.last_change = Some(now);
-        }
-        moving
+    /// An approximate tile is quiet enough to refine.
+    pub(super) fn ready(&self, now: Instant) -> bool {
+        !self.busy && self.refine_at.is_some_and(|t| now >= t)
     }
 
-    pub(super) fn ready(&self, now: Instant) -> bool {
-        !self.busy
-            && self.approximate
-            && self
-                .last_change
-                .is_some_and(|t| now.saturating_duration_since(t) >= QUIET)
+    /// What the next job is: the pending change, or a refinement (when nothing changed, or ahead
+    /// of a change at most every [REFINE_GAP] so continuous change cannot starve it), or none.
+    fn pick(&self, dirty: bool, now: Instant) -> Option<bool> {
+        if self.busy {
+            return None;
+        }
+        let refine = self.ready(now)
+            && (!dirty || (!self.refined_last && self.last_refine.is_none_or(|t| now - t >= REFINE_GAP)));
+        if refine {
+            Some(true)
+        } else if dirty {
+            Some(false)
+        } else {
+            None
+        }
     }
 
     pub(super) fn schedule(
@@ -74,11 +87,10 @@ impl Sender {
         screen: hird_rdp::ScreenReader,
         tx: &tokio::sync::mpsc::UnboundedSender<CoreEvent>,
         lean: bool,
+        refine_tiles: usize,
     ) -> bool {
         let now = Instant::now();
-        if self.busy || (dirty.is_none() && !self.ready(now)) {
-            return true;
-        }
+        let Some(refine) = self.pick(dirty.is_some(), now) else { return true };
         if self.worker.is_none() {
             let (send, recv) = std::sync::mpsc::channel::<Job>();
             let generation = self.generation.clone();
@@ -93,7 +105,7 @@ impl Sender {
                         let frames = encode(&mut encoder, &mut size, job);
                         let output = Output {
                             frames,
-                            approximate: encoder.refinement().is_some(),
+                            refine_at: encoder.refine_at(QUIET),
                         };
                         if tx
                             .send(CoreEvent::Desktop(Event::Encoded(
@@ -112,17 +124,17 @@ impl Sender {
             }
             self.worker = Some(send);
         }
-        let lean = self.note_change(*dirty, now) && lean;
+        // A refinement leaves the pending change for the next picture.
+        self.refined_last = refine;
+        let job = if refine {
+            self.last_refine = Some(now);
+            Job { screen, dirty: None, lean: false, refine_tiles }
+        } else {
+            let lean = lean && dirty.is_some_and(motion);
+            Job { screen, dirty: dirty.take(), lean, refine_tiles }
+        };
         self.busy = true;
-        self.worker.as_ref().is_some_and(|worker| {
-            worker
-                .send(Job {
-                    screen,
-                    dirty: dirty.take(),
-                    lean,
-                })
-                .is_ok()
-        })
+        self.worker.as_ref().is_some_and(|worker| worker.send(job).is_ok())
     }
 
     pub(super) fn finish(
@@ -131,7 +143,7 @@ impl Sender {
         mut send: impl FnMut(Vec<u8>) -> Result<(), ()>,
     ) -> Option<bool> {
         self.busy = false;
-        self.approximate = output.approximate;
+        self.refine_at = output.refine_at;
         let frames = output.frames.ok()?;
         let sent = !frames.is_empty();
         for frame in frames {
@@ -159,7 +171,7 @@ fn encode(
             right: r.right,
             bottom: r.bottom,
         })
-        .or_else(|| encoder.refinement());
+        .or_else(|| encoder.quiet_refinement(Instant::now().checked_sub(QUIET), job.refine_tiles));
     let Some(area) = area else { return Ok(vec![]) };
     let (w, h, area, rgba, reset) = job.screen.read(|screen| {
         let (w, h) = (screen.width, screen.height);
@@ -244,8 +256,7 @@ mod tests {
     fn replacement_rejects_old_completions_and_idle_refinement_waits_for_work() {
         let now = Instant::now();
         let mut sender = Sender {
-            last_change: Some(now),
-            approximate: true,
+            refine_at: Some(now + QUIET),
             ..Default::default()
         };
         let old = sender.generation.clone();
@@ -257,7 +268,7 @@ mod tests {
         let mut sent = Vec::new();
         let out = Output {
             frames: Ok(split(&[1, 2, 3])),
-            approximate: false,
+            refine_at: None,
         };
         assert_eq!(
             sender.finish(out, |p| {
@@ -272,24 +283,28 @@ mod tests {
     }
 
     #[test]
-    fn a_small_change_neither_postpones_refinement_nor_goes_lean() {
+    fn continuous_change_cannot_starve_refinement() {
         let now = Instant::now();
-        let mut sender = Sender::default();
+        // A tile is quiet enough to refine, while change keeps pending (a video, a spinner).
+        let mut sender = Sender { refine_at: Some(now), ..Default::default() };
+        assert_eq!(sender.pick(true, now), Some(true), "a refinement goes ahead of the change");
+        sender.last_refine = Some(now);
+        sender.refined_last = true;
+        assert_eq!(sender.pick(true, now + REFINE_GAP), Some(false), "then the change, never two in a row");
+        sender.refined_last = false;
+        assert_eq!(sender.pick(true, now + REFINE_GAP / 2), Some(false), "not sooner than the gap");
+        assert_eq!(sender.pick(false, now + REFINE_GAP / 2), Some(true), "nothing else pending: refine");
+        assert_eq!(sender.pick(true, now + REFINE_GAP), Some(true), "and again ahead of it");
+        // Nothing to refine: only the change goes.
+        let quiet = Sender::default();
+        assert_eq!(quiet.pick(true, now), Some(false));
+        assert_eq!(quiet.pick(false, now), None);
+    }
+
+    #[test]
+    fn only_motion_goes_lean() {
         let rect = |l: u16, t: u16, r: u16, b: u16| hird_rdp::Rect { left: l, top: t, right: r, bottom: b };
-        // Motion (a scroll of 8 × 4 tiles): lean may apply, refinement waits for quiet.
-        assert!(sender.note_change(Some(rect(0, 0, 512, 256)), now));
-        sender.approximate = true;
-        assert!(!sender.ready(now + QUIET / 2));
-        // A caret blinking every 300 ms beside the text: one tile, never lean, and refinement
-        // of the rest comes once the motion is QUIET old.
-        for i in 1..=4u32 {
-            let at = now + Duration::from_millis(300) * i;
-            assert!(!sender.note_change(Some(rect(600, 20, 602, 40)), at));
-        }
-        assert!(sender.ready(now + QUIET));
-        // A small change alone still starts the quiet time when nothing had.
-        let mut fresh = Sender { approximate: true, ..Default::default() };
-        assert!(!fresh.note_change(Some(rect(0, 0, 10, 10)), now));
-        assert!(fresh.ready(now + QUIET));
+        assert!(motion(rect(0, 0, 512, 256)), "a scroll of 8 × 4 tiles");
+        assert!(!motion(rect(600, 20, 602, 40)), "a caret");
     }
 }
