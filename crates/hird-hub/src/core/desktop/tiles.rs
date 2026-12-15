@@ -10,11 +10,21 @@ pub(super) const FULL: hird_rdp::Rect = hird_rdp::Rect {
     bottom: u16::MAX,
 };
 const QUIET: Duration = Duration::from_millis(600);
+/// Tiles a change must span to count as motion: it postpones refinement and may go lean. A
+/// smaller one (a caret, a clock, a spinner) does neither, so the rest of the screen still
+/// becomes exact while it goes on (decision `cast-slow-link`).
+const MOTION_TILES: u32 = 4;
+
+/// Whether `dirty` spans enough tiles to be motion.
+fn motion(dirty: hird_rdp::Rect) -> bool {
+    let side = |a: u16, b: u16| u32::from(b.saturating_sub(a)).div_ceil(64);
+    side(dirty.left, dirty.right) * side(dirty.top, dirty.bottom) >= MOTION_TILES
+}
 
 struct Job {
     screen: hird_rdp::ScreenReader,
     dirty: Option<hird_rdp::Rect>,
-    /// A slow link: cheap pictures in motion (P749).
+    /// A slow link: cheap pictures in motion (decision `cast-slow-link`).
     lean: bool,
 }
 
@@ -36,6 +46,17 @@ pub(crate) struct Output {
 impl Sender {
     pub(super) fn current(&self, generation: &Arc<()>) -> bool {
         Arc::ptr_eq(&self.generation, generation)
+    }
+
+    /// Records a change about to be encoded. Motion restarts the quiet time before refinement;
+    /// a small change only starts it if nothing had. Returns whether it may go lean.
+    fn note_change(&mut self, dirty: Option<hird_rdp::Rect>, now: Instant) -> bool {
+        let Some(dirty) = dirty else { return false };
+        let moving = motion(dirty);
+        if moving || self.last_change.is_none() {
+            self.last_change = Some(now);
+        }
+        moving
     }
 
     pub(super) fn ready(&self, now: Instant) -> bool {
@@ -91,9 +112,7 @@ impl Sender {
             }
             self.worker = Some(send);
         }
-        if dirty.is_some() {
-            self.last_change = Some(now);
-        }
+        let lean = self.note_change(*dirty, now) && lean;
         self.busy = true;
         self.worker.as_ref().is_some_and(|worker| {
             worker
@@ -250,5 +269,27 @@ mod tests {
         assert_eq!(sent, vec![vec![DesktopFrame::TILES_END, 1, 2, 3]]);
         assert!(!sender.ready(now + QUIET));
         assert!(!Sender::default().current(&old));
+    }
+
+    #[test]
+    fn a_small_change_neither_postpones_refinement_nor_goes_lean() {
+        let now = Instant::now();
+        let mut sender = Sender::default();
+        let rect = |l: u16, t: u16, r: u16, b: u16| hird_rdp::Rect { left: l, top: t, right: r, bottom: b };
+        // Motion (a scroll of 8 × 4 tiles): lean may apply, refinement waits for quiet.
+        assert!(sender.note_change(Some(rect(0, 0, 512, 256)), now));
+        sender.approximate = true;
+        assert!(!sender.ready(now + QUIET / 2));
+        // A caret blinking every 300 ms beside the text: one tile, never lean, and refinement
+        // of the rest comes once the motion is QUIET old.
+        for i in 1..=4u32 {
+            let at = now + Duration::from_millis(300) * i;
+            assert!(!sender.note_change(Some(rect(600, 20, 602, 40)), at));
+        }
+        assert!(sender.ready(now + QUIET));
+        // A small change alone still starts the quiet time when nothing had.
+        let mut fresh = Sender { approximate: true, ..Default::default() };
+        assert!(!fresh.note_change(Some(rect(0, 0, 10, 10)), now));
+        assert!(fresh.ready(now + QUIET));
     }
 }

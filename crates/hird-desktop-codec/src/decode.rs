@@ -13,6 +13,11 @@ pub struct Decoder(Grid);
 impl Decoder {
     /// Decode a complete picture. An error invalidates the reference and the
     /// stream must restart with a full cover.
+    /// Tiles shown approximately (from a JPEG) and not yet refined.
+    pub fn approximate(&self) -> usize {
+        self.0.tiles.iter().filter(|t| !t.pixels.is_empty() && !t.exact).count()
+    }
+
     pub fn decode(&mut self, payload: &[u8]) -> Result<Patch, Error> {
         let result = self.picture(payload);
         if result.is_err() {

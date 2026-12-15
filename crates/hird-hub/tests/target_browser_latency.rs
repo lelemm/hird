@@ -7,7 +7,8 @@
 //!   cargo test -p hird-hub --test target_browser_latency -- --ignored --nocapture
 //! ```
 //!
-//! `HIRD_CAST_LINK` is `lan` (unshaped) or `mobile` (1 Mbit/s each way, 75–105 ms one way);
+//! `HIRD_CAST_LINK` is `lan` (unshaped), `mobile` (1 Mbit/s each way, 75–105 ms one way) or
+//! `wan` (50 Mbit/s, 80–90 ms one way);
 //! `HIRD_CAST_VIEWPORT` is `desktop` (1280×800 @1), `phone` (412×860 @3) or `phonepx` (1080×1700
 //! @1, the phone's own pixels as Android casts now); `HIRD_CAST_ARGS`
 //! adds browser switches (default `--headless=new`). The viewer sends a mouse move every 16 ms
@@ -50,6 +51,7 @@ const at=x=>{const i=Math.round((x-20)/4);document.getElementById('m').style.bac
 addEventListener('mousemove',e=>at(e.clientX));
 addEventListener('touchmove',e=>{at(e.touches[0].clientX);e.preventDefault()},{passive:false});
 addEventListener('mousedown',e=>{window.__clicks=(window.__clicks||0)+1;window.__trusted=e.isTrusted});
+if(location.search.includes('blink')){const k=document.createElement('div');k.style.cssText='position:fixed;right:40px;bottom:40px;width:2px;height:18px;background:#000';document.body.appendChild(k);setInterval(()=>k.style.visibility=k.style.visibility?'':'hidden',300)}
 </script>"#;
 
 fn root() -> PathBuf {
@@ -139,6 +141,9 @@ fn cast_latency_through_the_real_hub() {
     let link_kind = std::env::var("HIRD_CAST_LINK").unwrap_or_else(|_| "lan".into());
     let phone = std::env::var("HIRD_CAST_VIEWPORT").is_ok_and(|v| v == "phone");
     let pictures = std::env::var("HIRD_CAST_PICTURES").is_ok_and(|v| v == "1");
+    // `HIRD_CAST_BLINK=1`: a caret-sized mark blinks every 300 ms in a corner, to check that a
+    // small change does not keep the rest of a still page lossy (decision `cast-slow-link`).
+    let blink = std::env::var("HIRD_CAST_BLINK").is_ok_and(|v| v == "1");
     // `HIRD_CAST_PACED=0` takes the pictures without fragment credits, to compare.
     let paced = !std::env::var("HIRD_CAST_PACED").is_ok_and(|v| v == "0");
     let draw_ms: u64 = std::env::var("HIRD_CAST_DRAW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
@@ -206,14 +211,14 @@ fn cast_latency_through_the_real_hub() {
     setup.routed(&target, names::TARGET_BROWSER_USE, json!({ "opId": "use-1", "threadId": thread, "pairing": pairing })).expect("use");
     let port = serve_page();
     let opened = setup.routed(&target, names::TARGET_BROWSER_TAB, json!({ "opId": "tab-1", "threadId": thread,
-        "action": { "kind": "open", "url": format!("http://127.0.0.1:{port}/") } })).expect("tab");
+        "action": { "kind": "open", "url": format!("http://127.0.0.1:{port}/{}", if blink { "?blink" } else { "" }) } })).expect("tab");
     let tab = opened["tabs"][0]["tab"].as_str().unwrap().to_owned();
     std::thread::sleep(Duration::from_secs(2));
 
     // The viewer, on the chosen link.
     let _proxy;
-    let link = if link_kind == "mobile" {
-        let l = link::Link::start(hub.socket.clone(), link::Shape::mobile());
+    let link = if link_kind == "mobile" || link_kind == "wan" {
+        let l = link::Link::start(hub.socket.clone(), if link_kind == "wan" { link::Shape::wan() } else { link::Shape::mobile() });
         let c = HubClient::connect_tcp(l.address.parse().unwrap(), || {}).unwrap();
         _proxy = Some(l);
         c
@@ -300,7 +305,9 @@ fn cast_latency_through_the_real_hub() {
                     let img = image::RgbaImage::from_raw(u32::from(patch.width), u32::from(patch.height), screen.clone()).unwrap();
                     img.save(out.join(format!("{:05}.png", frames.len() + 1))).unwrap();
                 }
-                frames.push(json!({ "seq": 0, "arrive": ms(now), "bytes": len, "w": patch.width, "h": patch.height,
+                // Every tile as the hub's screen holds it (none left from a JPEG).
+                let exact = decoder.approximate() == 0;
+                frames.push(json!({ "seq": 0, "arrive": ms(now), "bytes": len, "w": patch.width, "h": patch.height, "exact": exact,
                     "area": [a.left, a.top, a.right, a.bottom], "rgb": [screen[px], screen[px + 1], screen[px + 2]] }));
             }
             acks.push((now + Duration::from_millis(draw_ms), u64::MAX));
@@ -383,6 +390,13 @@ fn cast_latency_through_the_real_hub() {
         "sends": sends, "frames": frames, "viewport": viewport, "link": link_kind, "state": if pictures { "tiles" } else { "hub" },
     }).to_string()).unwrap();
     eprintln!("frames {} → {}", frames.len(), out.display());
+    if pictures && let Some(last) = sends.last().and_then(|s| s["t"].as_f64()) {
+        let settled = frames.iter().find(|f| f["arrive"].as_f64().unwrap_or(0.) > last && f["exact"] == true);
+        match settled {
+            Some(f) => eprintln!("screen exact {:.0} ms after the last move", f["arrive"].as_f64().unwrap() - last),
+            None => eprintln!("screen never exact after the last move"),
+        }
+    }
     v.send(names::TARGET_BROWSER_UNCAST, &t, json!({ "cast": "lat-1" }));
     drop(v);
     drop(setup);
@@ -461,6 +475,13 @@ fn private_hub_for_a_phone() {
     let page = serve_page();
     let opened = setup.routed(&target, names::TARGET_BROWSER_TAB, json!({ "opId": "tab-1", "threadId": thread,
         "action": { "kind": "open", "url": format!("http://127.0.0.1:{page}/") } })).expect("tab");
+    // `HIRD_PHONE_LINK=wan|mobile`: also a shaped link to this hub, for a window on this machine
+    // (`hird --hub <address>`), to try a remote desktop or a cast over such a link.
+    let _shaped = std::env::var("HIRD_PHONE_LINK").ok().map(|kind| {
+        let l = link::Link::start(hub.socket.clone(), if kind == "wan" { link::Shape::wan() } else { link::Shape::mobile() });
+        eprintln!("SHAPED {kind} link to the hub at {}", l.address);
+        l
+    });
     eprintln!("READY hub build {build} on Tailscale port {port}; thread {thread}; tab {}", opened["tabs"][0]["tab"]);
     std::fs::write(work.join("ready"), "1").ok();
     if let Ok(f) = std::env::var("HIRD_PHONE_READY") { std::fs::write(f, format!("{thread}\n")).ok(); }

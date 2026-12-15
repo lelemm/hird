@@ -486,18 +486,27 @@ The rest of this section is *Proposed*.
     worker, fills gaps from its displayed pixels, presents a single patch and acknowledges it
     once. The hub schedules no second job until the previous job and picture have completed.
     New damage accumulates meanwhile. Once an ordered update is encoded it cannot be skipped.
-  - After 600 ms without new damage, an idle viewer can receive one approximate tile losslessly
-    from the current screen. Pending damage takes priority at each scheduling opportunity.
-    A refinement already in flight costs at most one tile (16 KiB raw) and its acknowledgement.
+  - After 600 ms without new motion, an idle viewer can receive approximate tiles losslessly
+    from the current screen: the first and those right of it in its row, up to eight. Pending
+    damage takes priority at each scheduling opportunity. A refinement already in flight costs
+    at most eight tiles (128 KiB raw) and its acknowledgement. A change of fewer than four tiles
+    (a caret, a clock) does not restart the 600 ms (decision `cast-slow-link`).
     Refinement stops when every tile is exact. No client polling or repaint timer is needed.
   - **Lean pictures on a slow link** (decision `cast-slow-link`, Proposed). A viewer with paced
-    pictures has its link's rate measured from the fragments' credits: credits of fragments
-    sent close together arrive spaced by the bottleneck's time to carry one. Under about
-    400 KB/s (3.2 Mbit/s) the viewer's pictures go lean until the rate is over 600 KB/s: any
-    tile that is not a tiny delta goes as a JPEG at quality 45 (70 otherwise) while the screen
-    moves, and refinement makes it exact once it is still, as for any approximate tile. On a
-    1 Mbit/s link this cut a browser cast's pictures from about 10 KB to about 2 KB. A LAN never
-    goes lean.
+    pictures goes lean when its link's bottleneck carries under about 400 KB/s (and stops over
+    600 KB/s). The pacer measures it with probe trains: a picture's first fragments (up to four)
+    go out together, so the last one's credit comes after the first's by the bottleneck's time
+    to carry the rest, whatever the route's length or the pacing window. Jitter on the way and
+    back stretches some trains and squeezes others, so the median of the last eight counts; a
+    train of four is long enough that jitter cannot squeeze a slow link's to nothing. Once
+    measured, the rate also bounds the pacing: fragments are spaced no more than the link takes
+    to carry one, so a long but fast route does not spread a picture over its round trip.
+    A long but fast route or a LAN never goes lean. Lean applies to motion, a change of at least
+    four tiles: any tile in it that is not a tiny delta goes as a JPEG at quality 45 (70
+    otherwise). A smaller change (a caret, a clock, a spinner) is never lean and does not
+    postpone refinement, so the rest of the screen becomes exact 600 ms after the last motion
+    while it goes on. On a 1 Mbit/s link this cut a browser cast's pictures from about 10 KB to
+    about 3 KB.
   - Each endpoint retains one extra RGBA reference per active viewer, 4 bytes per pixel plus
     tile metadata (7.91 MiB at 1920×1080, at most 256 MiB and 16,384 tiles at 8192²).
     This excludes transient crops, compressed pieces, the patch and display buffers. The

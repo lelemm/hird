@@ -3,26 +3,40 @@ use zstd::bulk::Compressor;
 
 use super::{Error, FULL, GROUP, Grid, JPEG, MAX_DATA, MAX_PAYLOAD, Rect, SIDE, TILE_BYTES, XOR};
 
-/// Sender state for one viewer. The second field: lean pictures (a slow link, P749).
+/// Sender state for one viewer. The second field: lean pictures (a slow link, decision `cast-slow-link`).
 #[derive(Default, Debug)]
 pub struct Encoder(Grid, bool);
 
 /// JPEG quality of a tile: the usual, and lean (a slow link, where pictures in motion should be
 /// cheap; refinement makes them exact once the screen is still).
 const QUALITY: u8 = 70;
+/// Tiles one refinement may cover.
+const REFINE_TILES: usize = 8;
 const LEAN_QUALITY: u8 = 45;
 
 impl Encoder {
     /// On a slow link, any tile that is not a tiny change goes as a lower-quality JPEG while the
-    /// screen moves; refinement still makes it exact once it is still (P749).
+    /// screen moves; refinement still makes it exact once it is still (decision `cast-slow-link`).
     pub fn set_lean(&mut self, lean: bool) {
         self.1 = lean;
     }
 
-    /// One approximate tile to refresh losslessly (at most 16 KiB of input).
+    /// Approximate tiles to refresh losslessly: the first, and those right of it in its row
+    /// up to [REFINE_TILES] in all (at most 128 KiB of input). A row of text comes back exact
+    /// in one picture rather than a tile at a time.
     pub fn refinement(&self) -> Option<Rect> {
-        let id = self.0.tiles.iter().position(|t| !t.exact)?;
-        Some(self.0.rect(u16::try_from(id).ok()?))
+        let grid = &self.0;
+        let first = grid.tiles.iter().position(|t| !t.exact)?;
+        let cols = usize::from(grid.screen.right.div_ceil(SIDE)).max(1);
+        let row_end = (first / cols + 1) * cols;
+        let mut last = first;
+        for id in first..row_end.min(grid.tiles.len()).min(first + REFINE_TILES) {
+            if !grid.tiles[id].exact {
+                last = id;
+            }
+        }
+        let (a, b) = (grid.rect(u16::try_from(first).ok()?), grid.rect(u16::try_from(last).ok()?));
+        Some(Rect { left: a.left, top: a.top, right: b.right, bottom: a.bottom })
     }
 
     /// Supply the whole screen on start and resize, otherwise an aligned crop

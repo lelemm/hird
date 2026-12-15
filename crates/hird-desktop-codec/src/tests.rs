@@ -127,16 +127,17 @@ fn sparse_patch_preserves_a_lossy_hole_and_refines_latest_pixels() {
     assert_eq!(crop(area, &display, middle), original);
 
     source[256] ^= 1;
-    for _ in 0..3 {
-        let tile = enc.refinement().unwrap();
-        assert!(tile.bytes() <= TILE_BYTES);
+    let mut rounds = 0;
+    while let Some(tile) = enc.refinement() {
+        rounds += 1;
+        assert!(rounds <= 3 && tile.bytes() <= 8 * TILE_BYTES);
         let payload = enc
             .encode(186, 64, tile, &crop(area, &source, tile), true)
             .unwrap()
             .unwrap();
         apply(area, &mut display, &dec.decode(&payload).unwrap());
     }
-    assert_eq!(enc.refinement(), None);
+    assert_eq!(rounds, 1, "the row's approximate tiles in one refinement");
     assert_eq!(display, source);
 }
 
