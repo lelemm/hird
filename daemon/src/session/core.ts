@@ -1522,15 +1522,17 @@ export class Core {
    * Replaces the previous set. A thread now kept that the caps had cut is listed again; one no
    * longer kept is trimmed at the next scan.
    */
-  keep(p: { threadIds?: unknown }): Record<string, never> {
+  async keep(p: { threadIds?: unknown }): Promise<Record<string, never>> {
     const ids = Array.isArray(p.threadIds) ? p.threadIds.filter((x): x is string => typeof x === "string") : null;
     if (!ids) throw rpc("invalid_params", "threadIds must be a list of thread ids");
     const before = this.kept;
-    this.kept = new Set(ids);
-    this.opts.persistence.replaceSync(this.keepFile, "keep.json", JSON.stringify({ threadIds: [...this.kept] }));
-    for (const id of new Set([...before, ...this.kept])) {
+    const kept = new Set(ids);
+    this.kept = kept;
+    // Queued in order with earlier saves; durable before the answer, without stopping the loop.
+    await this.opts.persistence.replace(this.keepFile, "keep.json", JSON.stringify({ threadIds: [...kept] }));
+    for (const id of new Set([...before, ...kept])) {
       const rt = this.threads.get(id);
-      if (rt && !rt.deleted && before.has(id) !== this.kept.has(id)) this.updateIndex(rt);
+      if (rt && !rt.deleted && before.has(id) !== kept.has(id)) this.updateIndex(rt);
     }
     return {};
   }
@@ -2760,7 +2762,7 @@ export class Core {
     return journal.appendDurable(event, meta, prerequisite, beforePublish, admission);
   }
 
-  private async waitForProjection(rt: ThreadRuntime): Promise<void> {
+  private async waitForProjection(rt: ThreadRuntime, providerEvents: boolean): Promise<void> {
     if (this.requestStorage.has(rt)) return;
     const readers = this.projectionReaders.get(rt) ?? new Set<() => void>();
     this.projectionReaders.set(rt, readers);
@@ -2768,10 +2770,15 @@ export class Core {
     const storageStalled = new Promise<void>(resolve => { stalled = resolve; });
     readers.add(stalled);
     const completed = (async () => {
-      await this.providerTails.get(this.nativeKey(rt.record.instance, rt.record.native));
+      // Provider events still being handled are journaled after the page's position and reach
+      // the subscriber live. Only a projection that merges the harness's own history must wait
+      // for them, so that an item is not taken from the harness while its event is in flight.
+      if (providerEvents) await this.providerTails.get(this.nativeKey(rt.record.instance, rt.record.native));
       await this.requestWrites.get(rt);
       await this.turnBegins.get(rt)?.committed;
-      await rt.journal?.drain();
+      // Only what was reserved by now: a streaming turn keeps appending, and waiting for the
+      // queue to be empty would hold an opening read for as long as the turn produces events.
+      await rt.journal?.drainReserved();
     })();
     try { await Promise.race([completed, storageStalled]); }
     finally {
@@ -2916,6 +2923,7 @@ export class Core {
     if (!rt.projectionLoading) {
       rt.projectionLoading = (async () => {
         const journal = this.journalOf(rt);
+        await journal.preload();
         let base: Item[] = [];
         const wakeHistory = journal.wakeHistory();
         const openingIds = wakeHistory.size
@@ -2935,7 +2943,7 @@ export class Core {
             }
           }
         }
-        await this.waitForProjection(rt);
+        await this.waitForProjection(rt, nativeHistoryNeeded || wakeWithoutOpening);
         this.flushDeltas(rt);
         const p = new Projection();
         const inJournal = new Set<string>();
@@ -3092,8 +3100,10 @@ export class Core {
   /** `thread/read`: newest first, bounded by bytes, from a snapshot bound to its position. */
   async read(client: ClientLink, p: ThreadReadParams): Promise<ThreadReadResult> {
     const rt = await this.requireThread(p.threadId);
+    // A cold journal is read off the event loop before anything below needs its records.
+    await this.journalOf(rt).preload();
     if (!p.cursor && this.hasProviderGap(rt)) rt.projection = null;
-    if (!p.cursor || p.around) await this.waitForProjection(rt);
+    if (!p.cursor || p.around) await this.waitForProjection(rt, false);
     const limit = Math.max(1024, Math.min(p.maxBytes ?? PAGE_MAX_BYTES, PAGE_MAX_BYTES));
     const maxItems = typeof p.maxItems === "number" && Number.isFinite(p.maxItems) ? Math.max(1, Math.min(200, Math.floor(p.maxItems))) : Infinity;
     const cursor = p.cursor ? String(p.cursor) : null;
@@ -3307,6 +3317,7 @@ export class Core {
 
   async subscribe(client: ClientLink, p: { threadId: string; epoch?: number | null; afterSeq?: number | null }, register: (cursor: number, mode: "replay" | "reset") => void, historyOnly = false): Promise<ThreadSubscribeResult> {
     const rt = await this.requireThread(p.threadId);
+    await this.journalOf(rt).preload();
     const nativeUnavailable = this.nativeDeleteUnavailable(rt);
     const readOnly = historyOnly || nativeUnavailable !== null;
     if (!readOnly) {

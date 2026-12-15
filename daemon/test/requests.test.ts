@@ -355,6 +355,9 @@ test("lookup, sync, subscription and mesh observers share the head behind a manu
     release();
     await answer;
     await until(() => meshSawItem && d.core.index.get(threadId)?.summary.preview === future, "committed preview and mesh item");
+    // A read serves what is journaled; provider events still being handled follow it live
+    // (`open-thread-slow-disk`), so wait for the usage event to be committed.
+    await until(() => rt.context?.used === 123, "committed usage");
     const snapshot = await other.request("thread/read", { threadId });
     assert.equal(snapshot.context.used, 123);
     assert.ok(snapshot.items.some((item: Item) => item.id === "future-message"));
