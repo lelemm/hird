@@ -35,6 +35,7 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("project-icons-strip@2x", "project-icons-strip-2x"),
     ("project-icons-settings@2x", "project-icons-settings-2x"),
     ("project-icons-settings-narrow@2x", "project-icons-settings-narrow-2x"),
+    ("script-group", "script-group"),
     ("target-browser-suggest", "target-browser-suggest"),
     ("schedules-list", "schedules-list"),
     ("schedules-draft", "schedules-draft"),
@@ -2432,6 +2433,19 @@ git diff --check
             }
             app.ui.scroll_to = Some(id);
             app.ui.scroll_end = false;
+        }
+        "script-group" => {
+            // P752: the turn's shell commands folded into one line, one of them failed.
+            let k = threads::parser();
+            app.open(&k, None);
+            if let Some(t) = app.client.state.transcripts.get_mut(&k) {
+                let mut items = t.items().to_vec();
+                if let Some(item) = items.iter_mut().find(|item| item.id.as_str() == "parser-6") {
+                    item.status = hird_protocol::ItemStatus::Failed;
+                }
+                t.replace_all(items, 99);
+            }
+            app.ui.worked.toggle(&k, &"p-t1".into());
         }
         "85" => {
             // A Codex turn whose hidden reasoning (empty summaries) sat between the commands:

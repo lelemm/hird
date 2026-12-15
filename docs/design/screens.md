@@ -351,6 +351,15 @@ and activity is quiet.**
   a small quiet block between two paragraphs of prose, not ten rows competing with them. A
   long run folds further into a single line — `12 steps · 9 commands, 3 messages` — that
   expands to the individual lines.
+- **Consecutive scripts of one language fold into one line** (P752): two or more shell
+  commands in a row that run the same interpreter — `Ran 5 python scripts`, `Running 3 bash
+  scripts` while one is under way — after the shell prompt mark, with the reasoning between them
+  inside the group. Their failures follow in the failed colour — `Ran 4 bash scripts · 2 failed`
+  — and the failed commands stay inside the group. The language is read from the command (past
+  `cd`, a `bash -lc` wrapper, assignments and runners such as `sudo`, `timeout` and `uv run`);
+  a command that runs no known interpreter (python, node, bun, deno, ruby, perl, php,
+  PowerShell) is a script of its shell. Another language, or any other step, ends the group. A
+  group counts as one line towards folding the run around it.
 - **Clicking an activity line expands it in place** to its detail: the command and its output,
   the full message with its *To* or *From* and its receipt, the list of workers. Expanded
   detail is still drawn in the muted style. The open line ends in **Hide** and collapses on

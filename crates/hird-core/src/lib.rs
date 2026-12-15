@@ -67,6 +67,7 @@ pub mod target_browser;
 pub mod pr;
 pub mod prefs;
 pub mod themes;
+pub mod scripts;
 pub mod settings;
 pub mod ssh_setup;
 pub mod public_extension;

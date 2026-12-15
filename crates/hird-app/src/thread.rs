@@ -2390,9 +2390,15 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
                 ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<OpeningRunRow>>(opening_run_rows_id()).extend(rows));
             }
         }
-        Block::Folded { first, text, failed, .. } => {
+        Block::Folded { first, text, failed, script, .. } => {
             let open = v.ui.expansion.runs.contains(&(key.clone(), first.clone()));
-            let resp = line_row(ui, &mut v.sel(unit), &p, Row { state_mark: if *failed { Some(Mark::Failed) } else { None }, mark: LineMark::Other, text, highlighted: false, folded: true, counts: None, trailer: None, open: Some(open), label: open.then_some(hird_core::activity::GENERIC_HOLDS), running: false, anchor: None, names: Vec::new(), context_menu: false }, actions);
+            // A script group leads with the shell prompt (a spinner while one runs) and keeps
+            // its failures in the failed colour after the text, not as the failed mark (P752).
+            let (state_mark, failures, running) = match script {
+                Some(s) => (None, s.failures(), s.running),
+                None => (failed.then_some(Mark::Failed), None, false),
+            };
+            let resp = line_row(ui, &mut v.sel(unit), &p, Row { state_mark, mark: LineMark::Other, text, highlighted: false, folded: true, counts: None, failures, prompt: script.is_some(), trailer: None, open: Some(open), label: open.then_some(hird_core::activity::GENERIC_HOLDS), running, anchor: None, names: Vec::new(), context_menu: false }, actions);
             crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.~folded:{first}"), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
             if resp.clicked() {
                 v.ui.expansion.toggle_run(key, first);
@@ -2410,6 +2416,8 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
                     highlighted: false,
                     folded: true,
                     counts: Some((totals.added, totals.removed)),
+                    failures: None,
+                    prompt: false,
                     trailer: Some(if *expanded { "hide all" } else { "show all" }),
                     open: None,
                     label: None,
@@ -2736,6 +2744,10 @@ struct Row<'a> {
     folded: bool,
     /// Lines added and removed, in the git colours after the text.
     counts: Option<(u32, u32)>,
+    /// A script group's failures ("2 failed"), in the failed colour after the text (P752).
+    failures: Option<String>,
+    /// The slot holds the shell prompt (a script group, P752) unless failed or running.
+    prompt: bool,
     /// A quiet word at the end ("show all").
     trailer: Option<&'a str>,
     /// The line opens to show more: `Some(true)` while it is open (D158). It then ends in
@@ -2781,6 +2793,7 @@ fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>, ac
     let mark = match (row.state_mark, row.mark) {
         (Some(Mark::Failed), _) => crate::ux::StepMark::Failed,
         _ if row.running => crate::ux::StepMark::Running,
+        _ if row.prompt => crate::ux::StepMark::Prompt,
         (_, LineMark::Sent) => crate::ux::StepMark::Out,
         (_, LineMark::Received) => crate::ux::StepMark::In,
         _ => crate::ux::StepMark::None,
@@ -2791,7 +2804,7 @@ fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>, ac
         Some(open) => row.label.map(|l| (hird_core::activity::step_label(l, open), hird_core::activity::step_label_at(l, open, active).is_some(), open)),
         None => row.trailer.or(row.label).map(|l| (l, true, false)),
     };
-    let (_, names) = crate::ux::step_line(ui, p, rect, st, mark, row.text, &row.names, counts, label,
+    let (_, names) = crate::ux::step_line(ui, p, rect, st, mark, row.text, &row.names, counts, row.failures.as_deref(), label,
         &mut |ui, at, g, c| sc.paint(ui, at, g, c));
     for (index, logo, label) in names {
         let peer = &row.names[index];
@@ -2939,6 +2952,8 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
             highlighted: l.highlighted,
             folded: false,
             counts: l.diff.map(|d| (d.added, d.removed)),
+            failures: None,
+            prompt: false,
             trailer: None,
             open: holds.as_ref().map(|_| l.expanded),
             label: holds.as_deref(),
@@ -3794,7 +3809,7 @@ mod tests {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let rect = activity_rect(ui);
                 crate::ux::step_line(ui, &palette, rect, Default::default(), crate::ux::StepMark::None,
-                    "9 steps · 8 commands", &[], None, Some((label, true, hide)),
+                    "9 steps · 8 commands", &[], None, None, Some((label, true, hide)),
                     &mut |ui, at, g, ink| { ui.painter().galley(at, g, ink); });
             });
             let ink = palette.text2;
