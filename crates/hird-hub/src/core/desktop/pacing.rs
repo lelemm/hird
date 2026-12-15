@@ -17,8 +17,6 @@ const LEAN_ABOVE: f64 = 600_000.;
 /// Probe trains whose spacing is remembered: their median is the link's (jitter on the way
 /// and back stretches some and squeezes others).
 const TRAINS: usize = 8;
-/// A rate estimate no probe train has renewed for this long is dropped.
-const STALE_ESTIMATE: Duration = Duration::from_secs(5);
 /// Fragments of a probe train: long enough that jitter on the way back cannot squeeze the
 /// first and last credits together on a slow link.
 const TRAIN: usize = 4;
@@ -104,12 +102,12 @@ pub(super) struct Pictures {
     next: Instant,
     /// Fragments out: when sent, their size, and their part in a probe train.
     sent: VecDeque<(Instant, usize, Probe)>,
-    /// Fragments of the probe train being sent, and how many it will have.
+    /// Fragments of the probe train being sent, and how many it will have. The estimate the
+    /// trains give holds until a new train changes it: during sustained motion on a slow link
+    /// the window may leave no room for one for a long time, and after an idle spell the link
+    /// is most likely what it was.
     train: usize,
     train_len: usize,
-    /// When a probe train last completed: an estimate no train has renewed for
-    /// [STALE_ESTIMATE] is dropped (the link may have slowed).
-    last_train: Option<Instant>,
     /// The train's first was credited then, and the bytes credited after it since.
     probe: Option<(Instant, usize)>,
     /// Recent trains' credit spacing per byte after the first (seconds per byte).
@@ -130,7 +128,6 @@ impl Pictures {
             sent: VecDeque::new(),
             train: 0,
             train_len: 0,
-            last_train: None,
             probe: None,
             trains: VecDeque::new(),
             lean: false,
@@ -150,7 +147,7 @@ impl Pictures {
     /// The link is slow (its bottleneck carries under about 400 KB/s): pictures in motion should
     /// be cheap (decision `cast-slow-link`).
     pub(super) fn lean(&self) -> bool {
-        self.lean && !self.last_train.is_some_and(|t| t.elapsed() > STALE_ESTIMATE)
+        self.lean
     }
 
     /// The link's rate from probe trains: a picture's first fragments (up to [TRAIN]) go out
@@ -171,7 +168,6 @@ impl Pictures {
                 if self.trains.len() == TRAINS {
                     self.trains.pop_front();
                 }
-                self.last_train = Some(now);
                 let spacing = now.saturating_duration_since(first).as_secs_f64().max(1e-6);
                 self.trains.push_back(spacing / (after + bytes).max(1) as f64);
                 let mut sorted: Vec<f64> = self.trains.iter().copied().collect();
@@ -189,9 +185,6 @@ impl Pictures {
 
     /// The link's measured rate, in bytes per second.
     fn rate(&self) -> Option<f64> {
-        if self.last_train.is_some_and(|t| t.elapsed() > STALE_ESTIMATE) {
-            return None;
-        }
         let mut sorted: Vec<f64> = self.trains.iter().copied().collect();
         sorted.sort_by(f64::total_cmp);
         sorted.get(sorted.len() / 2).map(|per_byte| 1. / per_byte)
@@ -399,9 +392,32 @@ mod tests {
         }
         assert!(p.lean(), "lean once most recent trains are slow");
         assert!(p.refine_budget().is_some_and(|b| b < 10_000));
-        // No train for a while: the estimate goes.
-        p.last_train = Some(Instant::now() - STALE_ESTIMATE - Duration::from_secs(1));
-        assert!(!p.lean() && p.refine_budget().is_none() && p.rate().is_none());
+    }
+
+    #[test]
+    fn sustained_motion_without_room_for_a_train_stays_lean() {
+        let (tx, _rx) = attach_writer::channel();
+        let mut p = Pictures::adaptive(StreamId(9));
+        let start = Instant::now();
+        // Measured slow (12 ms per KiB: about 85 KB/s).
+        p.measure(start, 1025, Probe::First);
+        p.measure(start + Duration::from_millis(12), 1025, Probe::Last);
+        assert!(p.lean());
+        // Ten seconds of pictures with the window full: no train starts, nothing renews the
+        // estimate, and the decision, the budget and the pacing bound hold all the same.
+        p.window = 1;
+        p.credit(&tx, &[0]);
+        for _ in 0..100 {
+            p.send(&tx, vec![1; PICTURE_FRAGMENT_BYTES * 3]).unwrap();
+            assert!(p.sent.iter().all(|s| s.2 == Probe::None));
+            while p.sent.pop_front().is_some() {}
+            p.frames.clear();
+        }
+        assert!(p.lean(), "still lean");
+        assert!(p.refine_budget().is_some_and(|b| b < 10_000), "still a bounded refinement");
+        p.feedback.as_mut().unwrap().gap = Duration::from_millis(50);
+        let spacing = p.spacing(1024);
+        assert!(spacing >= Duration::from_millis(10) && spacing <= Duration::from_millis(13), "still paced at the link's rate: {spacing:?}");
     }
 
     #[test]

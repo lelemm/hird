@@ -508,8 +508,8 @@ The rest of this section is *Proposed*.
     four tiles: any tile in it that is not a tiny delta goes as a JPEG at quality 45 (70
     otherwise). A smaller change (a caret, a clock, a spinner) is never lean. A probe train is
     as long as the pacing window lets it go at once (at least two fragments, so a slow link that
-    keeps the window small is still measured), and an estimate no train renewed for 5 s is
-    dropped. On a 1 Mbit/s link this cut a browser cast's pictures from about 10 KB to
+    keeps the window small is still measured); the estimate holds until a new train changes it,
+    through sustained motion that leaves no room for one and through idle spells. On a 1 Mbit/s link this cut a browser cast's pictures from about 10 KB to
     about 3 KB.
   - Each endpoint retains one extra RGBA reference per active viewer, 4 bytes per pixel plus
     tile metadata (7.91 MiB at 1920×1080, at most 256 MiB and 16,384 tiles at 8192²).
