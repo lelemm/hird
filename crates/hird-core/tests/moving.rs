@@ -93,6 +93,33 @@ fn without_the_machine_level_a_group_is_still_one_machines_project() {
     assert!(matches!(drop_on(st, g, &group_of(st, g, &threads::billing()), &[threads::fix()]), Drop::Move { .. }));
 }
 
+/// Once `hirdd` lists the checkouts (`worktree/list`), a folder an old thread worked in that git
+/// no longer lists — a removed worktree — is not offered (agent-reported-worktree).
+#[test]
+fn a_removed_worktree_is_not_offered_once_git_lists_the_checkouts() {
+    let (mut c, _) = boot();
+    let fix = threads::fix();
+    for p in c.state.projects.iter_mut().filter(|p| p.name == "hird") {
+        p.repo = Some(hird_core::projects::RepoLocation { repo: "/home/dev/hird/.git".into(), relative: ".".into(), checkout: None, root: "/home/dev/hird".into() });
+    }
+    let s = &mut c.state.threads.get_mut(&fix).expect("listed").summary;
+    s.repo = Some(hird_protocol::RepoLocation { repo: "/home/dev/hird/.git".into(), relative: ".".into(), root: "/home/dev/hird/.wt/gone".into(), worktree_name: Some("gone".into()) });
+    let id = project_id(&c.state, &fix);
+    let labels = |st: &AppState| {
+        let mut d = MoveDialog::new(st, &[threads::billing()]);
+        d.set_project(&id);
+        d.worktrees(st).into_iter().map(|w| w.label).collect::<Vec<_>>()
+    };
+    assert!(labels(&c.state).contains(&"gone".to_owned()), "before the listing, the threads' checkouts stand in");
+    let wt = |root: &str, branch: &str, main: bool| hird_protocol::WorktreeInfo { root: root.into(), folder: root.into(), branch: Some(branch.into()), main };
+    let window_id = c.state.project_of(&fix).expect("a project").id.clone();
+    c.state.worktrees.insert(window_id, vec![wt("/home/dev/hird", "main", true), wt("/home/dev/hird/.wt/live", "live", false)]);
+    let after = labels(&c.state);
+    assert!(!after.contains(&"gone".to_owned()), "{after:?}");
+    assert!(after.contains(&"live".to_owned()), "{after:?}");
+    assert_eq!(after.len(), 2, "{after:?}");
+}
+
 #[test]
 fn by_worktree_a_drop_names_the_checkout_and_the_selection_moves_together() {
     let (mut c, _) = boot();

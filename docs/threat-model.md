@@ -268,6 +268,10 @@ inspection executes catalog files, and neither alters a loaded revision.
 - Uploaded file names are sanitised on the target and land only inside the upload store;
   the store and the per-thread temp folders are created user-only.
 - `import_theme` with a `path` reads only a worktree-relative path on the caller's target.
+- `set_worktree` only changes where the caller's own thread is listed. Its `path` is resolved
+  by Git (an argument, never a shell command) and must be a checkout of the same repository as
+  the caller's project; it reads no file and changes neither the working directory nor any
+  other thread.
 - Catalog skills are extracted beneath the calling thread's private temp directory and are
   never executed by HIRD.
 - The terminal runs the target user's own shell as that user; no change may make a terminal

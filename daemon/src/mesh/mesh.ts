@@ -1007,6 +1007,17 @@ export class Mesh implements CoreMeshHooks {
           text = "Your thread is settled. Finish your response normally; the user can still read it.";
           break;
         }
+        case "set_worktree": {
+          if (typeof a.path !== "string" || !a.path.trim()) throw new ToolError("Give the worktree's folder as path.");
+          let r: { root: string; label: string; branch: string | null };
+          try {
+            r = await this.core.agentSetWorktree(rt, a.path.trim());
+          } catch (e) {
+            throw new ToolError((e as Error).message);
+          }
+          text = `HIRD lists your thread in the worktree ${r.label}${r.branch && r.branch !== r.label ? ` (branch ${r.branch})` : ""} at ${r.root}. Your working directory is unchanged.`;
+          break;
+        }
         case "whoami":
           text = this.whoami(rt);
           break;

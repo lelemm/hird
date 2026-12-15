@@ -1038,7 +1038,18 @@ What follows from it:
   new-thread sentence (P608, [07](07-ui.md#new-thread)) offers the project's checkouts as its
   second choice — "in the worktree main ▾" — and the thread then starts at the same relative
   place in that checkout. The checkouts are those the target lists (`worktree/list`, under the
-  `worktrees` feature) and those the project's threads are in or were moved to.
+  `worktrees` feature). Only until that listing arrives (or on a target without the feature)
+  do the checkouts the project's threads are in or were moved to stand in for it: once git has
+  listed them, a folder an old thread worked in that git no longer lists — a removed worktree —
+  is not offered (agent-reported-worktree).
+- **An agent that moves into a worktree says so (agent-reported-worktree).** An agent that
+  started in the project's own checkout and then works in a `.wt/<name>` it created (by shell,
+  not through HIRD) calls the `set_worktree` mesh tool with that folder. `hirdd` checks it is a
+  checkout of the project's repository and records it as the thread's placement, as a
+  [move](#moving-a-thread-to-another-project) without a working-directory change would: the thread is listed under
+  that worktree, with a `moved` notice in its transcript. The working directory is not changed.
+  A placed thread's row shows the placed checkout's branch and counts, not those of the folder
+  it started in.
 - **Creating a worktree (P609).** See [below](#creating-a-worktree-p609).
 - **A worktree that was deleted.** Its threads keep the project and the worktree name they had,
   marked as removed.

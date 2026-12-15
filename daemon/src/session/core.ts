@@ -1618,7 +1618,8 @@ export class Core {
   refreshWatchedGit(): void {
     const roots = new Set<string>();
     for (const rt of this.threads.values()) {
-      const root = rt.record.repo?.root;
+      // A placed thread shows its placed checkout's status (agent-reported-worktree).
+      const root = rt.record.placement?.worktree ?? rt.record.repo?.root;
       if (!root || rt.deleted) continue;
       for (const c of this.clients) if (c.isSubscribed?.(rt.id)) roots.add(root);
     }
@@ -1899,6 +1900,50 @@ export class Core {
     });
   }
 
+  /**
+   * `set_worktree` (agent-reported-worktree): the agent says which checkout of its project's
+   * repository it works in — typically a `.wt/<name>` it made after starting in the project's
+   * own folder. Only where HIRD lists the thread changes (its placement, so the sidebar shows
+   * that checkout's branch and counts); the working directory is the agent's own business.
+   * `folder` is absolute or relative to the thread's working directory.
+   */
+  async agentSetWorktree(rt: ThreadRuntime, folder: string): Promise<{ root: string; label: string; branch: string | null }> {
+    if (rt.deleted) throw new Error("This thread no longer exists in HIRD.");
+    if (rt.record.archived) throw new Error("An archived thread cannot report a worktree.");
+    const at = path.resolve(rt.record.cwd, folder);
+    let isDir = false;
+    try {
+      isDir = fs.statSync(at).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) throw new Error(`The folder ${at} does not exist on this target.`);
+    const loc = await this.repoOf(at, true);
+    if (!loc) throw new Error(`${at} is not inside a git repository.`);
+    // The project it is listed in: where the user placed it, else the one its folder belongs to.
+    const s = this.summaryOf(rt);
+    const project = s.project?.kind === "user" && s.project.id ? this.projects.get(s.project.id) : undefined;
+    const ownRepo = project?.repo?.repo ?? rt.record.repo?.repo;
+    if (!ownRepo) throw new Error("Your thread is not in a git repository HIRD knows, so it has no worktrees to choose from.");
+    if (loc.repo !== ownRepo) throw new Error(`${at} is a checkout of another repository than your project's.`);
+    const head = await this.git(loc.root, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    const named = head.ok ? head.out.trim() : "";
+    const branch = named && named !== "HEAD" ? named : null;
+    const label = loc.worktreeName ?? branch ?? path.basename(loc.root);
+    if (!project) throw new Error("Your thread is not listed in a project, so HIRD cannot list it in another checkout.");
+    const before = rt.record.placement;
+    if (!this.gitStatus.has(loc.root)) void this.gitStatus.refresh(loc.root, true);
+    if (before?.projectId === project.id && before.worktree === loc.root) return { root: loc.root, label, branch };
+    const placement: PlacementRecord = { projectId: project.id, worktree: loc.root };
+    if (loc.worktreeName) placement.worktreeName = loc.worktreeName;
+    if (branch) placement.branch = branch;
+    rt.record.placement = placement;
+    await rt.saveRecord();
+    this.updateIndex(rt);
+    this.noticeItem(rt, "moved", `The agent reports working in ${label}${branch && branch !== label ? ` (${branch})` : ""} · listed there in HIRD`);
+    return { root: loc.root, label, branch };
+  }
+
   private async discovered(instance: Instance, info: NativeThreadInfo, capped?: boolean, store = this.storeNow(instance.config.id), observation?: ProviderEventBinding): Promise<ThreadRuntime | undefined> {
     if (this.retiredBinding(instance.config.id, store, info.native)) return undefined;
     const known = observation
@@ -2143,6 +2188,19 @@ export class Core {
       if (git) s.git = git;
       if (!s.placement?.worktree) s.worktree = { path: r.repo.root, ...(git?.branch ? { branch: git.branch } : {}) };
       if (git?.branch) s.branch = git.branch;
+    }
+    // Placed in another checkout (a move, or the agent's `set_worktree`): the row's branch and
+    // counts are that checkout's, not those of the folder it started in.
+    const placedRoot = s.placement?.worktree;
+    if (placedRoot && placedRoot !== r.repo?.root) {
+      const git = this.gitStatus.get(placedRoot);
+      if (git) {
+        s.git = git;
+        if (git.branch) s.branch = git.branch;
+      } else {
+        delete s.git;
+        if (r.placement?.branch) s.branch = r.placement.branch;
+      }
     }
     return s;
   }

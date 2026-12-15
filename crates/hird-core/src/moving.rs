@@ -96,7 +96,8 @@ fn checkout_label(s: &ThreadSummary) -> Option<String> {
 }
 
 /// The worktrees a project offers, its own checkout first: the checkouts its `hirdd` listed
-/// (`worktree/list`, P609) and those its threads are in or were moved to. Empty outside git.
+/// (`worktree/list`, P609) — or, until it has listed them, those its threads are in or were
+/// moved to. Empty outside git.
 pub fn worktrees(state: &AppState, p: &Project) -> Vec<WorktreeChoice> {
     let listed = state.worktrees.get(&p.id).map(Vec::as_slice).unwrap_or_default();
     // Without a repository noted on the project, a listing (a folder that became a repository
@@ -137,8 +138,12 @@ pub fn worktrees(state: &AppState, p: &Project) -> Vec<WorktreeChoice> {
         let label = if w.main { w.branch.clone() } else { Some(basename(w.root.as_str()).to_owned()) };
         others.push((w.root.to_string(), label));
     }
+    // Once `hirdd` has listed the checkouts, git is the authority: a folder an old thread
+    // worked in that git no longer lists (a removed worktree) is not offered. Before then,
+    // the threads' checkouts stand in for the listing.
+    let git_listed = !listed.is_empty();
     for (k, r) in &state.threads {
-        if k.target != p.target {
+        if k.target != p.target || git_listed {
             continue;
         }
         let s = &r.summary;
