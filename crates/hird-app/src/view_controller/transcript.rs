@@ -775,7 +775,15 @@ fn diff_excerpt(file: &FileDiff, shown: usize) -> (String, usize) {
     (lines.join("\n"), prefix)
 }
 
-fn run_row(first: &ItemId, text: &str, failed: bool, open: bool) -> Value {
+fn run_row(first: &ItemId, text: &str, failed: bool, open: bool, script: Option<&activity::ScriptGroup>) -> Value {
+    if let Some(s) = script {
+        // A script group (P622): the shell prompt (a spinner while one runs), muted text, and
+        // its failures after it in the failed colour.
+        return json!({ "id": format!("~run:{first}"), "actionId": first, "kind": "activity",
+            "icon": if s.running { "running" } else { "terminal" }, "tone": "muted",
+            "lead": text, "failures": s.failures(), "disclosureName": "script group", "groupOpen": open,
+            "copyText": s.plain(), "groupToggle": sidebar_view::action("toggleRun", "Toggle script group", true) });
+    }
     json!({ "id": format!("~run:{first}"), "actionId": first, "kind": "activity",
         "icon": failed.then_some("failed"), "tone": if failed { "error" } else { "muted" },
         "lead": text, "disclosureName": "command group", "groupOpen": open, "copyText": text,
@@ -841,7 +849,7 @@ impl Projection<'_> {
         self.push(row, &item.turn_id);
     }
 
-    fn block(&mut self, block: Block, open_runs: &mut BTreeMap<ItemId, (String, bool, usize)>) {
+    fn block(&mut self, block: Block, open_runs: &mut BTreeMap<ItemId, activity::OpenRun>) {
         let items = self.transcript.items();
         match block {
             Block::Copy { worker, item } => {
@@ -908,8 +916,8 @@ impl Projection<'_> {
                 let mut open_run: Option<(String, usize)> = None;
                 for line in lines {
                     let item = &items[line.index];
-                    if let Some((text, failed, last)) = open_runs.remove(&line.id) {
-                        let row = run_row(&line.id, &text, failed, true);
+                    if let Some((text, failed, last, script)) = open_runs.remove(&line.id) {
+                        let row = run_row(&line.id, &text, failed, true, script.as_ref());
                         open_run = Some((string(&row, "id").to_owned(), last));
                         self.push(row, &item.turn_id);
                     }
@@ -917,9 +925,9 @@ impl Projection<'_> {
                     self.render(line.index, Some(&line), run);
                 }
             }
-            Block::Folded { first, text, failed, last_index, .. } => {
+            Block::Folded { first, text, failed, last_index, script, .. } => {
                 if let Some(index) = self.transcript.index_of(&first) {
-                    let row = run_row(&first, &text, failed, false);
+                    let row = run_row(&first, &text, failed, false, script.as_ref());
                     self.hidden_runs.push((index..=last_index, string(&row, "id").to_owned()));
                     self.push(row, &items[index].turn_id);
                 }
@@ -2629,6 +2637,32 @@ mod tests {
     }
 
     #[test]
+    fn a_script_group_row_has_the_prompt_and_its_failures_apart() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let key = hird_core::demo::threads::parser();
+        app.apply(vec![Action::Open(key.clone())]);
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        let mut items = t.items().to_vec();
+        if let Some(item) = items.iter_mut().find(|item| item.id.as_str() == "parser-6") {
+            item.status = ItemStatus::Failed;
+        }
+        t.replace_all(items, 99);
+        t.active_turn = Some(TurnId::from("p-t1"));
+        let mut markdown = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        let view = view(&app, &map, &mut markdown);
+        let ids: Vec<_> = view["rows"].as_array().unwrap().iter().map(|row| format!("{} {}", row["id"], row["lead"])).collect();
+        let row = view["rows"].as_array().unwrap().iter().find(|row| row["id"] == "~run:parser-3").cloned().unwrap_or_else(|| panic!("{ids:#?}"));
+        assert_eq!(row["lead"], "Ran 5 bash scripts");
+        assert_eq!(row["failures"], "1 failed");
+        assert_eq!(row["icon"], "terminal");
+        assert_eq!(row["tone"], "muted");
+        assert_eq!(row["copyText"], "Ran 5 bash scripts · 1 failed");
+        assert_eq!(row["groupOpen"], false);
+    }
+
+    #[test]
     fn failed_tool_calls_stay_visible_between_independently_folded_groups() {
         let ctx = egui::Context::default();
         let mut app = crate::app::tests::demo_app(&ctx);
@@ -2643,6 +2677,11 @@ mod tests {
             item.id = format!("command-{n}").into();
             if n == 0 || n == 8 {
                 item.status = ItemStatus::Failed;
+            }
+            // Not shell commands, which would fold as one script group (P622): only the
+            // failed one at 8 is.
+            if n != 8 && let ItemBody::ToolCall(tool) = &mut item.body {
+                tool.tool = ToolKind::Other;
             }
             if n == 0 {
                 let ItemBody::ToolCall(tool) = &mut item.body else { unreachable!() };

@@ -94,18 +94,21 @@ fn clicking_expands_in_place_and_a_failure_is_never_muted() {
 fn a_failed_command_splits_two_independently_folded_runs() {
     let (mut c, hub) = boot();
     let key = threads::billing();
-    // Make a long run: duplicate the tool line many times.
+    // Make a long run: duplicate the tool line many times. They are not shell commands, which
+    // would fold as one script group (P622); the failed one is the only command.
     let mut t = c.state.transcripts.get(&key).unwrap().clone();
     let tool = t.items()[3].clone();
     let mut items: Vec<_> = t.items()[..3].to_vec();
     for i in 0..9 {
         let mut x = tool.clone();
         x.id = format!("extra-{i}").into();
-        if i == 4
-            && let hird_protocol::ItemBody::ToolCall(tc) = &mut x.body
-        {
-            tc.exit_code = Some(1);
-            tc.title = "Ran `cargo clippy`".into();
+        if let hird_protocol::ItemBody::ToolCall(tc) = &mut x.body {
+            if i == 4 {
+                tc.exit_code = Some(1);
+                tc.title = "Ran `cargo clippy`".into();
+            } else {
+                tc.tool = hird_protocol::ToolKind::Other;
+            }
         }
         items.push(x);
     }
@@ -130,7 +133,7 @@ fn a_failed_command_splits_two_independently_folded_runs() {
     };
     e.toggle_run(&key, first);
     let opened = hird_core::activity::open_runs(&c.state, &map, &key, &e);
-    assert_eq!(opened.get(first), Some(&(text.clone(), *failed, *last_index)));
+    assert_eq!(opened.get(first), Some(&(text.clone(), *failed, *last_index, None)));
     assert_eq!(opened.len(), 1);
     e.toggle_run(&key, first);
     assert!(hird_core::activity::open_runs(&c.state, &map, &key, &e).is_empty());
@@ -195,15 +198,18 @@ fn a_file_change_is_one_line_per_file_and_show_all_expands_the_turn() {
 fn a_codex_turn_shows_no_line_for_hidden_reasoning() {
     // Codex sends a reasoning item with an empty summary between almost every command
     // (D148): none is a line, except the one that took 6 s and the one with text.
+    // The commands are one group of shell scripts (P622); the thought after them is not.
     let (c, _) = boot();
     let key = threads::parser();
     let mut e = Expansion::default();
+    assert_eq!(shape(&c, &key, &e), ["user", "folded[Ran 5 bash scripts]", "run[+Thought for 3s]", "prose"]);
     e.toggle_run(&key, &"parser-3".into());
     assert_eq!(
         shape(&c, &key, &e),
         [
             "user",
-            "run[Ran ls samples/ | Ran cargo build -p parser | Ran ./target/debug/parser samples/a.frm | Ran ./target/debug/parser samples/b.frm | Thought for 6s | Ran ./target/debug/parser samples/c.frm | +Thought for 3s]",
+            "run[Ran ls samples/ | Ran cargo build -p parser | Ran ./target/debug/parser samples/a.frm | Ran ./target/debug/parser samples/b.frm | Thought for 6s | Ran ./target/debug/parser samples/c.frm]",
+            "run[+Thought for 3s]",
             "prose",
         ]
     );
@@ -211,9 +217,65 @@ fn a_codex_turn_shows_no_line_for_hidden_reasoning() {
     let map = AttentionMap::compute(&c.state);
     hird_core::activity::collapse_all(&c.state, &key, &mut e);
     e.toggle_run(&key, &"parser-3".into());
-    assert!(shape(&c, &key, &e)[1].ends_with("| +Thought for 3s]"));
+    assert_eq!(shape(&c, &key, &e)[2], "run[+Thought for 3s]");
     hird_core::activity::expand_all(&c.state, &map, &key, &mut e);
     let expanded = shape(&c, &key, &e);
-    assert!(expanded[1].ends_with("| +Thought for 3s]"));
+    assert_eq!(expanded[2], "run[+Thought for 3s]");
     assert!(expanded[1].contains("| Thought for 6s |"));
+}
+
+/// Consecutive scripts of one language fold into "Ran N python scripts", failures counted
+/// apart; reasoning between them stays inside; another language starts its own group, and a
+/// lone script stays a line (P622).
+#[test]
+fn consecutive_scripts_of_one_language_fold_into_one_line() {
+    use hird_protocol::{Item, ItemBody, ItemId, ItemStatus, ReasoningItem, ToolCallItem, ToolKind};
+    let (mut c, hub) = boot();
+    let key = threads::billing();
+    let mut t = c.state.transcripts.get(&key).unwrap().clone();
+    let turn = t.items()[3].turn_id.clone();
+    let mk = |id: &str, status: ItemStatus, body: ItemBody| Item {
+        id: ItemId::new(id), turn_id: turn.clone(), status, started_at: None, completed_at: None, body,
+    };
+    let cmd = |id: &str, command: &str, exit: Option<i32>, status: ItemStatus| mk(id, status, ItemBody::ToolCall(ToolCallItem {
+        tool: ToolKind::Command, title: command.into(), input: Some(serde_json::json!({ "command": command })),
+        output: String::new(), output_truncated: false, output_bytes: None, exit_code: exit, cwd: None, agent_call: None,
+        workflow: None, skill: None, images: vec![], source: None, duration_ms: None,
+    }));
+    let thought = mk("th", ItemStatus::Completed, ItemBody::Reasoning(ReasoningItem { reasoning: "Hmm.".into(), summary: false }));
+    let mut items: Vec<_> = t.items()[..3].to_vec();
+    items.extend([
+        cmd("p1", "cd /tmp && python3 -c 'print(1)'", Some(0), ItemStatus::Completed),
+        thought,
+        cmd("p2", "python3 x.py", Some(1), ItemStatus::Failed),
+        cmd("p3", "/bin/bash -lc 'uv run python y.py'", Some(0), ItemStatus::Completed),
+        cmd("b1", "ls | head", Some(0), ItemStatus::Completed),
+        cmd("n1", "node a.mjs", Some(0), ItemStatus::Completed),
+        cmd("n2", "npx tsx b.ts", None, ItemStatus::InProgress),
+    ]);
+    items.extend(t.items()[3..].iter().cloned());
+    t.replace_all(items, 99);
+    c.state.transcripts.insert(key.clone(), t);
+    settle(&mut c, &hub);
+    let map = AttentionMap::compute(&c.state);
+    let e = Expansion::default();
+    let all = blocks(&c.state, &map, &key, &e);
+    let groups: Vec<_> = all.iter().filter_map(|b| match b {
+        Block::Folded { script: Some(s), count, .. } => Some((s.plain(), *count, s.running)),
+        _ => None,
+    }).collect();
+    assert_eq!(groups, [
+        ("Ran 3 python scripts · 1 failed".to_owned(), 4, false),
+        ("Running 2 node scripts".to_owned(), 2, true),
+    ], "{:#?}", shape(&c, &key, &e));
+    let s = shape(&c, &key, &e);
+    assert!(s.iter().any(|l| l.contains("ls | head")), "a lone bash script stays a line: {s:#?}");
+    // Opened, the group shows its lines (the failed one too) under its header.
+    let Some(Block::Folded { first, .. }) = all.iter().find(|b| matches!(b, Block::Folded { script: Some(_), .. })) else { unreachable!() };
+    let mut e = e;
+    e.toggle_run(&key, first);
+    let opened = hird_core::activity::open_runs(&c.state, &map, &key, &e);
+    assert_eq!(opened.get(first).and_then(|o| o.3.as_ref()).map(|s| s.plain()).as_deref(), Some("Ran 3 python scripts · 1 failed"));
+    let s = shape(&c, &key, &e);
+    assert!(s.iter().any(|l| l.starts_with("run[cd /tmp && python3") && l.contains("!python3 x.py")), "{s:#?}");
 }

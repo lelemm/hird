@@ -262,6 +262,9 @@ pub enum Block {
         count: usize,
         /// Transcript index of the last item in the run.
         last_index: usize,
+        /// A run of one language's scripts (P622): the line reads "Ran 5 python scripts" after
+        /// the shell prompt mark, and its failures follow in the failed colour.
+        script: Option<ScriptGroup>,
     },
     /// A finished turn's work folded into one line (D156): "Worked for 26s ›". Made by
     /// [`crate::turns::collapse`], never by [`blocks`].
@@ -534,6 +537,96 @@ pub fn file_stats(item: &Item) -> Option<Vec<FileStat>> {
     }
 }
 
+/// Consecutive scripts of one language fold into one line from this many on (P622).
+pub const SCRIPT_GROUP_MIN: usize = 2;
+
+/// A folded run of one language's scripts (P622): "Ran 5 python scripts · 2 failed".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptGroup {
+    /// `python`, `bash`, `node`… ([`crate::scripts::language`]).
+    pub language: &'static str,
+    /// How many scripts (the reasoning between them is not counted).
+    pub scripts: usize,
+    /// How many of them failed.
+    pub failed: usize,
+    /// One is still running.
+    pub running: bool,
+}
+
+impl ScriptGroup {
+    /// "Running 3 python scripts", "Ran 3 python scripts".
+    pub fn text(&self) -> String {
+        let verb = if self.running { "Running" } else { "Ran" };
+        let noun = if self.scripts == 1 { "script" } else { "scripts" };
+        format!("{verb} {} {} {noun}", self.scripts, self.language)
+    }
+
+    /// "2 failed", drawn in the failed colour; `None` when none failed.
+    pub fn failures(&self) -> Option<String> {
+        (self.failed > 0).then(|| format!("{} failed", self.failed))
+    }
+
+    /// The whole line as one string (copy, accessibility).
+    pub fn plain(&self) -> String {
+        match self.failures() {
+            Some(f) => format!("{} · {f}", self.text()),
+            None => self.text(),
+        }
+    }
+}
+
+/// The language of a line that is an agent's shell command, for script groups.
+fn script_language(item: &Item, line: &ActivityLine) -> Option<&'static str> {
+    if line.call.is_some() || line.diff.is_some() {
+        return None;
+    }
+    let ItemBody::ToolCall(t) = &item.body else { return None };
+    if t.tool != ToolKind::Command || image_tool(t) || t.source.is_some() || t.workflow.is_some() || t.skill.is_some() {
+        return None;
+    }
+    let command = t.input.as_ref().and_then(|i| i.get("command")).and_then(|c| c.as_str()).unwrap_or(&t.title);
+    Some(crate::scripts::language(command))
+}
+
+/// A run split into its parts: lengths, each a script group (its language) or other lines.
+/// A group is [`SCRIPT_GROUP_MIN`] or more consecutive scripts of one language, with the
+/// reasoning lines between them.
+fn script_parts(lines: &[ActivityLine], items: &[Item]) -> Vec<(usize, Option<&'static str>)> {
+    let lang = |i: usize| script_language(&items[lines[i].index], &lines[i]);
+    let mut parts = Vec::new();
+    let (mut i, mut plain) = (0, 0);
+    while i < lines.len() {
+        if let Some(language) = lang(i) {
+            let (mut j, mut end, mut n) = (i + 1, i + 1, 1);
+            while j < lines.len() {
+                match lang(j) {
+                    Some(l) if l == language => {
+                        n += 1;
+                        j += 1;
+                        end = j;
+                    }
+                    None if lines[j].mark == LineMark::Thought => j += 1,
+                    _ => break,
+                }
+            }
+            if n >= SCRIPT_GROUP_MIN {
+                if i > plain {
+                    parts.push((i - plain, None));
+                }
+                parts.push((end - i, Some(language)));
+                i = end;
+                plain = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if lines.len() > plain {
+        parts.push((lines.len() - plain, None));
+    }
+    parts
+}
+
 /// A turn that changed at least this many files ends with a summary line. (One file's own
 /// line already says everything the summary would.)
 pub const TURN_SUMMARY_FILES: usize = 2;
@@ -575,23 +668,27 @@ pub fn rebase_open_runs(state: &AppState, map: &AttentionMap, key: &ThreadKey, e
     }
 }
 
+/// An opened run's summary row: its text, whether it failed, the transcript index of its last
+/// item, and its script group.
+pub type OpenRun = (String, bool, usize, Option<ScriptGroup>);
+
 /// The summary rows that remain available for explicitly opened runs.
-pub fn open_runs(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &Expansion) -> BTreeMap<ItemId, (String, bool, usize)> {
+pub fn open_runs(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &Expansion) -> BTreeMap<ItemId, OpenRun> {
     open_runs_for_projection(state, map, key, expansion, false)
 }
 
 /// Build opened run summaries from the same projection as the displayed transcript.
 pub fn open_runs_for_projection(
     state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &Expansion, show_wakes: bool,
-) -> BTreeMap<ItemId, (String, bool, usize)> {
+) -> BTreeMap<ItemId, OpenRun> {
     if !expansion.runs.iter().any(|(thread, _)| thread == key) {
         return BTreeMap::new();
     }
     build_blocks(state, map, key, &Expansion::default(), show_wakes)
         .into_iter()
         .filter_map(|block| match block {
-            Block::Folded { first, text, failed, last_index, .. } if expansion.runs.contains(&(key.clone(), first.clone())) => {
-                Some((first, (text, failed, last_index)))
+            Block::Folded { first, text, failed, last_index, script, .. } if expansion.runs.contains(&(key.clone(), first.clone())) => {
+                Some((first, (text, failed, last_index, script)))
             }
             _ => None,
         })
@@ -625,39 +722,64 @@ fn build_blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion
     let focus = state.focus_item.as_ref().filter(|(k, _)| k == key).map(|(_, id)| id);
     let mut out = Vec::new();
     let mut run: Vec<ActivityLine> = Vec::new();
-    let emit_run = |lines: Vec<ActivityLine>, out: &mut Vec<Block>, fold: bool| {
+    let emit_run = |lines: Vec<ActivityLine>, out: &mut Vec<Block>, fold: bool, script: Option<&'static str>| {
         let Some(first) = lines.first().map(|l| l.id.clone()) else { return };
         let opened = expansion.runs.contains(&(key.clone(), first.clone()))
             || lines.iter().any(|l| l.highlighted || l.expanded && l.mark != LineMark::Thought);
         if fold && lines.len() > 1 && !opened {
+            let script = script.map(|language| {
+                let scripts: Vec<_> = lines.iter().filter(|l| l.mark != LineMark::Thought).collect();
+                ScriptGroup {
+                    language,
+                    scripts: scripts.len(),
+                    failed: scripts.iter().filter(|l| l.failed).count(),
+                    running: scripts.iter().any(|l| l.in_progress),
+                }
+            });
             out.push(Block::Folded {
-                text: fold_summary(&lines),
+                text: script.as_ref().map_or_else(|| fold_summary(&lines), ScriptGroup::text),
                 failed: lines.iter().any(|l| l.failed),
                 count: lines.len(),
                 last_index: lines.last().expect("nonempty activity run").index,
                 first,
+                script,
             });
         } else {
             out.push(Block::Run { lines });
         }
     };
-    let flush = |run: &mut Vec<ActivityLine>, out: &mut Vec<Block>| {
-        // Splitting a long run must keep its smaller groups folded, too.
-        let fold = run.len() > FOLD_AFTER;
-        if !run.iter().any(|line| line.stays_visible(&t.items()[line.index])) {
-            emit_run(std::mem::take(run), out, fold);
+    let emit_plain = |lines: Vec<ActivityLine>, out: &mut Vec<Block>, fold: bool| {
+        if !lines.iter().any(|line| line.stays_visible(&t.items()[line.index])) {
+            emit_run(lines, out, fold, None);
             return;
         }
         let mut group = Vec::new();
-        for line in std::mem::take(run) {
+        for line in lines {
             if line.stays_visible(&t.items()[line.index]) {
-                emit_run(std::mem::take(&mut group), out, fold);
+                emit_run(std::mem::take(&mut group), out, fold, None);
                 out.push(Block::Run { lines: vec![line] });
             } else {
                 group.push(line);
             }
         }
-        emit_run(group, out, fold);
+        emit_run(group, out, fold, None);
+    };
+    let flush = |run: &mut Vec<ActivityLine>, out: &mut Vec<Block>| {
+        let lines = std::mem::take(run);
+        // Consecutive scripts of one language always fold into one line, failures included
+        // (P622); a group counts as one line towards the run's length.
+        let parts = script_parts(&lines, t.items());
+        let units: usize = parts.iter().map(|(n, script)| if script.is_some() { 1 } else { *n }).sum();
+        // Splitting a long run must keep its smaller groups folded, too.
+        let fold = units > FOLD_AFTER;
+        let mut lines = lines.into_iter();
+        for (n, script) in parts {
+            let part: Vec<_> = lines.by_ref().take(n).collect();
+            match script {
+                Some(_) => emit_run(part, out, true, script),
+                None => emit_plain(part, out, fold),
+            }
+        }
     };
     let mut seen_prompt = false;
     // Mesh items that only echo an agent call's line.
