@@ -31,8 +31,8 @@ struct Job {
     dirty: Option<hird_rdp::Rect>,
     /// A slow link: cheap pictures in motion (decision `cast-slow-link`).
     lean: bool,
-    /// At most this many tiles in a refinement.
-    refine_tiles: usize,
+    /// The bytes a refinement may take (about 50 ms of a measured link).
+    refine_budget: Option<usize>,
 }
 
 #[derive(Default, Debug)]
@@ -87,7 +87,7 @@ impl Sender {
         screen: hird_rdp::ScreenReader,
         tx: &tokio::sync::mpsc::UnboundedSender<CoreEvent>,
         lean: bool,
-        refine_tiles: usize,
+        refine_budget: Option<usize>,
     ) -> bool {
         let now = Instant::now();
         let Some(refine) = self.pick(dirty.is_some(), now) else { return true };
@@ -102,6 +102,7 @@ impl Sender {
                     let mut size = (0, 0);
                     while let Ok(job) = recv.recv() {
                         encoder.set_lean(job.lean);
+                        encoder.set_refine_budget(job.refine_budget);
                         let frames = encode(&mut encoder, &mut size, job);
                         let output = Output {
                             frames,
@@ -128,10 +129,10 @@ impl Sender {
         self.refined_last = refine;
         let job = if refine {
             self.last_refine = Some(now);
-            Job { screen, dirty: None, lean: false, refine_tiles }
+            Job { screen, dirty: None, lean: false, refine_budget }
         } else {
             let lean = lean && dirty.is_some_and(motion);
-            Job { screen, dirty: dirty.take(), lean, refine_tiles }
+            Job { screen, dirty: dirty.take(), lean, refine_budget }
         };
         self.busy = true;
         self.worker.as_ref().is_some_and(|worker| worker.send(job).is_ok())
@@ -171,7 +172,7 @@ fn encode(
             right: r.right,
             bottom: r.bottom,
         })
-        .or_else(|| encoder.quiet_refinement(Instant::now().checked_sub(QUIET), job.refine_tiles));
+        .or_else(|| encoder.quiet_refinement(Instant::now().checked_sub(QUIET), 8));
     let Some(area) = area else { return Ok(vec![]) };
     let (w, h, area, rgba, reset) = job.screen.read(|screen| {
         let (w, h) = (screen.width, screen.height);

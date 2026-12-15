@@ -346,3 +346,25 @@ fn refinement_skips_a_changing_tile_and_takes_the_quiet_one() {
     assert_eq!((run.left, run.right), (64, 128), "the quiet right tile only");
     assert_eq!(enc.refinement().map(|r| (r.left, r.right)), Some((0, 128)), "without a quiet time, the first approximate");
 }
+
+/// A refinement keeps to its byte budget: image tiles are large, so it takes fewer of them
+/// (decision `cast-slow-link`).
+#[test]
+fn a_refinement_keeps_to_its_byte_budget() {
+    let area = screen(256, 64);
+    let mut enc = Encoder::default();
+    enc.set_lean(true);
+    let image = noise(area, 7);
+    picture(&mut enc, area, &image, false);
+    let run = enc.refinement().unwrap();
+    assert_eq!((run.left, run.right), (0, 256), "four approximate tiles in a row");
+    enc.set_refine_budget(Some(4096));
+    let refined = enc.encode(256, 64, run, &crop(area, &image, run), true).unwrap().unwrap();
+    assert_eq!(u16::from_le_bytes([refined[4], refined[5]]), 1, "one noisy tile (~16 KB) fills 4 KB");
+    let left = enc.refinement().unwrap();
+    assert_eq!(left.left, 64, "the rest waits for the next refinement");
+    enc.set_refine_budget(None);
+    let all = enc.encode(256, 64, left, &crop(area, &image, left), true).unwrap().unwrap();
+    assert_eq!(u16::from_le_bytes([all[4], all[5]]), 3);
+    assert!(enc.refinement().is_none());
+}

@@ -17,6 +17,8 @@ const LEAN_ABOVE: f64 = 600_000.;
 /// Probe trains whose spacing is remembered: their median is the link's (jitter on the way
 /// and back stretches some and squeezes others).
 const TRAINS: usize = 8;
+/// A rate estimate no probe train has renewed for this long is dropped.
+const STALE_ESTIMATE: Duration = Duration::from_secs(5);
 /// Fragments of a probe train: long enough that jitter on the way back cannot squeeze the
 /// first and last credits together on a slow link.
 const TRAIN: usize = 4;
@@ -102,8 +104,12 @@ pub(super) struct Pictures {
     next: Instant,
     /// Fragments out: when sent, their size, and their part in a probe train.
     sent: VecDeque<(Instant, usize, Probe)>,
-    /// Fragments of the probe train being sent.
+    /// Fragments of the probe train being sent, and how many it will have.
     train: usize,
+    train_len: usize,
+    /// When a probe train last completed: an estimate no train has renewed for
+    /// [STALE_ESTIMATE] is dropped (the link may have slowed).
+    last_train: Option<Instant>,
     /// The train's first was credited then, and the bytes credited after it since.
     probe: Option<(Instant, usize)>,
     /// Recent trains' credit spacing per byte after the first (seconds per byte).
@@ -123,6 +129,8 @@ impl Pictures {
             next: Instant::now(),
             sent: VecDeque::new(),
             train: 0,
+            train_len: 0,
+            last_train: None,
             probe: None,
             trains: VecDeque::new(),
             lean: false,
@@ -142,7 +150,7 @@ impl Pictures {
     /// The link is slow (its bottleneck carries under about 400 KB/s): pictures in motion should
     /// be cheap (decision `cast-slow-link`).
     pub(super) fn lean(&self) -> bool {
-        self.lean
+        self.lean && !self.last_train.is_some_and(|t| t.elapsed() > STALE_ESTIMATE)
     }
 
     /// The link's rate from probe trains: a picture's first fragments (up to [TRAIN]) go out
@@ -163,6 +171,7 @@ impl Pictures {
                 if self.trains.len() == TRAINS {
                     self.trains.pop_front();
                 }
+                self.last_train = Some(now);
                 let spacing = now.saturating_duration_since(first).as_secs_f64().max(1e-6);
                 self.trains.push_back(spacing / (after + bytes).max(1) as f64);
                 let mut sorted: Vec<f64> = self.trains.iter().copied().collect();
@@ -180,16 +189,19 @@ impl Pictures {
 
     /// The link's measured rate, in bytes per second.
     fn rate(&self) -> Option<f64> {
+        if self.last_train.is_some_and(|t| t.elapsed() > STALE_ESTIMATE) {
+            return None;
+        }
         let mut sorted: Vec<f64> = self.trains.iter().copied().collect();
         sorted.sort_by(f64::total_cmp);
         sorted.get(sorted.len() / 2).map(|per_byte| 1. / per_byte)
     }
 
-    /// Tiles a refinement may cover: about 50 ms of the measured link (a lossless tile of a
-    /// page, mostly flat, is about 1 KB), so one ahead of an input-driven picture delays it
-    /// little; eight while the rate is unknown.
-    pub(super) fn refine_tiles(&self) -> usize {
-        self.rate().map_or(8, |rate| ((rate * 0.05 / 1024.) as usize).clamp(1, 8))
+    /// Bytes a refinement may take: about 50 ms of the measured link, so one ahead of an
+    /// input-driven picture delays it little; unbounded (but eight tiles) while the rate is
+    /// unknown.
+    pub(super) fn refine_budget(&self) -> Option<usize> {
+        self.rate().map(|rate| (rate * 0.05) as usize)
     }
 
     /// Time between paced fragments: the feedback's spacing (the credit turnaround over the
@@ -197,10 +209,8 @@ impl Pictures {
     /// it, so a long but fast route does not spread a picture over a large part of its RTT.
     fn spacing(&self, bytes: usize) -> Duration {
         let gap = self.feedback.as_ref().map_or(Duration::ZERO, |f| f.gap);
-        let mut sorted: Vec<f64> = self.trains.iter().copied().collect();
-        sorted.sort_by(f64::total_cmp);
-        match sorted.get(sorted.len() / 2) {
-            Some(per_byte) => gap.min(Duration::from_secs_f64(per_byte * bytes as f64)),
+        match self.rate() {
+            Some(rate) => gap.min(Duration::from_secs_f64(bytes as f64 / rate)),
             None => gap,
         }
     }
@@ -261,18 +271,20 @@ impl Pictures {
             let mut piece = Vec::with_capacity(1 + end - self.offset);
             piece.push(u8::from(last));
             piece.extend_from_slice(&frame[self.offset..end]);
-            // A picture's first fragments go out together, a probe train (see `measure`), only
-            // when the window has room for all of it: a train the window cut short would send
-            // its tail a round trip later yet timed from its start, and mislead the feedback.
+            // A picture's first fragments go out together, a probe train (see `measure`), as
+            // long as the window lets all of it go at once (a slow link holds the window small,
+            // and still gets trains of two): a train the window cut short would send its tail a
+            // round trip later yet timed from its start, and mislead the feedback.
             let in_train = matches!(self.sent.back(), Some((_, _, Probe::First | Probe::Next)));
             let pieces = (frame.len() - self.offset).div_ceil(size);
             let room = self.window.saturating_sub(self.sent.len());
-            let probe = if self.offset == 0 && !last && room >= pieces.min(TRAIN) {
+            let probe = if self.offset == 0 && !last && room.min(pieces) >= 2 {
                 self.train = 1;
+                self.train_len = TRAIN.min(room).min(pieces);
                 Probe::First
-            } else if self.offset > 0 && in_train && self.train < TRAIN {
+            } else if self.offset > 0 && in_train && self.train < self.train_len {
                 self.train += 1;
-                if last || self.train == TRAIN { Probe::Last } else { Probe::Next }
+                if self.train == self.train_len { Probe::Last } else { Probe::Next }
             } else {
                 Probe::None
             };
@@ -355,12 +367,41 @@ mod tests {
     }
 
     #[test]
-    fn no_train_when_the_window_cannot_send_it_whole() {
+    fn a_train_is_as_long_as_the_window_lets_it_go_at_once() {
         let (tx, _rx) = attach_writer::channel();
         let mut p = Pictures::new(StreamId(9), 2);
         p.credit(&tx, &[0]);
         p.send(&tx, vec![1; PICTURE_FRAGMENT_BYTES * 3]).unwrap();
-        assert!(p.sent.iter().all(|s| s.2 == Probe::None), "two of three fit: no train");
+        let probes: Vec<Probe> = p.sent.iter().map(|s| s.2).collect();
+        assert_eq!(probes, vec![Probe::First, Probe::Last], "two of three fit: a train of two");
+        // One free slot: no train at all.
+        let mut one = Pictures::new(StreamId(9), 1);
+        one.credit(&tx, &[0]);
+        one.send(&tx, vec![1; PICTURE_FRAGMENT_BYTES * 3]).unwrap();
+        assert!(one.sent.iter().all(|s| s.2 == Probe::None));
+    }
+
+    #[test]
+    fn a_link_that_slows_down_goes_lean() {
+        let train = |p: &mut Pictures, at: Instant, spacing: Duration| {
+            p.measure(at, 1025, Probe::First);
+            p.measure(at + spacing, 1025, Probe::Last);
+        };
+        let start = Instant::now();
+        let mut p = Pictures::adaptive(StreamId(9));
+        for i in 0..8u32 {
+            train(&mut p, start + Duration::from_millis(100) * i, Duration::from_micros(200));
+        }
+        assert!(!p.lean() && p.refine_budget().is_some_and(|b| b > 100_000), "fast");
+        // The link slows: trains of two (the window it keeps small allows no more) come apart.
+        for i in 0..5u32 {
+            train(&mut p, start + Duration::from_secs(1) + Duration::from_millis(300) * i, Duration::from_millis(12));
+        }
+        assert!(p.lean(), "lean once most recent trains are slow");
+        assert!(p.refine_budget().is_some_and(|b| b < 10_000));
+        // No train for a while: the estimate goes.
+        p.last_train = Some(Instant::now() - STALE_ESTIMATE - Duration::from_secs(1));
+        assert!(!p.lean() && p.refine_budget().is_none() && p.rate().is_none());
     }
 
     #[test]

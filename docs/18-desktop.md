@@ -487,8 +487,9 @@ The rest of this section is *Proposed*.
     once. The hub schedules no second job until the previous job and picture have completed.
     New damage accumulates meanwhile. Once an ordered update is encoded it cannot be skipped.
   - An approximate tile unchanged for 600 ms is refined losslessly from the current screen:
-    the first such tile and those right of it in its row, up to eight (on a slow link about
-    50 ms of its measured rate). Each tile counts its own quiet time, so a video, a carousel or a
+    the first such tile and those right of it in its row, up to eight, and on a measured link
+    no more than about 50 ms of it by the tiles' estimated sizes (text tiles are small, image
+    tiles are not). Each tile counts its own quiet time, so a video, a carousel or a
     spinner does not keep the text beside it lossy. While change keeps pending, a refinement
     goes ahead of it at most every 100 ms and never twice in a row; the change follows in the
     next picture. A refinement in flight costs at most eight tiles (128 KiB raw) and its
@@ -505,8 +506,10 @@ The rest of this section is *Proposed*.
     to carry one, so a long but fast route does not spread a picture over its round trip.
     A long but fast route or a LAN never goes lean. Lean applies to motion, a change of at least
     four tiles: any tile in it that is not a tiny delta goes as a JPEG at quality 45 (70
-    otherwise). A smaller change (a caret, a clock, a spinner) is never lean. A probe train
-    starts only when the pacing window can send it whole. On a 1 Mbit/s link this cut a browser cast's pictures from about 10 KB to
+    otherwise). A smaller change (a caret, a clock, a spinner) is never lean. A probe train is
+    as long as the pacing window lets it go at once (at least two fragments, so a slow link that
+    keeps the window small is still measured), and an estimate no train renewed for 5 s is
+    dropped. On a 1 Mbit/s link this cut a browser cast's pictures from about 10 KB to
     about 3 KB.
   - Each endpoint retains one extra RGBA reference per active viewer, 4 bytes per pixel plus
     tile metadata (7.91 MiB at 1920×1080, at most 256 MiB and 16,384 tiles at 8192²).

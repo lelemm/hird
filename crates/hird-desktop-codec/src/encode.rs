@@ -4,9 +4,10 @@ use zstd::bulk::Compressor;
 
 use super::{Error, FULL, GROUP, Grid, JPEG, MAX_DATA, MAX_PAYLOAD, Rect, SIDE, TILE_BYTES, XOR};
 
-/// Sender state for one viewer. The second field: lean pictures (a slow link, decision `cast-slow-link`).
+/// Sender state for one viewer. The second field: lean pictures (a slow link, decision
+/// `cast-slow-link`); the third: the bytes a refinement may take.
 #[derive(Default, Debug)]
-pub struct Encoder(Grid, bool);
+pub struct Encoder(Grid, bool, Option<usize>);
 
 /// JPEG quality of a tile: the usual, and lean (a slow link, where pictures in motion should be
 /// cheap; refinement makes them exact once the screen is still).
@@ -20,6 +21,12 @@ impl Encoder {
     /// screen moves; refinement still makes it exact once it is still (decision `cast-slow-link`).
     pub fn set_lean(&mut self, lean: bool) {
         self.1 = lean;
+    }
+
+    /// A refinement stops adding tiles once their estimated size would pass `bytes` (it always
+    /// takes one): text tiles are small, image tiles are not (decision `cast-slow-link`).
+    pub fn set_refine_budget(&mut self, bytes: Option<usize>) {
+        self.2 = bytes;
     }
 
     /// Approximate tiles to refresh losslessly: the first, and those right of it in its row
@@ -68,7 +75,8 @@ impl Encoder {
         rgba: &[u8],
         refine: bool,
     ) -> Result<Option<Vec<u8>>, Error> {
-        let lean = self.1;
+        let (lean, budget) = (self.1, self.2);
+        let mut spent = 0usize;
         let grid = &mut self.0;
         let reset = grid.reset(width, height)?;
         if (reset && area != grid.screen)
@@ -137,8 +145,9 @@ impl Encoder {
             } else {
                 usize::MAX
             };
-            let mode = if xor < 128 {
-                XOR
+            // The probes compress a quarter of the tile: four times that is its estimated size.
+            let (mode, cost) = if xor < 128 {
+                (XOR, xor.saturating_mul(4))
             } else {
                 let plain = estimate(&source)?;
                 if !refine
@@ -146,13 +155,18 @@ impl Encoder {
                     && source.len() >= TILE_BYTES / 4
                     && source.as_chunks::<4>().0.iter().all(|p| p[3] == 255)
                 {
-                    JPEG
+                    (JPEG, 0)
                 } else if xor <= plain {
-                    XOR
+                    (XOR, xor.saturating_mul(4))
                 } else {
-                    FULL
+                    (FULL, plain.saturating_mul(4))
                 }
             };
+            if refine && count > 0 && budget.is_some_and(|b| spent.saturating_add(cost) > b) {
+                // The rest stays approximate for the next refinement.
+                break;
+            }
+            spent = spent.saturating_add(cost);
             let batch = &mut batches[usize::from(mode)];
             match batch.mode {
                 XOR => batch.data.extend_from_slice(&delta),
