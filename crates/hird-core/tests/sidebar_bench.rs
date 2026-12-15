@@ -6,7 +6,7 @@ use hird_core::{
     ThreadKey,
     attention::AttentionMap,
     demo::threads,
-    sidebar::{Grouping, Open, Ordering, sections},
+    sidebar::{Grouping, Open, Ordering, Steady, sections},
     time::Zone,
 };
 
@@ -143,5 +143,53 @@ fn ordinary_threads_sidebar() {
                 samples[(samples.len() * 95).div_ceil(100) - 1].as_secs_f64() * 1e6
             );
         }
+    }
+}
+
+/// The list's order held while the pointer is on it (D116): the same sections reordered as last
+/// shown, every frame. `cargo test --release -p hird-core --test sidebar_bench -- --ignored --nocapture`
+#[test]
+#[ignore = "on-demand release sidebar projection benchmark"]
+fn held_order_sidebar() {
+    for count in [300, 2_000, 5_000] {
+        let (mut client, _) = common::boot();
+        let root = threads::orchestrator();
+        let template = client.state.summary(&root).unwrap().clone();
+        client.state.threads.clear();
+        client.state.hints.clear();
+        for index in 0..count {
+            let id = format!("bench-thread-{index:04}");
+            let target = root.target.clone();
+            let key = ThreadKey::new(target.clone(), id.as_str());
+            let mut thread = template.clone();
+            thread.id = key.thread;
+            thread.title = format!("Bench thread {index}");
+            thread.spawned_by = None;
+            thread.root = None;
+            thread.state = hird_protocol::ThreadState::Idle;
+            thread.archived = false;
+            thread.turn_active = None;
+            thread.children = 0;
+            thread.updated_at = hird_core::time::timestamp(common::NOW - ((index as i64 * 7_919) % 900_000));
+            client.state.upsert_summary(&target, thread);
+        }
+        let map = AttentionMap::compute(&client.state);
+        let fresh = sections(&client.state, &map, Grouping::default(), Ordering::default(), "", Open::default(), common::NOW, Zone::UTC);
+        let mut steady = Steady::default();
+        steady.apply(fresh.clone(), false);
+        let mut samples: Vec<_> = (0..11)
+            .map(|_| {
+                let input = fresh.clone();
+                let start = Instant::now();
+                black_box(steady.apply(input, true));
+                start.elapsed()
+            })
+            .collect();
+        samples.sort_unstable();
+        println!(
+            "{count:>5} threads, order held  median {:>10.1} µs  p95 {:>10.1} µs",
+            samples[samples.len() / 2].as_secs_f64() * 1e6,
+            samples[(samples.len() * 95).div_ceil(100) - 1].as_secs_f64() * 1e6
+        );
     }
 }

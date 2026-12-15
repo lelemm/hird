@@ -180,4 +180,14 @@ fn perf_probe() {
         m.batch(vec![key(true), egui::Event::Text("a".into()), key(false)]);
     }
     m.report("5 000 threads: typing (a letter a frame)", 100);
+
+    // The pointer resting on the list holds its order (D116) while the window repaints.
+    let mut m = Meter::with_threads(5_000);
+    let over = m.app.ui.list_rect.map(|r| r.center()).expect("the sidebar list");
+    m.batch(vec![egui::Event::PointerMoved(over)]);
+    m.reset();
+    for _ in 0..20 {
+        m.frame(vec![]);
+    }
+    m.report("5 000 threads: pointer on the sidebar (a frame, order held)", 0);
 }
