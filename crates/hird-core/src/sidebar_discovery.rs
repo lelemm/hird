@@ -10,7 +10,7 @@ use hird_protocol::{
 
 use hird_protocol::rpc::{ErrorCode, ErrorObject};
 
-use crate::attention::{AttentionMap, Mark, display};
+use crate::attention::{AttentionMap, Mark};
 use crate::key::ThreadKey;
 use crate::sidebar::{Grouping, Header, Ordering, Section, SectionKind, ThreadRow};
 use crate::state::AppState;
@@ -330,10 +330,8 @@ impl Visibility<'_> {
         };
         self.attention.of(key).is_some()
             || live_state(&summary.state)
-            || matches!(
-                display(self.state, self.attention, key).mark,
-                Mark::Waiting | Mark::Background
-            )
+            // The row's display, worked out when the list was: the same state and map.
+            || matches!(row.display.mark, Mark::Waiting | Mark::Background)
             || (self.state.is_settled(key) && self.state.is_unseen(key))
             || row.selected
             || self.state.is_pinned(key)
@@ -402,7 +400,7 @@ fn split_group(
     folded: &BTreeSet<String>,
 ) -> (Section, Vec<ThreadRow>) {
     let action_keys = section.action_keys();
-    let mut ordinary = Vec::new();
+    let mut ordinary = Vec::with_capacity(section.rows.len());
     let mut hidden = Vec::new();
     let mut keep_while_folded = false;
     for row in std::mem::take(&mut section.rows) {
@@ -506,10 +504,8 @@ pub fn project(
             merged.push(section);
         }
         for at in by_folder.into_values() {
-            merged[at].settled_rows.sort_by(|a, b| crate::sidebar::row_order(state, attention, ordering, &a.key, &b.key));
-            merged[at].rows.sort_by(|a, b| {
-                crate::sidebar::row_order(state, attention, ordering, &a.key, &b.key)
-            });
+            crate::sidebar::sort_by_row_order(state, attention, ordering, &mut merged[at].settled_rows, |r| &r.key);
+            crate::sidebar::sort_by_row_order(state, attention, ordering, &mut merged[at].rows, |r| &r.key);
         }
         sections = merged;
     }

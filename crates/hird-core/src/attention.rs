@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hird_protocol::attach::ConnectionStatus;
-use hird_protocol::{RunningCommand, ThreadState};
+use hird_protocol::{RunningCommand, ThreadState, ThreadSummary};
 
 use crate::hints::RequestKindWord;
 use crate::key::ThreadKey;
@@ -103,14 +103,20 @@ impl Attention {
 /// window, so it is not "needs you" in this window (its cards say "answer in the other
 /// program" instead).
 pub fn own_attention(state: &AppState, key: &ThreadKey) -> Option<Attention> {
-    let rec = state.threads.get(key)?;
+    own_attention_of(state, key, state.threads.get(key)?)
+}
+
+fn own_attention_of(state: &AppState, key: &ThreadKey, rec: &crate::state::ThreadRecord) -> Option<Attention> {
     // Held by another program: not "needs you" here. (A stopped WSL distro does not hide a
     // blocked thread: its question is still the user's.) A harness sub-agent's requests follow
     // its parent's writer (D162). A disconnected native subagent's pending request
     // still belongs in the cycle. This does not enable its answer controls.
     let subagent_offline = rec.summary.subagent.is_some() && state.store_away(key).is_none()
         && state.target(&key.target).is_some_and(|target| !target.connected() || target.daemon_updating());
-    if !state.control(key).may_act() && !state.may_answer(key) && !subagent_offline {
+    // The thread's control without a second lookup or a clone: this runs for every thread on
+    // every frame.
+    let control = state.transcripts.get(key).and_then(|t| t.control.as_ref()).unwrap_or(&rec.summary.control);
+    if !control.may_act() && !state.may_answer(key) && !subagent_offline {
         return None;
     }
     let from_requests = match state.hints.get(key) {
@@ -144,6 +150,10 @@ pub enum BudgetMark {
 /// say it. A budget only stops mesh actions (agent-started turns, spawns); it never hides what
 /// the thread itself is doing, so a running thread keeps its spinner and gets the quiet note.
 pub fn budget_mark(state: &AppState, key: &ThreadKey) -> Option<BudgetMark> {
+    // Most windows hold no budget: then no address is built for every thread on every frame.
+    if state.budgets.is_empty() {
+        return None;
+    }
     let b = state.budgets.get(&key.address()).filter(|b| b.exhausted)?;
     // An older target does not say what it holds back: then the budget alone says it.
     let held = b.held.is_none_or(|n| n > 0);
@@ -165,7 +175,7 @@ impl AttentionMap {
         let mut own = BTreeMap::new();
         let mut waiting_for_workers = BTreeSet::new();
         for (key, rec) in &state.threads {
-            if let Some(a) = own_attention(state, key) {
+            if let Some(a) = own_attention_of(state, key, rec) {
                 own.insert(key.clone(), a);
             }
             let mut worker = &rec.summary;
@@ -217,18 +227,24 @@ pub struct ThreadDisplay {
 
 /// The display of a thread.
 pub fn display(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> ThreadDisplay {
+    display_of(state, map, key, state.summary(key))
+}
+
+/// [`display`] with the thread's summary already looked up: the sidebar draws this for every
+/// listed thread.
+pub(crate) fn display_of(state: &AppState, map: &AttentionMap, key: &ThreadKey, summary: Option<&ThreadSummary>) -> ThreadDisplay {
     let attention = map.of(key);
-    let read_only = state.threads.contains_key(key) && !state.control(key).may_act();
+    let read_only = summary.is_some_and(|s| !state.transcripts.get(key).and_then(|t| t.control.as_ref()).unwrap_or(&s.control).may_act());
     let mark = match attention {
         Some(Attention::BudgetReached) => Mark::Paused,
         Some(_) => Mark::NeedsYou,
-        None => match base_mark(state, key) {
+        None => match base_mark_of(state, key, summary) {
             Mark::Idle | Mark::Done | Mark::Failed | Mark::Background if map.waiting_for_workers.contains(key) => Mark::Waiting,
             mark => mark,
         },
     };
     let unseen = state.is_unseen(key) && unseen_shows(mark);
-    let summary = state.summary(key).filter(|_| mark == Mark::Running);
+    let summary = summary.filter(|_| mark == Mark::Running);
     let ultrafast = summary.is_some_and(|s| s.ultrafast == Some(true));
     let fast = !ultrafast && summary.is_some_and(|s| s.fast);
     ThreadDisplay { mark, attention, read_only, unseen, fast, ultrafast }
@@ -242,7 +258,12 @@ pub fn unseen_shows(mark: Mark) -> bool {
 
 /// The mark from the thread's own state, without attention.
 fn base_mark(state: &AppState, key: &ThreadKey) -> Mark {
-    if let Some(t) = state.target(&key.target) {
+    base_mark_of(state, key, state.summary(key))
+}
+
+fn base_mark_of(state: &AppState, key: &ThreadKey, summary: Option<&ThreadSummary>) -> Mark {
+    let target = state.target(&key.target);
+    if let Some(t) = target {
         if !t.entry.enabled || matches!(t.entry.state.status, ConnectionStatus::Disabled | ConnectionStatus::Stopped) {
             return Mark::Off;
         }
@@ -250,16 +271,15 @@ fn base_mark(state: &AppState, key: &ThreadKey) -> Mark {
             return Mark::Offline;
         }
     }
-    let Some(s) = state.summary(key) else { return Mark::Idle };
-    let hints = state.hints.get(key);
+    let Some(s) = summary else { return Mark::Idle };
     // The target reports explicit waits, waits for harness sub-agents, and completed work.
     match &s.state {
         ThreadState::Running => Mark::Running,
-        ThreadState::NeedsAttention if hints.is_some_and(|h| h.running_turn.is_some()) => Mark::Running,
+        ThreadState::NeedsAttention if state.hints.get(key).is_some_and(|h| h.running_turn.is_some()) => Mark::Running,
         ThreadState::Waiting => Mark::Waiting,
         ThreadState::Failed => Mark::Failed,
         // The turn is over but its background processes still run (P439).
-        _ if !background_commands(state, key).is_empty() => Mark::Background,
+        _ if !background_commands_of(target, s).is_empty() => Mark::Background,
         ThreadState::Done => Mark::Done,
         _ => Mark::Idle,
     }
@@ -270,10 +290,17 @@ fn base_mark(state: &AppState, key: &ThreadKey) -> Mark {
 /// them fills. Empty while a turn runs, and whenever the list cannot be trusted: the target is
 /// not connected or has not refreshed it since connecting, or the thread's store is away.
 pub fn background_commands<'a>(state: &'a AppState, key: &ThreadKey) -> &'a [RunningCommand] {
-    let current = state.target(&key.target).is_some_and(|t| t.connected() && t.commands_current);
-    let Some(s) = state.summary(key).filter(|s| current && s.unavailable.is_none() && s.turn_active != Some(true)) else {
+    match state.summary(key) {
+        Some(s) => background_commands_of(state.target(&key.target), s),
+        None => &[],
+    }
+}
+
+fn background_commands_of<'a>(target: Option<&crate::state::TargetRecord>, s: &'a ThreadSummary) -> &'a [RunningCommand] {
+    let current = target.is_some_and(|t| t.connected() && t.commands_current);
+    if !current || s.unavailable.is_some() || s.turn_active == Some(true) {
         return &[];
-    };
+    }
     s.running_commands.as_deref().unwrap_or_default()
 }
 

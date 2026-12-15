@@ -1114,7 +1114,11 @@ impl AppState {
     /// (`ProjectRef.kind = user`); a temporary project (or none known) is `None`. A target that
     /// does not resolve projects yet falls back to the folder rule over the known projects.
     pub fn project_of(&self, key: &ThreadKey) -> Option<&crate::projects::Project> {
-        let s = self.summary(key)?;
+        self.project_of_summary(key, self.summary(key)?)
+    }
+
+    /// [`Self::project_of`] from the thread's summary already in hand.
+    pub(crate) fn project_of_summary(&self, key: &ThreadKey, s: &ThreadSummary) -> Option<&crate::projects::Project> {
         match s.project.as_ref().and_then(|p| p.kind.as_ref()) {
             Some(ProjectKind::User) => {
                 let id = s.project.as_ref().and_then(|p| p.id.as_ref())?;
