@@ -12,6 +12,8 @@ import type {
   AppliedSettings,
   Capability,
   Item,
+  PlanStep,
+  RunningCommand,
   ModeInfo,
   ModelInfo,
   RequestId,
@@ -28,7 +30,7 @@ import { randomId, sha256Hex } from "../../util/fsx.js";
 import { MESH_SERVER } from "../agentcalls.js";
 import { COMMAND_EXPLANATION_INSTRUCTIONS } from "../command-explanation.js";
 import type { RateLimitReport } from "../ratelimits.js";
-import { sameReport } from "../ratelimits.js";
+import { nowIso, sameReport } from "../ratelimits.js";
 import { scanSkillRoot } from "../skills.js";
 import type { StoreToolImage } from "../tool-images.js";
 import { bashMarkup, runUserShell } from "../user-shell.js";
@@ -93,6 +95,9 @@ import {
   mapPermissionOutcome,
   mapPermissionRequest,
   mapPlanItem,
+  STEPS_TOOL,
+  stepsToolPlan,
+  toolCallName,
   mapSessionInfo,
   mapTokenUsage,
   mapToolCallItem,
@@ -108,6 +113,8 @@ export const AGY_MAX_LIVE_VAR = "HIRD_AGY_MAX_LIVE";
 export const DEFAULT_AGY_IDLE_MS = 5 * 60 * 1000;
 export const DEFAULT_AGY_MAX_LIVE = 4;
 
+/** The harness name shown under the composer and in provider lists (owner, 2026-12-14). */
+const AGY_DISPLAY_NAME = "Agy";
 const PLAN_MODE = "plan";
 const PROBE_TIMEOUT_MS = 15_000;
 const RPC_TIMEOUT_MS = 30_000;
@@ -161,6 +168,8 @@ interface ActiveTurnState {
   openThought: { id: string; key: string | null; text: string } | null;
   tools: Map<string, Item>;
   planId: string | null;
+  /** Ids of this turn's `update_steps` calls, whose updates may omit the tool name. */
+  stepsCalls: Set<string>;
   msgSeq: number;
   lastUsage: TokenUsage | null;
 }
@@ -177,6 +186,18 @@ interface LiveSession {
   pendingRequests: Map<RequestId, PendingAcpRequest>;
   lastUsed: number;
   idleTimer: NodeJS.Timeout | null;
+  /**
+   * `run_command` calls still running when their turn ended: `agy acp` ends the turn and sends
+   * the call's `completed` update only when the process exits (verified on 1.5.30).
+   */
+  background: Map<string, { item: Item; view: RunningCommand }>;
+}
+
+/** The shell input of a `run_command` tool call. */
+function commandText(item: Item): string | null {
+  if (item.kind !== "toolCall" || !item.input || typeof item.input !== "object" || Array.isArray(item.input)) return null;
+  const line = (item.input as Record<string, unknown>).CommandLine;
+  return typeof line === "string" && line.trim() ? line : null;
 }
 
 /** Stable store identity key for an AGY home directory. */
@@ -340,6 +361,13 @@ export class AgyProvider implements HarnessProvider {
       }
     }
     live.pendingRequests.clear();
+    if (live.background.size > 0) {
+      for (const [, b] of live.background) {
+        this.events.emit({ type: "itemCompleted", thread: live.sessionId, item: { ...b.item, status: "failed" } });
+      }
+      live.background.clear();
+      this.publishBackground(live);
+    }
     if (live.activeTurn) {
       const turn = live.activeTurn;
       live.activeTurn = null;
@@ -367,7 +395,7 @@ export class AgyProvider implements HarnessProvider {
 
     if (!this.opts.connect && !this.opts.executable) {
       return {
-        displayName: "Antigravity",
+        displayName: AGY_DISPLAY_NAME,
         backend: "acp",
         harnessVersion: null,
         store: storeBase,
@@ -386,7 +414,7 @@ export class AgyProvider implements HarnessProvider {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       return {
-        displayName: "Antigravity",
+        displayName: AGY_DISPLAY_NAME,
         backend: "acp",
         harnessVersion: null,
         store: storeBase,
@@ -464,7 +492,7 @@ export class AgyProvider implements HarnessProvider {
     } catch (e) {
       if (isAuthError(e)) {
         return {
-          displayName: "Antigravity",
+          displayName: AGY_DISPLAY_NAME,
           backend: "acp",
           harnessVersion: version,
           store: storeBase,
@@ -478,7 +506,7 @@ export class AgyProvider implements HarnessProvider {
       }
       const msg = e instanceof Error ? e.message : String(e);
       return {
-        displayName: "Antigravity",
+        displayName: AGY_DISPLAY_NAME,
         backend: "acp",
         harnessVersion: version,
         store: storeBase,
@@ -504,7 +532,7 @@ export class AgyProvider implements HarnessProvider {
     // Warm the rate-limit cache in the background (docs/04-providers.md#rate-limits).
     if (this.isDefaultHome()) void this.rateLimits({ refresh: true }).catch(() => {});
     return {
-      displayName: "Antigravity",
+      displayName: AGY_DISPLAY_NAME,
       backend: "acp",
       harnessVersion: version,
       store: {
@@ -767,6 +795,7 @@ export class AgyProvider implements HarnessProvider {
       openThought: null,
       tools: new Map(),
       planId: null,
+      stepsCalls: new Set(),
       msgSeq: 0,
       lastUsage: null,
     };
@@ -1293,6 +1322,7 @@ export class AgyProvider implements HarnessProvider {
       pendingRequests: new Map(),
       lastUsed: this.now(),
       idleTimer: null,
+      background: new Map(),
     };
     this.live.set(sessionId, live);
     return live;
@@ -1416,6 +1446,7 @@ export class AgyProvider implements HarnessProvider {
       openThought: null,
       tools: new Map(),
       planId: null,
+      stepsCalls: new Set(),
       msgSeq: 0,
       lastUsage: null,
     };
@@ -1463,7 +1494,7 @@ export class AgyProvider implements HarnessProvider {
     live.activeTurn = null;
     live.lastUsed = this.now();
 
-    this.flushOpenStreams(live.sessionId, turn);
+    this.flushOpenStreams(live.sessionId, turn, live);
 
     for (const pending of live.pendingRequests.values()) {
       if (pending.turnId === turn.turnId && !pending.settled) {
@@ -1501,7 +1532,7 @@ export class AgyProvider implements HarnessProvider {
     this.armIdleTimer(live);
   }
 
-  private flushOpenStreams(sessionId: NativeId, turn: ActiveTurnState): void {
+  private flushOpenStreams(sessionId: NativeId, turn: ActiveTurnState, live?: LiveSession): void {
     if (turn.openThought) {
       this.events.emit({
         type: "itemCompleted",
@@ -1518,12 +1549,54 @@ export class AgyProvider implements HarnessProvider {
       });
       turn.openAgent = null;
     }
+    const started: string[] = [];
     for (const [id, tool] of turn.tools) {
+      if (tool.status === "inProgress" && live && !turn.aborted && tool.kind === "toolCall" && tool.tool === "command") {
+        // Still running after the turn: a background command (`IsDaemon`, or past `WaitMsBeforeAsync`).
+        const command = commandText(tool) ?? tool.title;
+        live.background.set(id, { item: tool, view: { id, command, observedAt: nowIso(), canStop: false } });
+        started.push(command);
+        continue;
+      }
       if (tool.status === "inProgress") {
         const done: Item = { ...tool, status: turn.aborted ? "declined" : "completed" };
         turn.tools.set(id, done);
         this.events.emit({ type: "itemCompleted", thread: sessionId, item: done });
       }
+    }
+    if (live && started.length > 0) {
+      started.forEach((command, n) => this.events.emit({
+        type: "itemCompleted",
+        thread: sessionId,
+        item: { id: `notice:command:${turn.turnId}:${n}`, turnId: turn.turnId, status: "completed", kind: "notice", noticeKind: "info", text: `Started background command: ${command}` },
+      }));
+      this.publishBackground(live);
+    }
+  }
+
+  /** A background command's later update: its output, and its end when it exits. */
+  private onBackgroundUpdate(live: LiveSession, tc: AcpToolCallPayload): void {
+    const entry = live.background.get(tc.toolCallId)!;
+    const next = mapToolCallItem(tc, entry.item.turnId, live.cwd, entry.item, this.opts.storeToolImage);
+    if (next.status === "inProgress") {
+      entry.item = next;
+      return;
+    }
+    live.background.delete(tc.toolCallId);
+    this.events.emit({ type: "itemCompleted", thread: live.sessionId, item: next });
+    this.publishBackground(live);
+    if (live.background.size === 0 && !live.activeTurn) this.armIdleTimer(live);
+  }
+
+  private publishBackground(live: LiveSession): void {
+    this.events.emit({ type: "runningCommands", thread: live.sessionId, commands: [...live.background.values()].map((b) => b.view) });
+  }
+
+  /** After a restart: the background commands of the sessions this process still holds. */
+  async recoverCommands(owners: { thread: NativeId }[]): Promise<void> {
+    for (const { thread } of owners) {
+      const live = this.live.get(thread);
+      this.events.emit({ type: "runningCommands", thread, commands: live ? [...live.background.values()].map((b) => b.view) : [] });
     }
   }
 
@@ -1532,7 +1605,7 @@ export class AgyProvider implements HarnessProvider {
     if (live.idleTimer) clearTimeout(live.idleTimer);
     live.idleTimer = setTimeout(() => {
       live.idleTimer = null;
-      if (!live.activeTurn && live.pendingRequests.size === 0) {
+      if (!live.activeTurn && live.pendingRequests.size === 0 && live.background.size === 0) {
         void this.closeLiveSession(live);
       }
     }, this.idleMs);
@@ -1542,7 +1615,7 @@ export class AgyProvider implements HarnessProvider {
   private async evictIfNeeded(): Promise<void> {
     if (this.live.size < this.maxLive) return;
     const idle = [...this.live.values()]
-      .filter((l) => !l.activeTurn && l.pendingRequests.size === 0)
+      .filter((l) => !l.activeTurn && l.pendingRequests.size === 0 && l.background.size === 0)
       .sort((a, b) => a.lastUsed - b.lastUsed);
     while (this.live.size >= this.maxLive && idle.length > 0) {
       await this.closeLiveSession(idle.shift()!);
@@ -1555,6 +1628,11 @@ export class AgyProvider implements HarnessProvider {
       live.idleTimer = null;
     }
     this.live.delete(live.sessionId);
+    if (live.background.size > 0) {
+      // Closing the session ends its processes; the thread must not keep showing them.
+      live.background.clear();
+      this.publishBackground(live);
+    }
     if (this.client && !this.client.closed) {
       await this.client.request("session/close", { sessionId: live.sessionId }, 5_000).catch(() => {});
     }
@@ -1705,14 +1783,25 @@ export class AgyProvider implements HarnessProvider {
 
       case "tool_call":
       case "tool_call_update": {
+        const tc = update as AcpToolCallPayload;
+        if (tc.toolCallId && live.background.has(tc.toolCallId)) {
+          this.onBackgroundUpdate(live, tc);
+          return;
+        }
         const turn = live.activeTurn;
         if (!turn) return;
-        const tc = update as AcpToolCallPayload;
         if (!tc.toolCallId) return;
         this.closeOpenThought(sessionId, turn);
         this.closeOpenAgent(sessionId, turn);
 
         const prev = turn.tools.get(tc.toolCallId);
+        if (turn.stepsCalls.has(tc.toolCallId) || toolCallName(tc, prev) === STEPS_TOOL) {
+          // `update_steps` is the turn's checklist: shown as the plan, never as a tool call.
+          turn.stepsCalls.add(tc.toolCallId);
+          const steps = stepsToolPlan(tc);
+          if (steps) this.emitPlan(sessionId, turn, steps);
+          return;
+        }
         const next = mapToolCallItem(tc, turn.turnId, live.cwd, prev, this.opts.storeToolImage);
         turn.tools.set(tc.toolCallId, next);
 
@@ -1732,17 +1821,23 @@ export class AgyProvider implements HarnessProvider {
       case "plan": {
         const turn = live.activeTurn;
         if (!turn) return;
-        const id = turn.planId ?? `plan:${turn.turnId}`;
-        const first = turn.planId === null;
-        turn.planId = id;
-        const item = mapPlanItem(id, turn.turnId, update.entries);
-        this.events.emit({ type: first ? "itemStarted" : "itemUpdated", thread: sessionId, item });
+        const item = mapPlanItem("", turn.turnId, update.entries);
+        if (item.kind === "plan") this.emitPlan(sessionId, turn, item.steps);
         return;
       }
 
       default:
         return;
     }
+  }
+
+  /** Starts or updates the turn's one plan item. */
+  private emitPlan(sessionId: NativeId, turn: ActiveTurnState, steps: PlanStep[]): void {
+    const id = turn.planId ?? `plan:${turn.turnId}`;
+    const first = turn.planId === null;
+    turn.planId = id;
+    const item: Item = { id, turnId: turn.turnId, status: "completed", kind: "plan", steps };
+    this.events.emit({ type: first ? "itemStarted" : "itemUpdated", thread: sessionId, item });
   }
 
   private closeOpenThought(sessionId: NativeId, turn: ActiveTurnState): void {

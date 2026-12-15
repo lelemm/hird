@@ -1531,6 +1531,17 @@ under `/tmp` deleted afterwards via `agy conversations clean --yes <id>`:
   and continues streaming the turn under the new `session/prompt`, so `AgyProvider` tracks
   `inFlightPrompts` and finishes the turn only once the last prompt settles; `session/cancel`
   cancels it.
+- **Checklist (`update_steps`):** the agent's task list arrives as a `tool_call` named
+  `update_steps` with `args.steps: [{ title, status }]` (`pending`, `in_progress`,
+  `completed`), the whole list on every call, not as an ACP `plan` update. HIRD maps it to the
+  turn's `plan` item, live and in `session/load` replay, and never shows it as a tool call.
+- **Background commands:** `run_command` takes `CommandLine`, `WaitMsBeforeAsync` and, for a
+  process meant to keep running, `IsDaemon: true`. Such a call stays `in_progress` when
+  `session/prompt` returns `end_turn`; its `tool_call_update` with `status: "completed"`,
+  `rawOutput.exit_code` and the output arrives later, outside any turn, when the process exits
+  (`sleep 25` measured on 1.5.30). A non-daemon call with a short `WaitMsBeforeAsync` was still
+  awaited to the end in ACP. The process is a child of `agy acp`: closing the session or the
+  process ends it. ACP has no method to read its output or stop it alone.
 - **Permissions & questions:** `session/request_permission` arrives with `toolCall` and
   `options` (`allow_once`, `reject_once`, …), answered with `{ outcome: { outcome: "selected",
   optionId } }`. `ask_question` arrives via ACP `elicitation/create` (`mode: "form"`) with

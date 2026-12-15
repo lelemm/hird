@@ -1351,6 +1351,51 @@ fn strip_button(ui: &mut egui::Ui, p: &Palette, label: &str, id: egui::Id, enabl
     resp
 }
 
+/// The **Todo list** above the composer: the thread's newest plan while a step is open. The
+/// heading collapses it; the state lives in this window's memory only.
+pub(crate) fn todo_list(ui: &mut egui::Ui, app: &HirdApp, key: &ThreadKey) {
+    use crate::{ux, ux_side};
+    use hird_core::attention::Mark;
+    use hird_core::design::sheet::ButtonVariant::Quiet;
+    use hird_core::running_commands::LIST_HEIGHT;
+
+    let Some(t) = app.client.state.transcripts.get(key) else { return };
+    let Some(list) = hird_core::todo_list::latest(t) else { return };
+    let p = app.p;
+    let state_id = egui::Id::new(("todo-list-collapsed", key));
+    let collapsed = ui.ctx().data(|d| d.get_temp::<bool>(state_id)).unwrap_or(false);
+    let label = list.heading();
+    let b = ux::ButtonText { variant: Quiet, label: &label, hint: None };
+    let toggle = ux::button_with_id(ui, &p, &b, true, Some(egui::Id::unique(("todo-list-toggle", key))));
+    toggle.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, !collapsed, &label));
+    ux_side::record_visible(ui, "composer.todo.toggle", ux::Painted::same(toggle.rect));
+    if toggle.clicked() {
+        ui.ctx().data_mut(|d| d.insert_temp(state_id, !collapsed));
+    }
+    if collapsed {
+        return;
+    }
+    egui::ScrollArea::vertical().id_salt(("todo-list", key)).max_height(LIST_HEIGHT).show(ui, |ui| {
+        for (n, step) in list.steps.iter().enumerate() {
+            ui.push_id(n, |ui| {
+                ui.horizontal(|ui| {
+                    let (mark, color) = match hird_core::todo_list::mark(step) {
+                        "done" => (Mark::Done, p.text2),
+                        "active" => (Mark::Running, p.text),
+                        _ => (Mark::Idle, p.text2),
+                    };
+                    widgets::mark(ui, &p, mark, 11.0);
+                    let mut text = egui::RichText::new(&step.text).color(color);
+                    if mark == Mark::Done {
+                        text = text.strikethrough();
+                    }
+                    ui.add(egui::Label::new(text).truncate()).on_hover_text(&step.text);
+                });
+            });
+        }
+    });
+}
+
 pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut HirdApp, key: &ThreadKey, actions: &mut Vec<Action>) {
     use crate::{ux, ux_side};
     use hird_core::design::{sheet::ButtonVariant::Quiet, space, text};

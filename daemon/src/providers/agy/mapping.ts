@@ -427,6 +427,33 @@ export function mapToolCallItem(
   return item;
 }
 
+/** Antigravity's checklist tool: its calls are the thread's plan, not tool calls (owner, 2026-12-14). */
+export const STEPS_TOOL = "update_steps";
+
+/** The tool name of an ACP tool call, from the payload or the call it updates. */
+export function toolCallName(payload: AcpToolCallPayload, previous?: Item): string | null {
+  const prevInput = previous && previous.kind === "toolCall" && previous.input && typeof previous.input === "object" && !Array.isArray(previous.input)
+    ? (previous.input as Json) : {};
+  return payload.name ?? str(prevInput.name) ?? null;
+}
+
+/**
+ * The steps of an `update_steps` call, or null when its arguments carry none yet. Each step is
+ * `{ title, status }`, status `pending` | `in_progress` | `completed`.
+ */
+export function stepsToolPlan(payload: AcpToolCallPayload): PlanStep[] | null {
+  const args = payload.args ?? (payload.rawInput && typeof payload.rawInput === "object" && !Array.isArray(payload.rawInput) ? (payload.rawInput as Json) : undefined);
+  const steps = args?.steps;
+  if (!Array.isArray(steps)) return null;
+  return steps.flatMap((s): PlanStep[] => {
+    const step = obj(s);
+    const text = str(step.title) ?? str(step.content) ?? str(step.text);
+    if (!text) return [];
+    const status = str(step.status);
+    return [{ text, state: status === "completed" ? "completed" : status === "in_progress" ? "inProgress" : "pending" }];
+  });
+}
+
 export function mapPlanItem(id: string, turnId: TurnId, entries: AcpPlanEntry[] | undefined): Item {
   const steps: PlanStep[] = (entries ?? []).map((e) => ({
     text: str(e.content) ?? "",
@@ -682,6 +709,8 @@ export class HistoryReplayCollector {
   private openAgent: { id: string; messageKey: string | null; text: string } | null = null;
   private openThought: { id: string; messageKey: string | null; text: string } | null = null;
   private msgSeq = 0;
+  /** `update_steps` calls seen, so their later updates (which may omit the name) stay plans. */
+  private readonly stepsCalls = new Set<string>();
 
   constructor(private readonly cwd: string | null, private readonly storeImage?: StoreToolImage) {}
 
@@ -759,6 +788,12 @@ export class HistoryReplayCollector {
         this.flushAssistant();
         const tc = update as AcpToolCallPayload;
         if (!tc.toolCallId) return;
+        if (this.stepsCalls.has(tc.toolCallId) || tc.name === STEPS_TOOL) {
+          this.stepsCalls.add(tc.toolCallId);
+          const steps = stepsToolPlan(tc);
+          if (steps) this.put({ id: `plan:${this.currentTurnId}`, turnId: this.currentTurnId, status: "completed", kind: "plan", steps });
+          return;
+        }
         const existingIdx = this.byId.get(tc.toolCallId);
         const existing = existingIdx !== undefined ? this.items[existingIdx] : undefined;
         const mapped = mapToolCallItem(tc, this.currentTurnId, this.cwd, existing, this.storeImage);

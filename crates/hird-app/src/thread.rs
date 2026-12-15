@@ -227,6 +227,7 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut HirdApp, map: &Attention
                     if ui.button("Cancel").clicked(){crate::planning::command(app,key,"planning.cancelChanges",&serde_json::Value::Null);}
                 });
             }
+            crate::composer::todo_list(ui, app, key);
             crate::composer::running_commands(ui, app, key, actions);
             for error in app.client.errors.iter().filter(|e| e.key.as_ref() == Some(key)) {
                 crate::shell::error_notice(ui, app, error, actions);

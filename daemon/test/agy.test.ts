@@ -19,6 +19,7 @@ import {
   type Exec,
 } from "../src/providers/agy/acp.js";
 import { AGY_KIND, AgyProvider, agyStoreKey } from "../src/providers/agy/index.js";
+import { HistoryReplayCollector } from "../src/providers/agy/mapping.js";
 import type { MeshAttachment, MeshHooks, ProviderEvent, ProviderFactory, ProviderInput } from "../src/providers/types.js";
 import { startDaemon, TestClient, tmpHome, until } from "./helpers.js";
 
@@ -336,7 +337,7 @@ describe("AgyProvider (agy acp)", () => {
     const res = await provider.probe();
     assert.equal(res.status, "notInstalled");
     assert.equal(res.backend, "acp");
-    assert.equal(res.displayName, "Antigravity");
+    assert.equal(res.displayName, "Agy");
     assert.equal(res.store.key, agyStoreKey("/tmp/agy-missing"));
     await provider.dispose();
   });
@@ -490,6 +491,92 @@ describe("AgyProvider (agy acp)", () => {
     assert.equal(eff.applied?.effort, "low");
     assert.equal(eff.applied?.mode, "accept-edits");
 
+    await provider.dispose();
+  });
+
+  it("shows update_steps as the turn's plan, never as a tool call", async () => {
+    const fake = new FakeAcpClient();
+    const provider = makeProvider(fake);
+    await provider.probe();
+    const events: ProviderEvent[] = [];
+    provider.events.on((e) => events.push(e));
+
+    const steps = (second: string) => ({
+      steps: [
+        { status: "completed", title: "Read the code" },
+        { status: second, title: "Fix the bug" },
+        { status: "pending", title: "Run tests" },
+      ],
+    });
+    fake.onPrompt = async (sid) => {
+      fake.emitUpdate(sid, { sessionUpdate: "tool_call", toolCallId: "s1", name: "update_steps", kind: "other", status: "in_progress", title: "Run update_steps", args: steps("in_progress") });
+      fake.emitUpdate(sid, { sessionUpdate: "tool_call_update", toolCallId: "s1", status: "completed" });
+      fake.emitUpdate(sid, { sessionUpdate: "tool_call", toolCallId: "s2", name: "update_steps", kind: "other", status: "completed", title: "Run update_steps", args: steps("completed") });
+      return { stopReason: "end_turn" };
+    };
+    const { turn } = await provider.startThread({ cwd: "/tmp/proj" }, makeInput("Fix it"));
+    await until(() => events.some((e) => e.type === "turnCompleted" && e.turnId === turn), "turnCompleted");
+
+    const items = events.flatMap((e) => (e.type === "itemStarted" || e.type === "itemUpdated" || e.type === "itemCompleted") ? [e.item] : []);
+    assert.equal(items.some((i) => i.kind === "toolCall"), false);
+    const plans = items.filter((i) => i.kind === "plan");
+    assert.equal(new Set(plans.map((p) => p.id)).size, 1);
+    const last = plans.at(-1);
+    assert.ok(last && last.kind === "plan");
+    assert.deepEqual(last.steps.map((s) => s.state), ["completed", "completed", "pending"]);
+    assert.equal(last.steps[1]?.text, "Fix the bug");
+    await provider.dispose();
+  });
+
+  it("replays update_steps from history as the turn's plan", () => {
+    const c = new HistoryReplayCollector("/tmp/proj");
+    c.push({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "Do it" } });
+    c.push({ sessionUpdate: "tool_call", toolCallId: "s1", name: "update_steps", status: "completed", args: { steps: [{ status: "in_progress", title: "One" }] } });
+    c.push({ sessionUpdate: "tool_call_update", toolCallId: "s1", status: "completed" });
+    c.push({ sessionUpdate: "tool_call", toolCallId: "s2", name: "update_steps", status: "completed", args: { steps: [{ status: "completed", title: "One" }] } });
+    assert.deepEqual(c.items.map((i) => i.kind), ["userMessage", "plan"]);
+    const plan = c.items[1];
+    assert.ok(plan?.kind === "plan");
+    assert.deepEqual(plan.steps, [{ text: "One", state: "completed" }]);
+  });
+
+  it("lists a command still running after its turn as a background command until it exits", async () => {
+    const fake = new FakeAcpClient();
+    const provider = makeProvider(fake);
+    await provider.probe();
+    const events: ProviderEvent[] = [];
+    provider.events.on((e) => events.push(e));
+
+    const args = { CommandLine: "npm run dev", IsDaemon: true, WaitMsBeforeAsync: 500 };
+    let sessionId = "";
+    fake.onPrompt = async (sid) => {
+      sessionId = sid;
+      fake.emitUpdate(sid, { sessionUpdate: "tool_call", toolCallId: "bg", name: "run_command", kind: "execute", status: "in_progress", title: "npm run dev", args });
+      return { stopReason: "end_turn" };
+    };
+    const { thread, turn } = await provider.startThread({ cwd: "/tmp/proj" }, makeInput("Start the server"));
+    await until(() => events.some((e) => e.type === "turnCompleted" && e.turnId === turn), "turnCompleted");
+
+    const running = events.filter((e) => e.type === "runningCommands");
+    assert.equal(running.length, 1);
+    assert.ok(running[0]?.type === "runningCommands");
+    assert.equal(running[0].thread, thread);
+    assert.deepEqual(running[0].commands.map((c) => [c.id, c.command, c.canStop]), [["bg", "npm run dev", false]]);
+    assert.ok(events.some((e) => e.type === "itemCompleted" && e.item.kind === "notice" && e.item.text === "Started background command: npm run dev"));
+    assert.equal(events.some((e) => e.type === "itemCompleted" && e.item.id === "bg"), false);
+
+    // `agy acp` reports the exit outside any turn.
+    fake.emitUpdate(sessionId, {
+      sessionUpdate: "tool_call_update", toolCallId: "bg", name: "run_command", kind: "execute", status: "completed", title: "npm run dev", args,
+      rawOutput: { output: "Command exited with code 0.", exit_code: 0 }, content: [{ type: "content", content: { type: "text", text: "Command exited with code 0." } }],
+    });
+    const done = events.find((e) => e.type === "itemCompleted" && e.item.id === "bg");
+    assert.ok(done && done.type === "itemCompleted" && done.item.kind === "toolCall");
+    assert.equal(done.item.turnId, turn);
+    assert.equal(done.item.exitCode, 0);
+    const last = events.filter((e) => e.type === "runningCommands").at(-1);
+    assert.ok(last && last.type === "runningCommands");
+    assert.deepEqual(last.commands, []);
     await provider.dispose();
   });
 
@@ -997,7 +1084,7 @@ describe("AgyProvider (agy acp)", () => {
       assert.ok(agy, "expected agy provider in provider/list");
       assert.equal(agy.backend, "acp");
       assert.equal(agy.status, "ready");
-      assert.equal(agy.displayName, "Antigravity");
+      assert.equal(agy.displayName, "Agy");
       assert.ok(agy.capabilities.includes("commandExplanations"));
       assert.ok(agy.capabilities.includes("modelBestUse"));
       assert.ok(agy.capabilities.includes("userShellCommand"));
