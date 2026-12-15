@@ -33,6 +33,7 @@ class HirdMetrics(private val design: JsonElement?, val compact: Boolean) {
     val mediumWidth = dp("phone", "mediumWidth", 600f)
     val expandedWidth = dp("phone", "expandedWidth", 840f)
     val expandedListWidth = dp("phone", "expandedListWidth", 340f)
+    val shortHeight = dp("phone", "shortHeight", 480f)
     val startupStatusInset = dp("phone", "startupStatusInset", 60f)
     val prDescriptionHeight = dp("phone", "prDescriptionHeight", 110f)
     val fileMinWidth = dp("phone", "fileMinWidth", 400f)
@@ -42,6 +43,7 @@ class HirdMetrics(private val design: JsonElement?, val compact: Boolean) {
         (design["phone"]["composerControls"][name].double?.toFloat() ?: fallback).dp
 
     val composerButtonHeight = composerControl("buttonHeight", 40f)
+    val composerRowGap = composerControl("rowGap", 6f)
     val composerIconHit = composerControl("iconHit", 44f)
     val composerButtonPadX = composerControl("buttonPadX", 18f)
     val composerButtonPadY = composerControl("buttonPadY", 9f)
@@ -79,6 +81,17 @@ class HirdMetrics(private val design: JsonElement?, val compact: Boolean) {
     val cardRadius = dp("radius", "card", 8f)
     val sheetRadius = dp("phone", "sheetRadius", 16f)
     val modalRadius = dp("radius", "modal", 12f)
+
+    // Desktops (docs/18-desktop.md): the panel beside a remote desktop, its key row and bubble.
+    val desktopPanelMin = dp("desktop", "panelMin", 300f)
+    val desktopKeyRow = dp("desktop", "keyRow", 44f)
+    val desktopKeyMin = dp("desktop", "keyMin", 42f)
+    val desktopKeyPadX = dp("desktop", "keyPadX", 6f)
+    val desktopDividerHit = dp("desktop", "dividerHit", 12f)
+    val desktopDividerLine = dp("desktop", "dividerLine", 2f)
+    val desktopPanelHeader = dp("desktop", "panelHeader", 40f)
+    val desktopBubble = dp("desktop", "bubble", 48f)
+    val desktopStateSlot = dp("desktop", "stateSlot", 28f)
 
     private val glyphs = design["icons"].obj.orEmpty().mapNotNull { (name, value) ->
         val codepoint = value.int?.takeIf { Character.isValidCodePoint(it) }

@@ -418,6 +418,7 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
                 Ok(Box::new(app))
             }),
         );
+        crate::desktop_ui::finish_video_workers();
         match result {
             Ok(()) => return ExitCode::SUCCESS,
             Err(e) if !created.get() && !first_frame.load(Ordering::SeqCst) => {

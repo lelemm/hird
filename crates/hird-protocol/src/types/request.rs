@@ -273,6 +273,30 @@ pub struct MeshPermissionRequest {
     pub root: Option<Address>,
 }
 
+/// "An agent wants to use your browser" (P680): raised by `hirdd` when an agent's browser tool
+/// needs more than listing tabs in a paired browser profile on the thread's machine. The answer
+/// covers that thread and that profile until the user revokes it or forgets the profile.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserPermissionRequest {
+    /// The pairing of the profile asked for.
+    pub pairing: String,
+    /// The browser's name ("Microsoft Edge").
+    pub browser: String,
+    /// The profile's name ("Work").
+    pub profile: String,
+    /// What the agent asked to do, as one plain line ("Open https://intranet/ in a new tab").
+    pub summary: String,
+}
+
+/// The answer to a `browserPermission` request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserPermissionAnswer {
+    /// Whether the user allowed it.
+    pub allow: bool,
+}
+
 open_union! {
     /// What a request asks for.
     pub enum RequestBody tag "requestKind" {
@@ -286,6 +310,11 @@ open_union! {
         Dialog(DialogRequest) = "dialog",
         /// Permission to work with other agents, with the budget.
         MeshPermission(MeshPermissionRequest) = "meshPermission",
+        /// A schedule an agent proposes (`propose_schedule`, P627). Raised by `hirdd`, answered
+        /// only by the user from a client.
+        ScheduleProposal(super::ScheduleProposalRequest) = "scheduleProposal",
+        /// Permission for an agent to use a browser profile on its machine (P680).
+        BrowserPermission(BrowserPermissionRequest) = "browserPermission",
     }
 }
 
@@ -369,6 +398,10 @@ open_union! {
         Dialog(DialogAnswer) = "dialog",
         /// Answers a permission request.
         MeshPermission(MeshPermissionAnswer) = "meshPermission",
+        /// Answers a schedule proposal.
+        ScheduleProposal(super::ScheduleProposalAnswer) = "scheduleProposal",
+        /// Answers a browser permission request.
+        BrowserPermission(BrowserPermissionAnswer) = "browserPermission",
     }
 }
 

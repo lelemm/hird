@@ -558,6 +558,8 @@ test("a message to a thread in use elsewhere is stored, the sender is told, and 
     await until(() => d.core.thread(held)!.external.external, "held elsewhere");
     const r = await call(d, sender, "send_message", { to: addressOf(d, held), text: "/fake say finally" });
     assert.match(r.text, /^Queued .*open in a terminal/);
+    // The sender is told what releases it, including the user's Take over.
+    assert.match(r.text, /when that program lets go, or when the user takes the thread over in HIRD/);
     await sleep(200);
     assert.equal(fakeOf(d).turnLog(native(d, held)).length, 1, "HIRD does not write into a conversation another program holds");
     fakeOf(d).setExternal(native(d, held), { external: false });
@@ -1194,6 +1196,25 @@ test("list_threads is scoped and paged; find_thread finds by id prefix and fuzzy
   }
 });
 
+test("search_threads validates the UTF-8 budget and machine before asking the hub", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const me = await idleThread(d, c);
+    for (const query of [" ", "é".repeat(129)]) {
+      const bad = await call(d, me, "search_threads", { query });
+      assert.equal(bad.isError, true);
+      assert.match(bad.text, /256 UTF-8 bytes/);
+    }
+    const unknown = await call(d, me, "search_threads", { query: "words", target: "nowhere" });
+    assert.match(unknown.text, /no machine called nowhere/);
+    const away = await call(d, me, "search_threads", { query: "é".repeat(128) });
+    assert.equal(away.isError, true);
+    assert.match(away.text, /hub/i);
+  } finally {
+    await done();
+  }
+});
+
 test("without any hub: same-target send, spawn, wait, read and stop work; cross-target send waits in the outbox, a cross-target spawn fails at once", async () => {
   const { d, c, done } = await setup();
   try {
@@ -1721,5 +1742,40 @@ test("an offline remote parent receives its durable worker notice once after rel
     await workerDaemon.stop("test");
     fs.rmSync(home, { recursive: true, force: true });
     await destination.done();
+  }
+});
+
+test("fake call_user polls the original operation through a status timeout without ringing twice", async () => {
+  const { d, c, done } = await setup({ env: {
+    HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_FAKE_VOICE_CALL: "1",
+  } });
+  try {
+    const { threadId } = await startThread(c, "/fake say ready");
+    await untilIdle(d, threadId);
+    await c.request("mesh/roster", { selfId: "tg_here", selfName: "here", targets: [] });
+    const reason = "The deploy needs your decision";
+    await c.request("turn/start", { threadId, opId: opId(), input: text(`/fake mesh call_user ${JSON.stringify({ reason })}`) });
+    const requests = () => c.messages.filter(m => m.type === "request" && m.method.startsWith("mesh/agentCall"));
+    const ring = await until(() => requests()[0], "invitation");
+    assert.ok(ring.type === "request");
+    assert.equal(ring.method, "mesh/agentCall");
+    const invitation = ring.params as { reason: string; opId: string; threadId: string };
+    assert.equal(invitation.threadId, threadId);
+    assert.equal(invitation.reason, reason);
+    c.sendRaw(encodeMessageFrame(encodeMessage({ type: "response", id: ring.id, result: { status: "ringing" } })));
+    // Drop the first status reply. A subsequent read must recover even if a
+    // transient delay exceeded the daemon's individual request timeout.
+    const retry = await until(() => requests()[2], "second status lookup");
+    assert.ok(retry.type === "request");
+    for (const lookup of requests().slice(1)) {
+      assert.ok(lookup.type === "request");
+      assert.equal(lookup.method, "mesh/agentCallStatus");
+      assert.deepEqual(lookup.params, { threadId, opId: invitation.opId });
+    }
+    c.sendRaw(encodeMessageFrame(encodeMessage({ type: "response", id: retry.id, result: { status: "answered" } })));
+    const [result] = await untilTool(c, threadId, "call_user");
+    assert.equal(JSON.parse(result!.output).status, "answered");
+  } finally {
+    await done();
   }
 });

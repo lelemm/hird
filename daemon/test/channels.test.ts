@@ -424,7 +424,7 @@ test("hirdd channel registers over stdio and receives a dialog result", async (t
   const home = tmpHome();
   const bundle = fileURLToPath(new URL("../../hirdd.mjs", import.meta.url));
   const bridge = spawn(process.execPath, ["--no-turbofan", bundle, "channel", "--name", "CLI integrator", "--description", "Built bundle"], {
-    env: { ...process.env, HIRD_HOME: home, HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_IDLE_TIMEOUT_MS: "3000" },
+    env: { ...process.env, HIRD_HOME: home, HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_AGY_PROVIDER: "0", HIRD_IDLE_TIMEOUT_MS: "3000" },
     stdio: ["pipe", "pipe", "inherit"],
   });
   const peer = new ChannelPeer(bridge.stdout, bridge.stdin);

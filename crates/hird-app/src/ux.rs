@@ -1341,7 +1341,7 @@ pub(crate) enum StepMark {
     Running,
     Out,
     In,
-    /// A script group (P622): the shell prompt.
+    /// A script group (P752): the shell prompt.
     Prompt,
 }
 
@@ -1403,7 +1403,7 @@ pub(crate) fn step_line(
     let x = slot.right() + row::GAP;
     let cap = font(text::CAPTION);
     let count_g = counts.map(|(a, r)| (galley(ui, &a, cap.clone(), p.git_added), galley(ui, &r, cap.clone(), p.git_deleted)));
-    // A script group's failures ("2 failed", P622), in the failed colour after the text.
+    // A script group's failures ("2 failed", P752), in the failed colour after the text.
     let failures_g = failures.map(|f| {
         let fmt = |c| egui::TextFormat { font_id: font(text::UI), color: c, ..Default::default() };
         let mut job = egui::text::LayoutJob::default();

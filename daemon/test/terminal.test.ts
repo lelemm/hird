@@ -116,7 +116,7 @@ test("isolated bundle without its native runtime reports a reason at initialize"
   await copyFile(new URL("../../hirdd.mjs", import.meta.url), bundle);
   const socket = join(home, "test.sock");
   const proc = spawn(process.execPath, ["--no-turbofan", bundle, "serve"], { env: {
-    ...process.env, HIRD_HOME: home, HIRD_SOCKET: socket, HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_FAKE_PROVIDER: "1",
+    ...process.env, HIRD_HOME: home, HIRD_SOCKET: socket, HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_AGY_PROVIDER: "0", HIRD_FAKE_PROVIDER: "1",
   }, stdio: "ignore" });
   const exited = once(proc, "exit");
   t.after(async () => { proc.kill(); await exited; await rm(home, { recursive: true, force: true }); });

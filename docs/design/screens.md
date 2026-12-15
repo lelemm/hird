@@ -351,7 +351,7 @@ and activity is quiet.**
   a small quiet block between two paragraphs of prose, not ten rows competing with them. A
   long run folds further into a single line — `12 steps · 9 commands, 3 messages` — that
   expands to the individual lines.
-- **Consecutive scripts of one language fold into one line** (P622): two or more shell
+- **Consecutive scripts of one language fold into one line** (P752): two or more shell
   commands in a row that run the same interpreter — `Ran 5 python scripts`, `Running 3 bash
   scripts` while one is under way — after the shell prompt mark, with the reasoning between them
   inside the group. Their failures follow in the failed colour — `Ran 4 bash scripts · 2 failed`

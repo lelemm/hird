@@ -82,16 +82,18 @@ pub fn running(state: &AppState, key: &ThreadKey) -> bool {
 
 /// The thread has a request waiting for the user.
 pub fn awaiting_user(state: &AppState, key: &ThreadKey) -> bool {
-    matches!(own_attention(state, key), Some(Attention::Request(_) | Attention::Unspecified))
+    // A schedule proposal holds nothing (P627): the thread is free while it waits.
+    matches!(own_attention(state, key), Some(Attention::Request(kind)) if kind != crate::hints::RequestKindWord::Schedule)
+        || matches!(own_attention(state, key), Some(Attention::Unspecified))
 }
 
 /// A known request that retains its existing composer guard. Look past questions/forms
 /// when several requests are waiting: the first one in the sidebar may not be an approval.
 pub fn composer_guard(state: &AppState, key: &ThreadKey) -> Option<RequestKindWord> {
     match own_attention(state, key) {
-        Some(Attention::Request(kind)) if !kind.is_question_or_form() => Some(kind),
+        Some(Attention::Request(kind)) if !kind.leaves_composer_free() => Some(kind),
         Some(Attention::Request(_) | Attention::Unspecified) => state.hints.get(key)?.requests.values()
-            .find(|hint| !hint.kind.is_question_or_form() && crate::hints::request_is_open(&hint.state))
+            .find(|hint| !hint.kind.leaves_composer_free() && crate::hints::request_is_open(&hint.state))
             .map(|hint| hint.kind),
         _ => None,
     }

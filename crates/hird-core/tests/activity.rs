@@ -95,7 +95,7 @@ fn a_failed_command_splits_two_independently_folded_runs() {
     let (mut c, hub) = boot();
     let key = threads::billing();
     // Make a long run: duplicate the tool line many times. They are not shell commands, which
-    // would fold as one script group (P622); the failed one is the only command.
+    // would fold as one script group (P752); the failed one is the only command.
     let mut t = c.state.transcripts.get(&key).unwrap().clone();
     let tool = t.items()[3].clone();
     let mut items: Vec<_> = t.items()[..3].to_vec();
@@ -198,7 +198,7 @@ fn a_file_change_is_one_line_per_file_and_show_all_expands_the_turn() {
 fn a_codex_turn_shows_no_line_for_hidden_reasoning() {
     // Codex sends a reasoning item with an empty summary between almost every command
     // (D148): none is a line, except the one that took 6 s and the one with text.
-    // The commands are one group of shell scripts (P622); the thought after them is not.
+    // The commands are one group of shell scripts (P752); the thought after them is not.
     let (c, _) = boot();
     let key = threads::parser();
     let mut e = Expansion::default();
@@ -226,7 +226,7 @@ fn a_codex_turn_shows_no_line_for_hidden_reasoning() {
 
 /// Consecutive scripts of one language fold into "Ran N python scripts", failures counted
 /// apart; reasoning between them stays inside; another language starts its own group, and a
-/// lone script stays a line (P622).
+/// lone script stays a line (P752).
 #[test]
 fn consecutive_scripts_of_one_language_fold_into_one_line() {
     use hird_protocol::{Item, ItemBody, ItemId, ItemStatus, ReasoningItem, ToolCallItem, ToolKind};

@@ -175,8 +175,15 @@ fn bar(w: &RateLimitWindow, now: i64) -> Bar {
 }
 
 /// Windows the panel draws: the account-wide ones, and scoped ones near their limit.
+/// When an account has no account-wide windows at all (e.g. quotas split purely by model group),
+/// every scoped window is shown so the account is never hidden.
 fn shown(a: &AccountRateLimits, now: i64) -> Vec<&RateLimitWindow> {
-    let mut ws: Vec<&RateLimitWindow> = a.windows.iter().filter(|w| w.scope.is_none() || used_now(w, now) >= NEAR).collect();
+    let has_unscoped = a.windows.iter().any(|w| w.scope.is_none());
+    let mut ws: Vec<&RateLimitWindow> = a
+        .windows
+        .iter()
+        .filter(|w| !has_unscoped || w.scope.is_none() || used_now(w, now) >= NEAR)
+        .collect();
     // Shortest window first (5h above weekly); a scoped window after its account-wide one.
     ws.sort_by_key(|w| (w.window_minutes.unwrap_or(u32::MAX), w.scope.is_some()));
     ws
@@ -354,6 +361,31 @@ mod tests {
         assert!(p.groups[0].stale);
         assert!(p.groups[0].tooltip.contains("Not connected now"));
         assert!(panel(&[], &names, NOW, Zone::UTC).groups.is_empty());
+    }
+
+    #[test]
+    fn an_account_with_only_scoped_windows_is_shown_below_near_and_picks_its_tightest() {
+        let agy = account(
+            "agy",
+            "agy:1",
+            "Google AI Pro",
+            vec![
+                win("gemini-weekly", "weekly", Some("Gemini Models"), 8, 6 * 86_400, 10080),
+                win("gemini-5h", "5h", Some("Gemini Models"), 26, 3 * 3600, 300),
+                win("3p-weekly", "weekly", Some("Claude and GPT models"), 0, 0, 10080),
+                win("3p-5h", "5h", Some("Claude and GPT models"), 0, 0, 300),
+            ],
+            false,
+        );
+        let p = panel(&[agy.clone()], &names, NOW, Zone::UTC);
+        assert_eq!(p.groups.len(), 1);
+        let g = &p.groups[0];
+        assert_eq!(g.kind.as_str(), "agy");
+        assert_eq!(g.bars.len(), 4);
+        assert_eq!(g.bars[0].label, "5h (Gemini Models)");
+        assert_eq!(g.tightest_bar().unwrap().percent, 26);
+        assert_eq!(g.tightest_bar().unwrap().label, "5h (Gemini Models)");
+        assert_eq!(next_change(&[agy], NOW), Some(60));
     }
 
     #[test]

@@ -262,7 +262,7 @@ pub enum Block {
         count: usize,
         /// Transcript index of the last item in the run.
         last_index: usize,
-        /// A run of one language's scripts (P622): the line reads "Ran 5 python scripts" after
+        /// A run of one language's scripts (P752): the line reads "Ran 5 python scripts" after
         /// the shell prompt mark, and its failures follow in the failed colour.
         script: Option<ScriptGroup>,
     },
@@ -537,10 +537,10 @@ pub fn file_stats(item: &Item) -> Option<Vec<FileStat>> {
     }
 }
 
-/// Consecutive scripts of one language fold into one line from this many on (P622).
+/// Consecutive scripts of one language fold into one line from this many on (P752).
 pub const SCRIPT_GROUP_MIN: usize = 2;
 
-/// A folded run of one language's scripts (P622): "Ran 5 python scripts · 2 failed".
+/// A folded run of one language's scripts (P752): "Ran 5 python scripts · 2 failed".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptGroup {
     /// `python`, `bash`, `node`… ([`crate::scripts::language`]).
@@ -767,7 +767,7 @@ fn build_blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion
     let flush = |run: &mut Vec<ActivityLine>, out: &mut Vec<Block>| {
         let lines = std::mem::take(run);
         // Consecutive scripts of one language always fold into one line, failures included
-        // (P622); a group counts as one line towards the run's length.
+        // (P752); a group counts as one line towards the run's length.
         let parts = script_parts(&lines, t.items());
         let units: usize = parts.iter().map(|(n, script)| if script.is_some() { 1 } else { *n }).sum();
         // Splitting a long run must keep its smaller groups folded, too.
@@ -806,6 +806,12 @@ fn build_blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion
             // A run never spans two turns, so a finished turn can fold on its own (D156).
             flush(&mut run, &mut out);
             turn = Some((item.turn_id.clone(), TurnTotals::default(), Vec::new()));
+        }
+        // A schedule's run opens with a divider (P627), whether or not wakes are shown.
+        if matches!(wake::entry(item), Some(Entry::ScheduleRun(_))) {
+            flush(&mut run, &mut out);
+            out.push(Block::Wake { index });
+            continue;
         }
         if show_wakes {
             match wake::entry(item) {

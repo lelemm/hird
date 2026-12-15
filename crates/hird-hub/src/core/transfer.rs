@@ -47,7 +47,7 @@ use hird_protocol::{
 
 use super::{ClientKey, Core, CoreEvent, Hello, Message, Pending, RpcId, attach, err, hub_err, parse, state, to_value};
 use crate::drafts::hex;
-use crate::tailnet::ThisNode;
+use crate::tailnet::{TailnetPeer, ThisNode};
 use crate::transfer::{HUB_ARCHES, HubAsset, WslService, op_id_ok, rewrite_settings};
 
 use crate::transfer_routes::{self as routes, Routes};
@@ -98,6 +98,8 @@ pub(super) enum Ask {
 pub(crate) enum Event {
     /// This hub's Tailscale node, for a candidates request.
     CandidateNode { serial: u64, login: Result<ThisNode, String> },
+    /// The other machines of this hub's tailnet, for a candidates request (P632).
+    CandidateMachines { serial: u64, machines: Result<Vec<TailnetPeer>, String> },
     /// This hub's Tailscale node, for the transfer.
     Node { op: OpId, login: Result<ThisNode, String> },
     JumpDiscovered { op: OpId, result: Result<Vec<crate::transfer::JumpCandidate>, String> },
@@ -184,6 +186,7 @@ pub(super) struct Candidates {
     rows: Vec<(TargetId, String, Option<String>)>,
     probes: HashMap<TargetId, Result<HubHostProbeResult, String>>,
     login: Option<Result<ThisNode, String>>,
+    machines: Option<Result<Vec<TailnetPeer>, String>>,
 }
 
 /// Whether a request only reads: served during the hand-over, when everything else is refused
@@ -437,7 +440,7 @@ impl Core {
         self.transfer_serial += 1;
         let serial = self.transfer_serial;
         let busy = self.transfer.as_ref().map(|t| format!("The hub is already moving to {}.", t.label));
-        let mut c = Candidates { client, id: id.clone(), waiting: 1, rows: Vec::new(), probes: HashMap::new(), login: None };
+        let mut c = Candidates { client, id: id.clone(), waiting: 2, rows: Vec::new(), probes: HashMap::new(), login: None, machines: None };
         let ids: Vec<TargetId> = self.settings.targets.iter().map(|d| d.id.clone()).collect();
         for target in ids {
             let label = self.targets.get(&target).map_or_else(String::new, |t| t.def.name.as_str().to_owned());
@@ -450,6 +453,38 @@ impl Core {
         }
         self.candidates.insert(serial, c);
         self.this_node(move |login| Event::CandidateNode { serial, login });
+        let machines = self.cfg.tailnet.machines();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let machines = machines.await;
+            let _ = tx.send(CoreEvent::Transfer(Event::CandidateMachines { serial, machines }));
+        });
+    }
+
+    /// The **Other machines on your tailnet** group (P632): the machines Tailscale lists that
+    /// no SSH target names yet. Nothing here makes one eligible; it only fills the SSH form.
+    fn tailnet_group(&self, machines: Option<Result<Vec<TailnetPeer>, String>>) -> attach::HubTailnetMachines {
+        let machines = match machines {
+            Some(Ok(machines)) => machines,
+            Some(Err(e)) => return attach::HubTailnetMachines { machines: Vec::new(), unavailable: Some(e) },
+            None => return attach::HubTailnetMachines { machines: Vec::new(), unavailable: Some("Tailscale did not answer.".into()) },
+        };
+        let hosts: Vec<&str> = self.settings.targets.iter().filter_map(|d| match &d.transport {
+            TargetTransport::Ssh(ssh) => Some(ssh.host.as_str()),
+            _ => None,
+        }).collect();
+        let machines = machines.into_iter()
+            .filter(|m| !hosts.iter().any(|h| m.is_named_by(h)))
+            .map(|m| attach::HubTailnetMachine { host: m.host(), name: m.name, os: m.os, tailscale_ssh: m.tailscale_ssh })
+            .collect();
+        attach::HubTailnetMachines { machines, unavailable: None }
+    }
+
+    fn candidates_machines(&mut self, serial: u64, machines: Result<Vec<TailnetPeer>, String>) {
+        if let Some(c) = self.candidates.get_mut(&serial) {
+            c.machines = Some(machines);
+        }
+        self.candidates_answered(serial, None, None);
     }
 
     fn candidates_answered(&mut self, serial: u64, target: Option<(&TargetId, Result<HubHostProbeResult, String>)>, login: Option<Result<ThisNode, String>>) {
@@ -481,7 +516,8 @@ impl Core {
             let warning = probe.filter(|_| reason.is_none()).and_then(|p| warning(&label, p, mine.as_ref()));
             HubTransferCandidate { target_id, label, eligible: reason.is_none(), reason, warning }
         }).collect();
-        self.reply(c.client, c.id, Ok(to_value(&HubTransferCandidatesResult { candidates })));
+        let tailnet = Some(self.tailnet_group(c.machines));
+        self.reply(c.client, c.id, Ok(to_value(&HubTransferCandidatesResult { candidates, tailnet })));
         if self.transfer.as_ref().is_some_and(|t| t.phase == phases::CONFIRM_ROUTES) {
             self.transfer_announce(true);
         }
@@ -685,6 +721,7 @@ impl Core {
         let op_matches = |t: &Option<Transfer>, op: &OpId| t.as_ref().is_some_and(|t| &t.op == op);
         match event {
             Event::CandidateNode { serial, login } => self.candidates_answered(serial, None, Some(login)),
+            Event::CandidateMachines { serial, machines } => self.candidates_machines(serial, machines),
             Event::Node { op, login } if op_matches(&self.transfer, &op) => {
                 self.transfer.as_mut().unwrap().login = Some(login);
                 self.transfer_checked();

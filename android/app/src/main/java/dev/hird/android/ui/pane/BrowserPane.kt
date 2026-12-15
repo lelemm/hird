@@ -39,6 +39,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -70,12 +71,14 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
     val type = LocalType.current
     val metrics = LocalMetrics.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
     val url = tab["url"].str
     val loading = tab["loading"].flag()
     val host = browser["host"]
     val placement = BrowserPlacement(host["device"].text, host["here"].flag(), host["phoneAvailable"].flag(), host["pcAvailable"].flag())
     val demo = HirdRuntime.connection?.mode == "demo"
-    val here = placement.here || (demo && host["device"].text == null)
+    val target = tab["target"] as? JsonObject
+    val here = target != null || placement.here || (demo && host["device"].text == null)
     var editing by remember(thread, id) { mutableStateOf(false) }
     var address by remember(thread, id) { mutableStateOf(url) }
     var submitted by remember(thread, id) { mutableStateOf(false) }
@@ -88,11 +91,14 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
         if (here && to.isNotBlank()) {
             submitted = true
             keyboard?.hide()
-            send("browser.navigate", mapOf("thread" to thread, "tab" to id, "data" to mapOf("url" to to)))
+            // A new target tab can report about:blank before the requested page. End
+            // editing on Go so the final URL and subsequent redirects reach the field.
+            if (target != null) focus.clearFocus()
+            send(if (target != null) "browser.targetNavigate" else "browser.navigate", mapOf("thread" to thread, "tab" to id, "data" to mapOf("url" to to)))
         }
     }
     fun history(action: String) {
-        send("browser.history", mapOf("thread" to thread, "tab" to id, "history" to action))
+        send(if (target != null) "browser.targetHistory" else "browser.history", mapOf("thread" to thread, "tab" to id, "history" to action))
     }
 
     if (tab["localHtml"].flag()) {
@@ -133,7 +139,8 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = metrics.s), verticalAlignment = Alignment.CenterVertically) {
+        var keyboardRequest by remember(thread, id) { mutableStateOf(0) }
+        if (target == null) Row(Modifier.fillMaxWidth().padding(horizontal = metrics.s), verticalAlignment = Alignment.CenterVertically) {
             T(if (demo) "Browser on phone" else placement.label, type.small, colors.muted, modifier = Modifier.weight(1f))
             placement.switchTo?.let { device ->
                 TextAction(if (device == "pc") "Use PC" else "Use this phone",
@@ -145,39 +152,49 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
         if (!here) return@Column
 
         val servers = browser["serverList"]
-        val showExternal = BrowserRoute.forUrl(url) == BrowserRoute.Direct
+        val showExternal = target == null && BrowserRoute.forUrl(url) == BrowserRoute.Direct
         val navigation: @Composable () -> Unit = {
-            BrowserButton(PaneGlyph.Back, "Back", tab["back"].flag()) { history("back") }
-            BrowserButton(PaneGlyph.Forward, "Forward", tab["forward"].flag()) { history("forward") }
-            BrowserButton(if (loading) PaneGlyph.Close else PaneGlyph.Reload, if (loading) "Stop loading" else "Reload", url.isNotEmpty()) {
+            BrowserButton(PaneGlyph.Back, "Back", target?.get("ready").flag(tab["back"].flag())) { history("back") }
+            BrowserButton(PaneGlyph.Forward, "Forward", target?.get("ready").flag(tab["forward"].flag())) { history("forward") }
+            BrowserButton(if (loading) PaneGlyph.Close else PaneGlyph.Reload, if (loading) "Stop loading" else "Reload", target?.get("ready").flag(url.isNotEmpty())) {
                 history(if (loading) "stop" else "reload")
             }
         }
         val external: @Composable () -> Unit = {
+            if (target != null) TextAction("Keyboard", target["ready"].flag(), style = type.small) { keyboardRequest++ }
             if (showExternal) BrowserButton(PaneGlyph.External, "Open in browser", true) {
                 send("browser.external", mapOf("thread" to thread, "tab" to id))
             }
         }
         val addressField: @Composable (Modifier) -> Unit = { modifier ->
-            BasicTextField(address, { address = it }, singleLine = true, textStyle = type.ui.copy(color = colors.text),
+            BasicTextField(address, {
+                    // A target tab's field asks the machine for suggestions while the user types (P737).
+                    if (target != null && editing && it != address) {
+                        send("browser.targetAddressEdit", mapOf("thread" to thread, "tab" to id, "data" to mapOf("text" to it)))
+                    }
+                    address = it
+                }, singleLine = true, textStyle = type.ui.copy(color = colors.text),
                 cursorBrush = SolidColor(colors.text),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { navigate(address) }),
                 modifier = modifier.heightIn(min = metrics.control).clip(RoundedCornerShape(metrics.controlRadius))
                     .background(colors.input).semantics { contentDescription = "Browser address" }
-                    .onFocusChanged { editing = it.isFocused }.onPreviewKeyEvent {
+                    .onFocusChanged {
+                        if (editing && !it.isFocused && target != null) send("browser.targetAddressDone", mapOf("thread" to thread, "tab" to id))
+                        editing = it.isFocused
+                    }.onPreviewKeyEvent {
                         if (it.type == KeyEventType.KeyDown && it.key == Key.Enter) { navigate(address); true } else false
                     },
                 decorationBox = { field ->
                     Box(Modifier.padding(horizontal = metrics.s), contentAlignment = Alignment.CenterStart) {
-                        if (address.isEmpty()) T(servers["addressHint"].text ?: "URL or port", type.ui, colors.muted, maxLines = 1)
+                        if (address.isEmpty()) T(if (target != null) "URL" else servers["addressHint"].text ?: "URL or port", type.ui, colors.muted, maxLines = 1)
                         field()
                     }
                 })
         }
         BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = metrics.xs)) {
             val addressMinimum = metrics.dp("pane", "addressMin", 80f)
-            val buttons = if (showExternal) 4 else 3
+            val buttons = if (target != null) 5 else if (showExternal) 4 else 3
             if (maxWidth >= metrics.touch * buttons + addressMinimum) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     navigation()
@@ -193,7 +210,14 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
             }
         }
         tab["error"].text?.let { T(it, type.small, colors.failure, modifier = Modifier.padding(metrics.s)) }
-        if (url.isNotEmpty()) {
+        if (target != null) {
+            // The suggestions lie over the cast, so the page keeps its size while the user types.
+            Box(Modifier.fillMaxSize()) {
+                androidx.compose.runtime.key(thread, id) { TargetPane(target, thread, id, keyboardRequest, send) }
+                val suggestions = target["suggestions"].objects
+                if (editing && suggestions.isNotEmpty()) AddressSuggestions(suggestions) { navigate(it) }
+            }
+        } else if (url.isNotEmpty()) {
             AndroidView(
                 factory = ::FrameLayout,
                 modifier = Modifier.fillMaxSize().padding(top = metrics.xs),
@@ -225,6 +249,25 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
                 }
             }
 
+        }
+    }
+}
+
+/** The rows under a target tab's address field (P737): the page's title, then its address. */
+@Composable
+private fun AddressSuggestions(rows: List<JsonObject>, open: (String) -> Unit) {
+    val colors = LocalHird.current
+    val type = LocalType.current
+    val metrics = LocalMetrics.current
+    Column(Modifier.fillMaxWidth().padding(horizontal = metrics.xs).clip(RoundedCornerShape(metrics.controlRadius))
+        .background(colors.raised).semantics { contentDescription = "Address suggestions" }) {
+        for (row in rows) {
+            val url = row["url"].str
+            Column(Modifier.fillMaxWidth().heightIn(min = metrics.twoLine).clickable { open(url) }
+                .padding(horizontal = metrics.s, vertical = metrics.xs), verticalArrangement = Arrangement.Center) {
+                T(row["title"].text?.takeIf { it.isNotBlank() } ?: url, type.ui, maxLines = 1)
+                T(url, type.small, colors.muted, maxLines = 1)
+            }
         }
     }
 }

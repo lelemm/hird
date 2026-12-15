@@ -213,6 +213,9 @@ pub(crate) fn sidebar_sections(app: &HirdApp) -> Vec<hird_core::sidebar::Section
 
 /// The threads in the sidebar's order, as listed now.
 pub(crate) fn sidebar_order(app: &HirdApp) -> Vec<hird_core::ThreadKey> {
+    if let Some(order) = crate::view_controller::sidebar_view::search_order(app) {
+        return order;
+    }
     let map = hird_core::attention::AttentionMap::compute(&app.client.state);
     crate::sidebar::window_sections(app, &map, app.now())
         .into_iter()
@@ -385,6 +388,20 @@ pub(crate) fn run(app: &mut HirdApp, ctx: &egui::Context, cmd: Cmd, card: Option
             if app.ui.settings {
                 actions.push(Action::Settings(false));
             }
+        }
+        Cmd::GoToDesktops => {
+            app.ui.sidebar_tab = hird_core::schedules::SidebarTab::Desktops;
+            if app.ui.settings { actions.push(Action::Settings(false)); }
+            crate::sidebar::reveal(app, ctx, "desktops");
+        }
+        Cmd::GoToSchedules => {
+            // The Schedules tab (P627), with the sidebar shown.
+            app.ui.sidebar_tab = hird_core::schedules::SidebarTab::Schedules;
+            if app.ui.settings {
+                actions.push(Action::Settings(false));
+            }
+            // On a narrow window the strip is forced whatever `collapsed` says: open the drawer.
+            crate::sidebar::reveal(app, ctx, "schedules");
         }
         Cmd::NeedsNext => actions.push(Action::NeedsNext),
         Cmd::JumpToBottom => {
@@ -682,6 +699,7 @@ pub(crate) fn run(app: &mut HirdApp, ctx: &egui::Context, cmd: Cmd, card: Option
         | Cmd::StartWsl
         | Cmd::TargetEnable
         | Cmd::RefreshProviders
+        | Cmd::BrowserOnMachine
         | Cmd::NewTerminalWithShell => {}
     }
     // A command that went to a thread leaves the caret in its composer (D149).
@@ -763,6 +781,11 @@ pub(crate) fn run_step(app: &mut HirdApp, cmd: Cmd, value: StepValue, actions: &
         StepValue::Retry(t) => actions.push(Action::Retry(t)),
         StepValue::TargetEnabled(t, on) => actions.push(Action::TargetEnabled(t, on)),
         StepValue::Refresh(t) => actions.push(Action::RefreshProviders(t, None)),
+        StepValue::TargetBrowser(pairing) => {
+            if let Some(k) = app.client.state.selected_thread().cloned() {
+                crate::preview_ui::add_pane_tab(app, &k, hird_core::pane_view::PaneChoice::TargetBrowser(pairing));
+            }
+        }
         StepValue::Shell(path, name) => {
             if let Some(k) = selected_terminal_key(app)
                 && let Err(e) = app.browsers.new_panel_terminal(&app.client, &k, Some(hird_protocol::TerminalShell { path, name }))
@@ -815,6 +838,9 @@ pub(crate) const SCROLL_ID: &str = "commander.scroll";
 /// The overlay, drawn after everything else.
 pub(crate) fn show(ctx: &egui::Context, app: &mut HirdApp, actions: &mut Vec<Action>) {
     let Some(mut c) = app.ui.commander.take() else { return };
+    if !app.ui.settings && let Some(key) = app.client.state.selected_thread().cloned() {
+        app.client.target_browser_refresh(&key.target);
+    }
     let Keys { nav, esc, back } = std::mem::take(&mut c.keys);
     if esc || back {
         if c.step.is_some() {

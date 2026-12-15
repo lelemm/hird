@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io::{Read, Seek, Write};
+#[cfg(test)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -432,22 +433,11 @@ impl HostInstaller for WslHostInstaller {
         )
         .map_err(|e| format!("Windows Setup download failed: {e}"))?;
 
-        let staged = tempfile::NamedTempFile::new_in(&self.bin)
-            .map_err(|e| format!("Cannot stage the new WSL hub: {e}"))?;
-        fetch_verified(
-            &self.config,
-            &detail.hub.url,
-            detail.hub.size,
-            &detail.hub.sha256,
-            staged.path(),
-            &mut |done, _| progress(installer.size + done, release.size),
-        )
+        let staged = updater::stage_hub(&self.config, &detail.hub, &self.bin, &mut |done, _| {
+            progress(installer.size + done, release.size);
+        })
         .map_err(|e| format!("WSL hub download failed: {e}"))?;
-        // Closed before it runs: Linux refuses to execute a file open for writing (ETXTBSY).
-        let staged = staged.into_temp_path();
-        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("Cannot make the new WSL hub executable: {e}"))?;
-        let path = staged
+        let path = staged.path()
             .to_str()
             .ok_or("The staged hub path is not valid UTF-8.")?;
         let version = self

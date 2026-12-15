@@ -33,6 +33,7 @@ fn a_pending_wake_reaches_the_cache_and_window_and_stop_reaches_the_target() {
         remaining: 2,
         total: 3,
         queued: false,
+        reason: None,
     };
     row.wake = Some(wake.clone());
     current.originate_notification_thread_updated(&row);

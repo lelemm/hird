@@ -176,7 +176,7 @@ pub struct WslConfig {
     pub env: Vec<(String, String)>,
     /// Stage 0 timings.
     pub timeouts: Stage0Timeouts,
-    /// Where a distro with no runtime gets one (`None`: it needs a Node.js 22+ of its own).
+    /// Where a distro with no runtime gets one (`None`: it needs a Node.js 22.16+ of its own).
     pub runtime: Option<RuntimeSource>,
 }
 

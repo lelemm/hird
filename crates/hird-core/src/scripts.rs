@@ -1,4 +1,4 @@
-//! What a command runs, for script groups (P622): consecutive commands of one language fold
+//! What a command runs, for script groups (P752): consecutive commands of one language fold
 //! into one line — "Ran 5 python scripts · 2 failed" — instead of a column of unreadable
 //! command lines.
 //!

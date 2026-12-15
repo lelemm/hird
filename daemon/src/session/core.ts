@@ -3,6 +3,7 @@ import { HistoryReader } from "./history-reader.js";
 import { recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
 import { incomingBytes, StorageBackpressure, type InputAdmission, type Persistence } from "../util/persist.js";
 import { Troubleshooter } from "./troubleshoot.js";
+import { HarnessMaintenance } from "./maintenance.js";
 import { BtwBroker } from "./btw.js";
 import type { BtwAccess, BtwPromoteParams, BtwPromoteResult, BtwSendParams, BtwSnapshot, BtwStartParams } from "../protocol/generated/types.js";
 
@@ -30,6 +31,7 @@ import type { ConnectionView } from "../protocol/connection.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type {
+  InterruptedTurn,
   AutomaticResolution,
   ControlChangedEvent,
   DiagnosticsGetResult,
@@ -75,6 +77,14 @@ import type {
   WorktreeBranchesResult,
   WorktreeCreateResult,
   WorktreeListResult,
+  TargetBrowserListResult,
+  TargetBrowserPairResult,
+  TargetBrowserThreadState,
+  TargetBrowserCastParams,
+  TargetBrowserSuggestParams,
+  TargetBrowserSuggestResult,
+  TargetBrowserInputParams,
+  BrowserAction,
   ThreadForkOnlyParams,
   ThreadForkOnlyResult,
   ThreadUpdateParams,
@@ -97,7 +107,7 @@ import type {
 import { METHODS } from "../protocol/generated/constants.js";
 import { canonical, cutUtf16 } from "../protocol/json.js";
 import { RpcError } from "../protocol/rpc.js";
-import { InputOutcomeUnknown, PeerInputDenied } from "../providers/types.js";
+import { hirdOwnedRequest, InputOutcomeUnknown, PeerInputDenied } from "../providers/types.js";
 import { NativeHistoryMissing, SideChatRefused } from "../providers/types.js";
 import type { ExternalControl, HarnessProvider, MeshInputMessage, MeshToolResult, RaisedRequest, NativeArchiveMember, NativeDeleteMember, NativeId, NativeThreadInfo, ProviderEvent, ProviderFactory, ProviderInput, StartThreadParams, TurnOverrides } from "../providers/types.js";
 import { CompactionUnconfirmed } from "../providers/types.js";
@@ -124,7 +134,8 @@ import { iconRepoIdentity } from "./project-icon-identity.js";
 import { normaliseRemote, projectFolder } from "./fsinfo.js";
 import { GitStatusStore, gitRunner, resolveRepo, type GitRunner } from "./git.js";
 import { createWorktree, listBranches, listWorktrees, WORKTREE_ADD_TIMEOUT_MS, type CreateFailure } from "./worktrees.js";
-import { ProjectStore, matchProject, projectRefFor, userProjectRef } from "./projects.js";
+import { ProjectStore, isProjectDefaultTier, matchProject, projectRefFor, userProjectRef } from "./projects.js";
+import { TargetBrowserService } from "../browser/service.js";
 import { FolderTrust } from "./trust.js";
 import { Limiter } from "../util/exec.js";
 import { loadLaunchHook, type LaunchIdentity } from "./worker-launch.js";
@@ -254,6 +265,8 @@ export interface CoreMeshHooks {
    * answer to one of its requests — before it is acted on (D164).
    */
   humanInput?(rt: ThreadRuntime): void | Promise<void>;
+  /** A schedule's run continues `rt` (P627): its root gets the usual budget again. */
+  scheduledRun?(rt: ThreadRuntime): void | Promise<void>;
   /** A committed composer queue change may unblock a waiting turn. */
   userMessageQueued?(rt: ThreadRuntime): void;
   /** Store any automatic reports before closing the turn in the journal. */
@@ -262,6 +275,8 @@ export interface CoreMeshHooks {
   turnCompleted(rt: ThreadRuntime, turnId: TurnId, at: string): void | Promise<void>;
   cancelWake?(rt: ThreadRuntime, wakeId?: string): void;
   checkWakeEligibility?(rt: ThreadRuntime): void;
+  /** The thread's turn stopped on its usage limit; wake it at `resetsAt` (ms, P630). */
+  limitReached?(rt: ThreadRuntime, resetsAt: number): void;
   /** Recovers durable mesh items missing from the retained journal. */
   transcriptItems(rt: ThreadRuntime, includeNotices: boolean): Item[];
   /** An item reached its final state. */
@@ -270,6 +285,8 @@ export interface CoreMeshHooks {
   requestRaised(rt: ThreadRuntime, rec: RequestRecord): void;
   /** Adds the mesh's relationships to a summary. */
   decorate(rt: ThreadRuntime, summary: ThreadSummary): void;
+  /** Answers a `browserPermission` request (P680). */
+  respondBrowser?(rt: ThreadRuntime, rec: RequestRecord, response: RequestResponse, client: ClientLink): Promise<void>;
   /** Answers a request the mesh raised (`meshPermission`). */
   respond(rt: ThreadRuntime, rec: RequestRecord, response: RequestResponse, client: ClientLink): Promise<void>;
   applyPermissionDecision?(rt: ThreadRuntime, decision: MeshPermissionDecision): void | Promise<void>;
@@ -465,6 +482,7 @@ type MeshQuestionAnswer = {
 };
 
 export class Core {
+  textSearch?: import("../search/service.js").TextSearch;
   private readonly historyReader = new HistoryReader();
   private readonly btw = new BtwBroker();
   private readonly btwPromotions = new Map<string, Set<string>>();
@@ -497,6 +515,8 @@ export class Core {
   private quiescing?: Promise<boolean>;
   private providerInputFailed = false;
   readonly troubleshooter: Troubleshooter;
+  /** Sign in, update, restart a harness's daemon — on the user's click only (P633). */
+  readonly maintenance: HarnessMaintenance;
   readonly terminals = new Terminals(() => this.uploads.allocateStream(), () => this.activity.emit());
   /** Voice input streams (docs/plan/voice.md). */
   readonly voice = new VoiceSessions(() => this.uploads.allocateStream());
@@ -512,10 +532,17 @@ export class Core {
   private readonly deletedQuestions: DeletedQuestions;
   readonly uploads: UploadStore;
   readonly projects: ProjectStore;
+  /** The user's own browsers on this target, through HIRD's extension (P638). */
+  readonly targetBrowser: TargetBrowserService;
   readonly gitStatus: GitStatusStore;
   /** Folder trust in the harnesses (D147). */
   readonly folderTrust: FolderTrust;
   readonly clients = new Set<ClientLink>();
+  /**
+   * Answers a `scheduleProposal` (P627): set by the daemon to its schedules. Throws `NotActed`
+   * when nothing was saved, so a corrected answer is not stuck behind the operation id.
+   */
+  scheduleProposalAnswerer: ((rt: ThreadRuntime, rec: RequestRecord, response: RequestResponse, client: ClientLink) => Promise<void>) | null = null;
   /** Fires when running turns or pending requests change (idle tracking, hand-over). */
   readonly activity = new Emitter<void>();
   /** Fires with a thread id whenever a thread becomes held by hirdd and idle. */
@@ -617,6 +644,7 @@ export class Core {
     }, opts.persistence, this.uploads);
     syncDirectory(opts.home);
     this.projects = new ProjectStore(path.join(opts.home, "projects.json"), opts.persistence);
+    this.targetBrowser = new TargetBrowserService({ home: opts.home, env: opts.env, log: opts.log, broadcast: (m, p) => this.broadcast(m, p) });
     this.folderTrust = new FolderTrust(path.join(opts.home, "folder-trust.json"), opts.log, opts.persistence);
     this.git = gitRunner(opts.env);
     this.longGit = gitRunner(opts.env, WORKTREE_ADD_TIMEOUT_MS);
@@ -625,6 +653,17 @@ export class Core {
     this.registry.onEvent((instance, event, binding) => this.onProviderEvent(instance, event, binding));
     this.commandExplanations = new CommandExplanations(this.registry);
     this.troubleshooter = new Troubleshooter(this.registry);
+    this.maintenance = new HarnessMaintenance({
+      registry: this.registry,
+      interrupts: (instance) => this.maintenanceInterrupts(instance),
+      broadcast: (method, params) => this.broadcast(method, params),
+      reprobe: async (instance) => {
+        await this.registry.probe(instance);
+        const i = this.registry.get(instance);
+        if (i) await this.scanInstance(i);
+      },
+      log: opts.log,
+    });
     this.registry.onDescriptor((d) => {
       this.broadcast("provider/updated", { provider: d });
       if (this.journalMaintenanceReady && !this.admissionStopped) {
@@ -687,6 +726,7 @@ export class Core {
     await this.reconcileAfterRestart();
     for (const gap of ingress.gaps) this.showProviderGap(gap);
     await this.channels.restore();
+    await this.targetBrowser.start().catch(error => this.opts.log(`target browser: ${(error as Error).message}`));
     await this.scanAll();
     // Recover independently of turn state; the provider's inventory is authoritative.
     await Promise.all(this.registry.all().map(instance => this.recoverInstanceCommands(instance, true)));
@@ -969,7 +1009,7 @@ export class Core {
           if (turnEnded && r.recoveredQuestion) r.recoveredQuestion.detached = true;
         }
         // An idle turn probe cannot settle a request recovered from staging.
-        else if (r.state === "pending" && ended && r.turnId === turn && r.requestKind !== "meshPermission"
+        else if (r.state === "pending" && ended && r.turnId === turn && !hirdOwnRequest(r)
           && !r.recoveredPending && !rt.record.nativeDeleteInterrupted && !this.requestProtectedByDelete(rt.id)) {
           await this.setRequestState(rt, r, "expired", null);
         }
@@ -1703,6 +1743,83 @@ export class Core {
   }
 
   /** `worktree/list` (P609): the checkouts of the project's repository. Read-only. */
+  // ── The browser on the target (P638) ─────────────────────────────────────────────────────
+
+  targetBrowserList(): Promise<TargetBrowserListResult> {
+    return this.targetBrowser.list();
+  }
+
+  targetBrowserPair(p: { opId: string }): Promise<TargetBrowserPairResult> {
+    return this.ops.run("targetBrowser/pair", p.opId, () => this.targetBrowser.pair());
+  }
+
+  targetBrowserUnpair(p: { opId: string; pairing: string }): Promise<Record<string, never>> {
+    return this.ops.run("targetBrowser/unpair", p.opId, async () => {
+      try { this.targetBrowser.unpair(String(p.pairing)); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
+      return {};
+    });
+  }
+
+  targetBrowserRevoke(p: { opId: string; pairing: string; threadId: string }): Promise<Record<string, never>> {
+    return this.ops.run("targetBrowser/revoke", p.opId, async () => {
+      try { this.targetBrowser.revoke(String(p.pairing), String(p.threadId)); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
+      return {};
+    });
+  }
+
+  targetBrowserOpen(p: { opId: string; browser: string; profileDir: string }): Promise<Record<string, never>> {
+    return this.ops.run("targetBrowser/open", p.opId, async () => {
+      try { await this.targetBrowser.open(String(p.browser), String(p.profileDir)); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
+      return {};
+    });
+  }
+
+  targetBrowserTabs(p: { threadId: string }): Promise<TargetBrowserThreadState> {
+    return this.targetBrowser.threadTabs(String(p.threadId));
+  }
+
+  targetBrowserUse(p: { opId: string; threadId: string; pairing?: string | null }): Promise<TargetBrowserThreadState> {
+    return this.ops.run("targetBrowser/use", p.opId, async () => {
+      try { return await this.targetBrowser.use(String(p.threadId), p.pairing ?? undefined); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
+    });
+  }
+
+  targetBrowserTab(p: { opId: string; threadId: string; action: BrowserAction }): Promise<TargetBrowserThreadState> {
+    return this.ops.run("targetBrowser/tab", p.opId, async () => {
+      try { return await this.targetBrowser.userTab(String(p.threadId), p.action); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
+    });
+  }
+
+  /** Not an operation: suggestions are answered to the asking client only and never kept (P737). */
+  targetBrowserSuggest(p: TargetBrowserSuggestParams): Promise<TargetBrowserSuggestResult> {
+    return this.targetBrowser.suggest(p);
+  }
+
+  async targetBrowserCast(p: TargetBrowserCastParams): Promise<Record<string, never>> {
+    await this.targetBrowser.cast(p);
+    return {};
+  }
+
+  async targetBrowserUncast(p: { cast: string }): Promise<Record<string, never>> {
+    await this.targetBrowser.uncast(String(p.cast));
+    return {};
+  }
+
+  async targetBrowserFrameAck(p: { cast: string; seq: number }): Promise<Record<string, never>> {
+    await this.targetBrowser.frameAck(String(p.cast), Number(p.seq));
+    return {};
+  }
+
+  async targetBrowserInput(p: TargetBrowserInputParams): Promise<Record<string, never>> {
+    await this.targetBrowser.input(p);
+    return {};
+  }
+
+  async targetBrowserAgentControl(p: { cast: string; take: boolean }): Promise<Record<string, never>> {
+    await this.targetBrowser.agentControl(String(p.cast), p.take === true);
+    return {};
+  }
+
   async worktreeList(p: { projectId: string }): Promise<WorktreeListResult> {
     const project = this.projects.require(p.projectId);
     const repo = fs.existsSync(project.folder) ? await this.repoOf(project.folder, true) : null;
@@ -1766,6 +1883,23 @@ export class Core {
         this.projectsChanged();
         this.refreshDiscovery();
       }
+      return { project };
+    });
+  }
+
+  /**
+   * `project/setDefaultTier` (P628, proposed): the permission tier the project's new threads
+   * start in. Only `harnessDefault`, `ask` and `auto`; a never-ask tier cannot be a project's
+   * default. It changes nothing about running threads and answers no approval: the window picks
+   * a new thread's mode from it, and the harness asks as that mode asks.
+   */
+  async projectSetDefaultTier(p: { opId: string; projectId: string; tier: unknown }): Promise<{ project: Project }> {
+    return this.ops.run("project/setDefaultTier", p.opId, async () => {
+      if (!isProjectDefaultTier(p.tier)) throw notActed("invalid_params", "tier must be harnessDefault, ask or auto");
+      if (!this.projects.get(p.projectId)) throw notActed("invalid_params", `no project ${String(p.projectId)} on this target`);
+      const changed = await this.projects.setDefaultTier(p.projectId, p.tier);
+      const project = this.projects.list().find((x) => x.id === p.projectId)!;
+      if (changed) this.projectsChanged();
       return { project };
     });
   }
@@ -1949,7 +2083,11 @@ export class Core {
       if (!rt.journal?.hasUncommittedEntries) {
         r.title = info.title ?? r.title ?? null;
         r.preview = info.preview ?? r.preview ?? null;
-        if (info.updatedAt > r.updatedAt) r.updatedAt = info.updatedAt;
+        if (info.updatedAt > r.updatedAt) {
+          r.updatedAt = info.updatedAt;
+          // History HIRD did not see (hirdd was stopped, or the conversation is external).
+          this.textSearch?.nativeChanged(rt, info.updatedAt);
+        }
       }
       r.model = info.model ?? r.model ?? null;
       r.archived = info.archived ?? r.archived ?? false;
@@ -2000,7 +2138,7 @@ export class Core {
    * and the harness resumes it.
    */
   hasPendingUserWork(rt: ThreadRuntime): boolean {
-    return rt.pendingRequestCount() > 0 || this.requestStorage.has(rt) || this.channels.threadHasPending(rt.id)
+    return rt.pendingRequestCount() > 0 || rt.pendingProposalCount() > 0 || this.requestStorage.has(rt) || this.channels.threadHasPending(rt.id)
       || this.journalHasUnverifiedRequest(rt);
   }
 
@@ -2108,6 +2246,7 @@ export class Core {
     if (r.artifacts?.length) s.artifacts = [...r.artifacts];
     if (r.spawnedBy) s.spawnedBy = r.spawnedBy;
     if (r.resourceIncident) s.resourceIncident = r.resourceIncident;
+    if (r.schedule) s.schedule = r.schedule;
     this.mesh?.decorate(rt, s);
     // A harness's own sub-agent (D151) is listed under its parent like a worker; a parent
     // counts its sub-agents among its children.
@@ -2269,6 +2408,7 @@ export class Core {
       return;
     }
     this.deferredIndex.delete(rt);
+    this.textSearch?.observe(rt);
     this.mesh?.checkWakeEligibility?.(rt);
     // Active again: it is among the most recent now.
     if (rt.record.capped && rt.activeTurn) {
@@ -2302,6 +2442,35 @@ export class Core {
     for (const c of this.clients) c.notify(method, params);
   }
 
+  /**
+   * The turns a restart of this instance's daemon would interrupt (P633): every thread of an
+   * instance on the same store (one daemon serves it) with a running turn in HIRD, or known to
+   * be in use in another program. The confirmation lists them.
+   */
+  maintenanceInterrupts(instanceId: string): InterruptedTurn[] {
+    const key = this.registry.get(instanceId)?.descriptor.store.key ?? null;
+    const sameDaemon = new Set(this.registry.all()
+      .filter((i) => i.config.id === instanceId || (key !== null && i.descriptor.store.key === key))
+      .map((i) => i.config.id));
+    const out: InterruptedTurn[] = [];
+    for (const rt of this.threads.values()) {
+      if (rt.deleted || !sameDaemon.has(rt.record.instance)) continue;
+      const elsewhere = rt.external.external;
+      if (!rt.activeTurn && !elsewhere) continue;
+      // The title the thread list shows (the harness's own can start with HIRD's input blocks).
+      const title = this.summaryOf(rt).title ?? null;
+      out.push({ threadId: rt.id, ...(title ? { title } : {}), elsewhere });
+    }
+    return out;
+  }
+
+  hasRunningTurn(): boolean {
+    for (const rt of this.threads.values()) {
+      if (!rt.deleted && (rt.activeTurn || rt.compactDriver)) return true;
+    }
+    return false;
+  }
+
   busy(forHandover = false): { runningTurns: number; pendingRequests: number; runningCommands: number } {
     let runningTurns = 0;
     let pendingRequests = this.channels.waiting + this.deletedQuestions.waiting;
@@ -2322,8 +2491,8 @@ export class Core {
    * Preserve unverified storage and any request with a live delivery channel. */
   private requestCanSurviveHandover(rt: ThreadRuntime, rec: RequestRecord): boolean {
     if (rt.requestLedgerUnknown || (rec.turnId && rt.activeTurn === rec.turnId)) return false;
-    // HIRD-owned permission prompts intentionally outlive their asking turn.
-    if (rec.requestKind === "meshPermission") return false;
+    // HIRD-owned permission prompts and schedule proposals intentionally outlive their asking turn.
+    if (hirdOwnRequest(rec)) return false;
     if (this.isQuestion(rec)) return this.questionDismissal(rt, rec)?.kind === "local";
     if (!rec.turnId) return false;
     const provider = this.registry.get(rt.record.instance)?.provider;
@@ -2381,6 +2550,7 @@ export class Core {
           this.journalPreviews.set(rt, { text: rt.record.preview });
           this.deferredIndex.add(rt);
         }
+        this.textSearch?.completed(rt, item);
         this.mesh?.itemCompleted(rt, item);
         break;
       }
@@ -3466,7 +3636,70 @@ export class Core {
   // ── Starting work: thread/start and the per-thread dispatcher ─────────────────────────
 
   async threadStart(client: ClientLink, p: ThreadStartParams, source?: MessageSource): Promise<ThreadStartResult> {
-    return this.ops.run("thread/start", p.opId, async () => {
+    return this.ops.run("thread/start", p.opId, () =>
+      this.startUserThread(p, { key: client.key, host: client.host, ...(source ? { source } : {}) }));
+  }
+
+  /**
+   * A schedule's run (P627): a thread started with the user's own saved prompt, with no client
+   * driving it. Its first turn has origin `user`; the schedule's divider is journaled before the
+   * prompt, and the record names the schedule. Shares `thread/start`'s checks and launch.
+   */
+  async startThreadForSchedule(p: {
+    instance: string; cwd: string; project?: string | null; model?: string | null; effort?: string | null;
+    mode?: string | null; prompt: string; schedule: string; notice: Item; providerText?: string;
+  }): Promise<ThreadStartResult> {
+    const key = randomId("sched_", 12);
+    try {
+      return await this.startUserThread({
+        opId: key, instance: p.instance, cwd: p.cwd, project: p.project ?? null, model: p.model ?? null,
+        effort: p.effort ?? null, mode: p.mode ?? null, input: [{ type: "text", text: p.prompt }],
+      }, null, { schedule: p.schedule, leading: [p.notice], stampOp: false, ...(p.providerText ? { providerText: p.providerText } : {}) });
+    } catch (e) {
+      throw e instanceof NotActed ? e.error : e;
+    }
+  }
+
+  /**
+   * A schedule's later run in the thread it continues (P627): the saved prompt as a user turn,
+   * with no client driving it, only while the thread is idle and held here.
+   */
+  async runScheduledTurn(threadId: string, prompt: string, overrides: TurnOverrides, notice: Item, providerText?: string): Promise<TurnId> {
+    const rt = await this.findThread(threadId);
+    if (!rt || rt.deleted) throw rpc("thread_not_found", `no thread ${threadId} on this target`);
+    this.checkStore(rt);
+    const inst = this.registry.usable(rt.record.instance).instance;
+    await this.refreshExternal(rt);
+    if (!this.dispatchableNow(rt) || rt.record.hold || rt.compactDriver || rt.record.nativeDeleteInterrupted || this.retentionFencesThread(rt.id)) {
+      throw rpc("thread_in_use", "The thread is busy, stopped, or in use elsewhere.");
+    }
+    if (overrides.model && overrides.model !== this.modelOf(rt)) {
+      this.checkModelEnabled(inst, overrides.model);
+      this.checkModel(inst.descriptor, overrides.model);
+    }
+    const eff = rt.effective ?? (await this.computeEffective(rt));
+    const parts = this.validateParts([{ type: "text", text: prompt }], overrides.model ? this.modelImageSupport(inst.descriptor, overrides.model) : eff.imageInput);
+    // Each run has the usual budget of an orchestration root (P627), as after the user's
+    // Continue; a run that starts a new thread is a new root and has it already.
+    if (this.mesh?.scheduledRun) await this.mesh.scheduledRun(rt);
+    else await this.mesh?.humanInput?.(rt);
+    try {
+      return await this.submit(rt, { origin: "user", parts, overrides, driver: null, leadingItems: [notice], ...(providerText ? { providerText } : {}) }, "now");
+    } catch (e) {
+      throw e instanceof NotActed ? e.error : e;
+    }
+  }
+
+  /** The mode the thread's next turn runs in, as far as HIRD knows. */
+  threadModeNow(rt: ThreadRuntime): string | null {
+    return rt.record.selectedMode ?? rt.effective?.applied?.mode ?? null;
+  }
+
+  private async startUserThread(
+    p: ThreadStartParams, driver: Driver | null,
+    extra: { schedule?: string; leading?: Item[]; stampOp?: boolean; providerText?: string } = {},
+  ): Promise<ThreadStartResult> {
+    {
       if (typeof p.instance !== "string") throw notActed("invalid_params", "instance is required");
       let usable;
       try {
@@ -3506,6 +3739,7 @@ export class Core {
       // folder is keyed by this operation, for the thread's whole life.
       const uploadsKey = `start:${p.opId}`;
       const input = await this.buildInput(uploadsKey, parts, "user");
+      if (extra.providerText) input.text = withProviderText(input.text, extra.providerText);
       const trusted = await this.trustProjectFolder(instance, cwd);
       model = this.newThreadModel(instance, p.model);
       const advertisedModel = model ?? instance.descriptor.models?.find((m) => m.isDefault)?.id ?? null;
@@ -3545,20 +3779,20 @@ export class Core {
           ...(fast ? { fast: true } : {}),
           ...(ultrafast ? { ultrafast: true } : {}),
           ...(typeof p.agents === "string" ? { agents: p.agents } : {}),
+          ...(extra.schedule ? { schedule: extra.schedule } : {}),
         },
         true,
         launchStoreKey,
       );
-      const driver: Driver = { key: client.key, host: client.host, ...(source ? { source } : {}) };
       await this.finishAcceptedStart(key, rt, async () => {
-        await this.turnBegan(rt, started.turn, "user", parts, driver, undefined, p.opId);
+        await this.turnBegan(rt, started.turn, "user", parts, driver, undefined, extra.stampOp === false ? undefined : p.opId, undefined, extra.leading);
         this.trustNotice(rt, trusted);
       });
 
       const prompt = withoutSkillCatalog(parts.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n\n")).trim();
       if (prompt) void this.setGeneratedTitle(rt, prompt);
       return { threadId: rt.id, turnId: started.turn };
-    });
+    }
   }
 
   private async setGeneratedTitle(rt: ThreadRuntime, prompt: string): Promise<void> {
@@ -3595,7 +3829,7 @@ export class Core {
   }
 
   /** Journals the start of a turn hirdd asked for: `turnStarted`, then the user's message. */
-  private async turnBegan(rt: ThreadRuntime, turnId: TurnId, origin: TurnOrigin, parts: InputPart[], driver: Driver | null, items?: Item[], opId?: string, admission?: InputAdmission): Promise<void> {
+  private async turnBegan(rt: ThreadRuntime, turnId: TurnId, origin: TurnOrigin, parts: InputPart[], driver: Driver | null, items?: Item[], opId?: string, admission?: InputAdmission, leading?: Item[]): Promise<void> {
     const began = this.turnBegins.get(rt);
     if (began?.turnId === turnId) return began.committed;
     if (rt.activeTurn === turnId) return;
@@ -3607,6 +3841,11 @@ export class Core {
     const runtime = rt.saveRuntime();
     const at = nowIso();
     const writes = [this.appendDurable(rt, { type: "turnStarted", turnId, origin, at }, runtime, undefined, undefined, admission)];
+    // What HIRD says about how the turn began (a schedule's divider, P627) comes before its input.
+    for (const raw of leading ?? []) {
+      const item = { ...raw, turnId, startedAt: raw.startedAt ?? at, completedAt: raw.completedAt ?? at } as Item;
+      writes.push(this.appendDurable(rt, { type: "itemCompleted", item }));
+    }
     if (items) {
       // Mesh input is journaled as what it is (`meshReceived`), never as a user message.
       // On disk before anything else (one fsync per turn): a crash of the machine right after
@@ -4712,6 +4951,7 @@ ${plan.markdown}` : p.feedback!;
       const instance = this.registry.require(rt.record.instance);
       if (work.overrides.model !== this.modelOf(rt)) this.checkModelEnabled(instance, work.overrides.model);
       const input = await this.buildInput(rt.uploadsKey, work.parts, work.origin);
+      if (work.providerText) input.text = withProviderText(input.text, work.providerText);
       if (work.origin === "mesh"
         && (rt.pendingRequestCount() || rt.activeTurn || rt.dispatchHeld || rt.claimed || rt.deleted || rt.external.external)) {
         throw notActed("thread_in_use", "the recipient became unavailable before handoff");
@@ -4727,7 +4967,7 @@ ${plan.markdown}` : p.feedback!;
         }
         beforeHandoff();
       };
-      rt.expectTurn = { origin: work.origin, parts: work.parts, driver: work.driver, ...(work.journalItems ? { items: work.journalItems } : {}), ...(work.opId ? { opId: work.opId } : {}) };
+      rt.expectTurn = { origin: work.origin, parts: work.parts, driver: work.driver, ...(work.journalItems ? { items: work.journalItems } : {}), ...(work.opId ? { opId: work.opId } : {}), ...(work.leadingItems ? { leading: work.leadingItems } : {}) };
       const expected = rt.expectTurn;
       // A queued turn keeps its explicit choice; otherwise use the session's current speed.
       const descriptor = instance.descriptor;
@@ -4787,7 +5027,7 @@ ${plan.markdown}` : p.feedback!;
         await rt.saveRecord();
       }
       // A provider can emit both start and completion before returning the turn id.
-      if (rt.expectTurn === expected) await this.turnBegan(rt, turnId, work.origin, work.parts, work.driver, work.journalItems, work.opId);
+      if (rt.expectTurn === expected) await this.turnBegan(rt, turnId, work.origin, work.parts, work.driver, work.journalItems, work.opId, undefined, work.leadingItems);
       else if (this.turnBegins.get(rt)?.turnId === turnId) await this.turnBegins.get(rt)?.committed;
       else if (speedChanged) this.updateIndex(rt);
       rt.dispatching = false;
@@ -5015,7 +5255,9 @@ ${plan.markdown}` : p.feedback!;
   /** Raises hirdd's own request (`meshPermission`): journaled durably, listed like any request. */
   async raiseMeshRequest(threadId: string, requestId: string, request: RaisedRequest): Promise<void> {
     const rt = await this.requireThread(threadId);
-    await this.recordProviderRequest(rt, { type: "requestRaised", thread: rt.record.native, turnId: rt.activeTurn ?? "", requestId, request, blocking: true });
+    // A schedule proposal and a browser permission hold nothing (P627, P680, P600): no turn waits on them.
+    const blocking = request.requestKind !== "scheduleProposal" && request.requestKind !== "browserPermission";
+    await this.recordProviderRequest(rt, { type: "requestRaised", thread: rt.record.native, turnId: rt.activeTurn ?? "", requestId, request, blocking });
   }
 
   /** Opens a question, or reattaches the original call after its transport reconnects. */
@@ -5845,7 +6087,8 @@ ${plan.markdown}` : p.feedback!;
   }
 
   private composerBlockedByRequest(rt: ThreadRuntime): boolean {
-    return [...rt.requests.values()].some(r => r.state === "pending" && !this.isQuestion(r));
+    // Questions, forms, a browser permission and a schedule proposal leave the composer free (P600, P627, P680).
+    return [...rt.requests.values()].some(r => r.state === "pending" && !this.isQuestion(r) && r.requestKind !== "browserPermission" && r.requestKind !== "scheduleProposal");
   }
 
   /** No negative lookup of an unhydrated provider session proves a lost request. */
@@ -6123,6 +6366,19 @@ ${plan.markdown}` : p.feedback!;
         // hirdd's own request: answered by the mesh, never by the harness.
         if (!this.mesh) throw notActed("capability_missing", "the agent mesh is not available");
         await this.mesh.respond(rt, rec, p.response, client);
+        return {};
+      }
+      if (rec.requestKind === "scheduleProposal") {
+        // hirdd's own request for an agent's proposal: saved by the schedules, never by HIRD itself.
+        if (!this.scheduleProposalAnswerer) throw notActed("capability_missing", "schedules are not available on this target");
+        await this.scheduleProposalAnswerer(rt, rec, p.response, client);
+        this.updateIndex(rt);
+        return {};
+      }
+      if (rec.requestKind === "browserPermission") {
+        // hirdd's own request (P680): the user's answer for the thread and the profile.
+        if (!this.mesh?.respondBrowser) throw notActed("capability_missing", "the agent mesh is not available");
+        await this.mesh.respondBrowser(rt, rec, p.response, client);
         return {};
       }
       // A sub-agent's answer is its parent's orchestration acted on.
@@ -7331,6 +7587,7 @@ ${plan.markdown}` : p.feedback!;
       rt.journal?.destroy();
       fs.rmSync(rt.dir, { recursive: true, force: true });
       this.threads.delete(rt.id);
+      this.textSearch?.remove(rt.id);
       this.byNative.delete(rt.record.instance, rt.record.native, rt.id);
       this.uploads.removeThread(rt.uploadsKey);
       // A handoff transcript is pinned to its thread: it goes with it.
@@ -7659,7 +7916,7 @@ ${plan.markdown}` : p.feedback!;
         }
         if (rt.expectTurn && (!ev.origin || ev.origin === rt.expectTurn.origin)) {
           const x = rt.expectTurn;
-          return this.turnBegan(rt, ev.turnId, x.origin, x.parts, x.driver, x.items, x.opId, admission);
+          return this.turnBegan(rt, ev.turnId, x.origin, x.parts, x.driver, x.items, x.opId, admission, x.leading);
         }
         this.threadViews.set(rt, this.committedThreadView(rt));
         rt.activeTurn = ev.turnId;
@@ -7981,8 +8238,8 @@ ${plan.markdown}` : p.feedback!;
         await this.endMeshQuestion(rt, r, ev.status === "interrupted" && !r.recoveredPending);
         continue;
       }
-      // A mesh permission prompt is hirdd's own, not the harness's: it outlives the turn.
-      if (r.requestKind === "meshPermission") continue;
+      // A mesh or browser permission prompt or a schedule proposal is hirdd's own, not the harness's: it outlives the turn.
+      if (hirdOwnRequest(r)) continue;
       if (r.state === "pending" && r.dismissStop) continue; // settle the explicit dismissal after the durable turn ending
       if (r.state === "pending" && (r.recoveredQuestion || (this.isQuestion(r) && r.recoveredPending))) {
         // Recovered requests remain visible until the user can settle them.
@@ -8010,6 +8267,8 @@ ${plan.markdown}` : p.feedback!;
     if (ev.error) done.error = ev.error;
     if (ev.usage) done.usage = ev.usage;
     await this.appendDurable(rt, done, undefined, undefined, undefined, admission);
+    // Scheduled with the ending, before it is acknowledged to the provider (P630).
+    if (ev.limit) await this.resumeAtLimit(rt, ev.turnId, ev.limit.resetsAt ?? null);
     ev.persisted?.();
     await this.settleStoppedQuestionDismissals(rt, ev.turnId);
     for (const rec of rt.requests.values()) {
@@ -8043,6 +8302,27 @@ ${plan.markdown}` : p.feedback!;
     if (rt.canDispatch()) this.afterIdle(rt);
     // A turn ended in this checkout: its git status may have changed.
     if (rt.record.repo) void this.gitStatus.refresh(rt.record.repo.root, true);
+  }
+
+  /**
+   * The account's usage limit ended this turn (P630). Only an instance set to **Resume when it
+   * resets**, and only a thread not waiting for an answer from the user, gets one wake at the
+   * reset the harness reported. HIRD never answers a pending request for it.
+   */
+  private async resumeAtLimit(rt: ThreadRuntime, turnId: TurnId, resetsAt: string | null): Promise<void> {
+    const inst = this.registry.get(rt.record.instance);
+    if (inst?.config.onLimit !== "resumeAtReset" || !(inst.descriptor.capabilities ?? []).includes("limitReached")) return;
+    if (rt.pendingRequestCount() > 0 || rt.deleted || rt.record.archived || rt.record.hold) return;
+    const at = resetsAt ? Date.parse(resetsAt) : NaN;
+    if (!Number.isFinite(at) || at <= Date.now()) {
+      await this.journalMeshNotice(rt, {
+        id: `notice:limit:${turnId}`, turnId, status: "completed", kind: "notice", noticeKind: "warning",
+        text: "HIRD will not resume this thread by itself: the harness did not say when the limit resets.",
+      });
+      return;
+    }
+    try { this.mesh?.limitReached?.(rt, at); }
+    catch (error) { this.opts.log(`limit wake for ${rt.id}: ${(error as Error).message}`); }
   }
 
   /** Item timestamps: when it appeared, and when it reached a final state ("Thought for 4s"). */
@@ -8424,7 +8704,9 @@ ${plan.markdown}` : p.feedback!;
     await this.journalMaintenance;
     await this.spoolSweep;
     this.terminals.shutdown();
+    void this.targetBrowser.close();
     this.voice.shutdown();
+    await this.maintenance.dispose();
     this.calls.shutdown();
     await this.gitStatus.close();
     await this.index.close(false);
@@ -8504,8 +8786,11 @@ ${plan.markdown}` : p.feedback!;
       this.opts.log(`stop: git status still computing after ${CLOSE_GIT_WAIT_MS} ms; not waiting for it`);
     }
     this.terminals.shutdown();
+    void this.targetBrowser.close();
     this.voice.shutdown();
     this.calls.shutdown();
+    // A sign-in waiting in the browser does not outlive this daemon (its op has already answered).
+    await this.maintenance.dispose();
     await this.gitStatus.close();
     let journalsSealed = providersQuiesced && !this.providerInputFailed;
     let legacyReplaySafe = true;
@@ -8592,4 +8877,14 @@ export { lastSeqOf, applyDelta };
 /** The user message a `!command` is journaled as (P344): the text `!command`, as a command. */
 function shellParts(command: string): InputPart[] {
   return [{ type: "text", text: `!${command}`, role: "command" } as InputPart];
+}
+
+/** The provider's text with a block that is not part of the input's own words after it. */
+function withProviderText(text: string, extra: string): string {
+  return text ? `${text}\n\n${extra}` : extra;
+}
+
+/** A request hirdd raised itself, not the harness: it outlives its turn and only the user answers it. */
+function hirdOwnRequest(r: RequestRecord): boolean {
+  return hirdOwnedRequest(r.requestKind);
 }

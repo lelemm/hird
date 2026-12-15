@@ -27,6 +27,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -52,6 +54,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -68,8 +72,6 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/** The pages, in the controller's order (`Page::ALL`); Notifications matters most on a phone. */
-private val Pages = listOf("targets", "projects", "providers", "skills", "approvals", "appearance", "window", "android", "keyboard", "terminal", "notifications", "advanced", "about")
 private fun title(id: String) = id.replaceFirstChar { it.uppercase() }
 
 /**
@@ -89,8 +91,10 @@ fun SettingsScreen(
     val type = LocalType.current
     val metrics = LocalMetrics.current
     val mode = view["mode"].str
-    val page = view["page"].str.lowercase().takeIf { it in Pages } ?: "targets"
-    var onPage by rememberSaveable { mutableStateOf(false) }
+    // Hubs has its own native selector below the shared pages.
+    val pages = view["pages"].objects.map { it["id"].str }.filterNot { it == "hubs" }
+    val page = view["page"].str.lowercase().takeIf { it in pages } ?: "targets"
+    var onPage by rememberSaveable { mutableStateOf(page == "browsers") }
     val close = { send("settings.close", null) }
     val settings = mode != "firstRun" && mode != "updateNeeded"
     val showPages = settings && (!metrics.compact || !onPage && projectIconDialog(view) == null)
@@ -118,7 +122,7 @@ fun SettingsScreen(
                 Column(nav.verticalScroll(rememberScrollState()).padding(bottom = metrics.l)) {
                     val inset = metrics.dp("settings", "navContentEdge", 20f)
                     val labels = view["pages"].objects.associate { it["id"].str to it["label"].str }
-                    for (p in Pages) {
+                    for (p in pages) {
                         val selected = !metrics.compact && p == page
                         Row(Modifier.fillMaxWidth().heightIn(min = maxOf(metrics.oneLine, metrics.touch))
                             .background(if (selected) c.selected else androidx.compose.ui.graphics.Color.Transparent)
@@ -242,6 +246,27 @@ private fun SettingsPage(view: JsonElement?, send: (String, Any?) -> Unit, pageT
                     SettingsRow(row, "$sid/${row["id"].str}/", drafts, send)
                 }
             }
+            if (view["page"].str == "advanced") {
+                val events = dev.hird.android.core.HirdRuntime.selected?.diagnostics?.timeline?.sortedBy { it.atMs }
+                if (events != null) {
+                    item("connection-history") {
+                        Column(Modifier.fillMaxWidth().padding(top = metrics.xl, bottom = metrics.s)) {
+                            T("Phone connection history", type.heading)
+                            T("Up to 128 events for this hub, newest first. Times are local to this phone. HIRD shares this history with the hub on reconnect or request.", type.small, c.muted)
+                        }
+                    }
+                    items(events.size) { index ->
+                        val event = events[events.lastIndex - index]
+                        val time = remember(event.atMs) {
+                            java.text.SimpleDateFormat("MMM d HH:mm:ss.SSS", Locale.getDefault()).format(java.util.Date(event.atMs))
+                        }
+                        Column(Modifier.fillMaxWidth().padding(vertical = metrics.xs)) {
+                            T(time, type.small, c.muted)
+                            T(event.description(), type.ui)
+                        }
+                    }
+                }
+            }
             if (view["page"].str == "advanced" && android.os.Build.VERSION.SDK_INT >= 34) item("phone-call-display") {
                 val context = LocalContext.current
                 Column(Modifier.fillMaxWidth().padding(top = metrics.xl)) {
@@ -308,6 +333,16 @@ internal fun SettingsRow(row: JsonObject, prefix: String, drafts: MutableMap<Str
         if (action["resetFields"].flag()) fields.forEach { drafts.remove(prefix + it["id"].str) }
         send(command, payload)
     }
+    // A secret field's keyboard Done sends the row's one submit action (a pasted sign-in code,
+    // P633): with the keyboard open, the button below the field is out of sight.
+    val submitOnDone: (() -> Unit)? = rest.singleOrNull { it["submit"].flag() && it["enabled"].flag(true) }?.let { a ->
+        {
+            val v = LinkedHashMap<String, Any?>()
+            a["values"].obj?.forEach { (k, x) -> v[k] = (x.takeUnless { it == JsonNull } as? JsonPrimitive)?.let { p -> if (p.isString) p.content else p.content.toBooleanStrictOrNull() ?: p.content.toLongOrNull() ?: p.content } }
+            v.putAll(fieldValues)
+            execute(a, "settings.action", mapOf("id" to a["id"].str, "values" to v))
+        }
+    }
     val actionButtons: @Composable () -> Unit = {
         for (action in rest) SettingsAction(action, fieldValues,
             { command, payload -> execute(action, command, payload) },
@@ -365,7 +400,7 @@ internal fun SettingsRow(row: JsonObject, prefix: String, drafts: MutableMap<Str
             }
             val previews = row["projectPreviews"].objects
             if (previews.isNotEmpty()) ProjectIconPreviews(previews)
-            for (field in fields) SettingsField(field, prefix, drafts, send)
+            for (field in fields) SettingsField(field, prefix, drafts, send, submitOnDone)
             row["fontSample"].text?.let {
                 T(it, if (row["codeFontSample"].flag()) type.mono else type.prose, modifier = Modifier.padding(vertical = metrics.s))
             }
@@ -463,7 +498,7 @@ private fun SettingsAction(a: JsonObject, fields: Map<String, String>?, send: (S
 
 /** A neutral switch: the track in primary text when on (no accent colour). */
 @Composable
-private fun Switch(on: Boolean, enabled: Boolean) {
+internal fun Switch(on: Boolean, enabled: Boolean) {
     val c = LocalHird.current
     val metrics = LocalMetrics.current
     val track = if (on) c.accent else c.rule
@@ -477,7 +512,7 @@ private fun Switch(on: Boolean, enabled: Boolean) {
 }
 
 @Composable
-private fun SettingsField(f: JsonObject, prefix: String, drafts: MutableMap<String, String>, send: (String, Any?) -> Unit) {
+private fun SettingsField(f: JsonObject, prefix: String, drafts: MutableMap<String, String>, send: (String, Any?) -> Unit, onDone: (() -> Unit)? = null) {
     val c = LocalHird.current
     val type = LocalType.current
     val id = f["id"].str
@@ -533,6 +568,10 @@ private fun SettingsField(f: JsonObject, prefix: String, drafts: MutableMap<Stri
                     drafts[prefix + id] ?: value, { drafts[prefix + id] = it },
                     singleLine = f["type"].text != "textarea", textStyle = (if (f["type"].text == "code") type.mono else type.ui).copy(color = c.text),
                     cursorBrush = SolidColor(c.text), visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+                    // A secret is typed on a password keyboard: no suggestions, nothing learned.
+                    keyboardOptions = if (secret) KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false,
+                        imeAction = if (onDone != null) ImeAction.Done else ImeAction.Default) else KeyboardOptions.Default,
+                    keyboardActions = if (secret && onDone != null) KeyboardActions(onDone = { onDone() }) else KeyboardActions.Default,
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(metrics.controlRadius)).background(c.input).heightIn(min = if (kind == "textarea") metrics.control * 2 else metrics.control).padding(horizontal = metrics.m, vertical = metrics.s),
                 )
                 f["placeholder"].text?.takeIf { (drafts[prefix + id] ?: value).isEmpty() }?.let { T(it, type.small, c.muted) }

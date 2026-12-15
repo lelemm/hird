@@ -61,6 +61,10 @@ pub(super) fn advanced(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>
         if selected != current { app.client.set_agent_call_policy(selected); }
     });
     call_schedule(ui, app);
+    let telemetry = Toggle { name: "Diagnostic telemetry", caption: "Share phone connection events with this hub and its agents. Excludes messages, audio and addresses.", on: app.client.state.hub.diagnostic_telemetry == Some(true), disabled: None };
+    if toggle_row(ui, &p, "diagnosticTelemetry", &telemetry) {
+        app.client.set_diagnostic_telemetry(!telemetry.on);
+    }
     let settle = Toggle { name: "Auto settle on PR merge", caption: "Automatically settle threads on new pull request merges. Does not change existing merged threads.", on: app.client.state.hub.auto_settle_on_pr_merge, disabled: None };
     if toggle_row(ui, &p, "autoSettle", &settle) {
         app.client.set_auto_settle_on_pr_merge(!settle.on);

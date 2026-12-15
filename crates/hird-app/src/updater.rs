@@ -516,17 +516,43 @@ pub(crate) fn download(cfg: &Config, found: &Found, progress: &mut dyn FnMut(u64
 /// SHA-256 in hex.
 #[cfg(any(feature = "desktop", feature = "hub"))]
 pub(crate) fn fetch(cfg: &Config, url: &str, size: u64, part: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<String, String> {
-    let mut resp = agent(cfg, None).get(url).call().map_err(|e| describe(&e))?;
-    if resp.status().as_u16() != 200 {
-        return Err(format!("the download answered HTTP {}", resp.status().as_u16()));
-    }
-    let body = resp.body_mut().with_config().limit(size.saturating_add(1)).reader();
-    save_download(body, size, part, progress)
+    save_download(download_body(cfg, url, size)?, size, part, progress)
 }
 
 #[cfg(any(feature = "desktop", feature = "hub"))]
-fn save_download(mut body: impl Read, size: u64, part: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<String, String> {
+fn download_body(cfg: &Config, url: &str, size: u64) -> Result<impl Read, String> {
+    let resp = agent(cfg, None).get(url).call().map_err(|e| describe(&e))?;
+    if resp.status().as_u16() != 200 {
+        return Err(format!("the download answered HTTP {}", resp.status().as_u16()));
+    }
+    Ok(resp.into_body().into_with_config().limit(size.saturating_add(1)).reader())
+}
+
+#[cfg(all(target_os = "linux", feature = "hub"))]
+pub(crate) fn stage_hub(cfg: &Config, hub: &hird_hub::transfer::HubAsset, bin: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<hird_executable::Staged, String> {
+    if cfg.https_only && !hub.url.starts_with("https://") {
+        return Err("The hub's address is not HTTPS.".into());
+    }
+    let body = download_body(cfg, &hub.url, hub.size)?;
+    hird_executable::stage_with(bin, 0o755, |out| {
+        let sha = stream_download(body, hub.size, out, progress).map_err(std::io::Error::other)?;
+        if sha != hub.sha256 {
+            return Err(std::io::Error::other("The downloaded hub does not match the release's SHA-256."));
+        }
+        Ok(())
+    }).map_err(|e| format!("Cannot stage the new hub in {}: {e}", bin.display()))
+}
+
+#[cfg(any(feature = "desktop", feature = "hub"))]
+fn save_download(body: impl Read, size: u64, part: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<String, String> {
     let mut file = std::fs::File::create(part).map_err(|e| format!("cannot write {}: {e}", part.display()))?;
+    let hash = stream_download(body, size, &mut file, progress)?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    Ok(hash)
+}
+
+#[cfg(any(feature = "desktop", feature = "hub"))]
+fn stream_download(mut body: impl Read, size: u64, file: &mut dyn Write, progress: &mut dyn FnMut(u64, u64)) -> Result<String, String> {
     let mut h = Sha256::new();
     let mut done = 0u64;
     let mut buf = vec![0u8; 64 * 1024];
@@ -541,11 +567,9 @@ fn save_download(mut body: impl Read, size: u64, part: &Path, progress: &mut dyn
             return Err("the download is larger than the release says".into());
         }
         h.update(&buf[..k]);
-        file.write_all(&buf[..k]).map_err(|e| format!("cannot write {}: {e}", part.display()))?;
+        file.write_all(&buf[..k]).map_err(|e| format!("cannot write the download: {e}"))?;
         progress(done, size);
     }
-    file.sync_all().map_err(|e| e.to_string())?;
-    drop(file);
     if done != size {
         return Err(format!("the download ended early ({done} of {size} bytes)"));
     }

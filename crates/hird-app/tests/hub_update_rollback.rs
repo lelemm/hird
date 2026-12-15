@@ -64,9 +64,7 @@ impl Scratch {
         let bin = paths.data_dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::copy(env!("CARGO_BIN_EXE_hird"), bin.join(su::PREVIOUS)).unwrap();
-        std::fs::write(bin.join(su::CURRENT), broken).unwrap();
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(bin.join(su::CURRENT), std::fs::Permissions::from_mode(0o755)).unwrap();
+        hird_executable::write_script(&bin.join(su::CURRENT), broken, 0o755).unwrap();
         hs::write_guard(&bin).unwrap();
         su::write_record(&paths.data_dir, &Record {
             op_id: OpId::new(format!("op-{case}")), from: hird_app::BUILD.into(), to: "0.0.1+999999".into(),
@@ -86,7 +84,7 @@ impl Scratch {
             format!("HIRD_RUNTIME_DIR={}", paths.runtime_dir.display()),
             format!("HIRD_HOME={}/daemon", root.display()),
             format!("HIRD_SOCKET={}/daemon.sock", root.display()),
-            "HIRD_FAKE_PROVIDER=1".into(), "HIRD_CODEX_PROVIDER=0".into(), "HIRD_CLAUDE_PROVIDER=0".into(),
+            "HIRD_FAKE_PROVIDER=1".into(), "HIRD_CODEX_PROVIDER=0".into(), "HIRD_CLAUDE_PROVIDER=0".into(), "HIRD_AGY_PROVIDER=0".into(),
             "HIRD_GUARD_WAIT=4".into(),
             format!("PATH={}", std::env::var("PATH").unwrap_or_default()),
         ];

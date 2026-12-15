@@ -14,6 +14,10 @@
 
 pub mod project_icons;
 pub use project_icons::*;
+pub mod desktop;
+mod desktop_relay;
+pub use desktop_relay::*;
+pub use desktop::*;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -284,8 +288,14 @@ pub mod names {
     /// list changed, as the entries added, changed and removed ([`super::RequestFeedPatch`],
     /// P620).
     pub const NOTIFICATIONS_REQUESTS_PATCH: &str = "hub/notifications/requestsPatch";
+    /// Hub → an activityCounts subscriber (P711). A complete, coalesced snapshot.
+    pub const NOTIFICATIONS_ACTIVITY: &str = "hub/notifications/activity";
     /// Window → hub. Answer or open one feed entry ([`super::FeedRespondParams`]).
     pub const NOTIFICATIONS_RESPOND: &str = "hub/notifications/respond";
+    /// Hub → a window that subscribed to the request feed: a thread the user asked about
+    /// finished ([`super::FinishedNotice`], P629). Sent at once, also to a window in the
+    /// background; nothing else about finished threads is.
+    pub const NOTIFICATIONS_FINISHED: &str = "hub/notifications/finished";
     /// Terminal open on the selected target.
     pub const TERMINAL_OPEN: &str = "hub/terminal/open";
     /// Terminal attach on the selected target.
@@ -330,6 +340,8 @@ pub mod names {
     pub const USER_ACTIVITY: &str = "hub/userActivity";
     /// Hub → selected Android window: an incoming call, or null to withdraw it.
     pub const AGENT_CALL_INCOMING: &str = "hub/voiceCall/incoming";
+    /// Window → hub: Answer was tapped. Reserve the invitation while preparing the offer.
+    pub const AGENT_CALL_ANSWER: &str = "hub/voiceCall/answerIncoming";
     /// Window → hub: decline or dismiss the matching incoming invitation.
     pub const AGENT_CALL_DISMISS: &str = "hub/voiceCall/dismissIncoming";
 
@@ -373,6 +385,39 @@ pub mod names {
     pub const PREVIEW_CLOSE: &str = "hub/preview/close";
     /// Preview listener management.
     pub const PREVIEW_LIST: &str = "hub/preview/list";
+    /// Desktops (docs/18-desktop.md, P698). Window → hub: the hub's desktops.
+    pub const DESKTOP_LIST: &str = "hub/desktop/list";
+    /// Change observation on the next session, without interrupting this one.
+    pub const DESKTOP_OBSERVE_TEAMS: &str = "hub/desktop/observeTeams";
+    /// Off, observe or calls on the next session; only on hubs whose entries carry `teamsCalls`.
+    pub const DESKTOP_TEAMS_MODE: &str = "hub/desktop/teamsMode";
+    /// Hub → every window: one desktop changed or was removed.
+    pub const DESKTOP_CHANGED: &str = "hub/desktop/changed";
+    /// Hub → one window: its picture stream now shows another entry's session (the same
+    /// machine reached another way); the window selects that entry.
+    pub const DESKTOP_MOVED: &str = "hub/desktop/moved";
+    /// Hub → one opted-in window: cursor state, independent of pictures.
+    pub const DESKTOP_POINTER: &str = "hub/desktop/pointer";
+    /// Window → hub: probe and save a typed address (`DesktopRef`), or refresh one.
+    pub const DESKTOP_ADD: &str = "hub/desktop/add";
+    /// Window → hub: forget a saved desktop and its pin (`DesktopRef`).
+    pub const DESKTOP_REMOVE: &str = "hub/desktop/remove";
+    /// Window → hub: show a desktop here, starting its session if needed.
+    pub const DESKTOP_OPEN: &str = "hub/desktop/open";
+    /// Window → hub: a sign-in step's answer. A secret method (it may carry a password).
+    pub const DESKTOP_ANSWER: &str = "hub/desktop/answer";
+    /// Window → hub (interactive): input on an open desktop.
+    pub const DESKTOP_INPUT: &str = "hub/desktop/input";
+    /// Window → hub: this client's area changed.
+    pub const DESKTOP_RESIZE: &str = "hub/desktop/resize";
+    /// Window → hub: the last picture is drawn; send the next.
+    pub const DESKTOP_FRAME_ACK: &str = "hub/desktop/frameAck";
+    /// Window → hub: this client no longer shows it (its stream closes).
+    pub const DESKTOP_HIDE: &str = "hub/desktop/hide";
+    /// Window → hub: end the desktop's session now (`DesktopRef`).
+    pub const DESKTOP_DISCONNECT: &str = "hub/desktop/disconnect";
+    /// Window → hub: a browser cast's pictures as a desktop picture stream (P748).
+    pub const TARGET_BROWSER_PICTURES: &str = "hub/targetBrowser/pictures";
     /// Window → hub, first message: exchange builds.
     pub const HELLO: &str = "hub/hello";
     /// Hub → a window that offered compression in its hello, sent plain right before the hello
@@ -606,6 +651,31 @@ pub struct BrowserHostState {
     pub pc_available: bool,
 }
 
+/// Fixed vocabulary for phone connection diagnostics (P700). No free-form fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DiagnosticEvent {
+    pub at_ms: i64,
+    pub kind: DiagnosticKind,
+    pub value: i64,
+    pub detail: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiagnosticKind {
+    Attached, Retry, Probe, Answered, RoundTrip, Timeout, Eof, ReadError, WriteError,
+    DecodeError, EncodeError, App, Service, Network, Power, DesktopRelayDispatch,
+}
+
+/// `hub/notifications/activity` (P711). Attention keeps its immediate P620 path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityCounts {
+    pub running: usize,
+    pub workers: usize,
+    pub unread: usize,
+}
+
 /// `hub/hello` params.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -630,6 +700,12 @@ pub struct HelloParams {
     /// reminder's list arrives as the entries that changed. Absent: the whole list each time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_feed_patches: Option<bool>,
+    /// Send the ongoing notification's activity counts (P711).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_counts: Option<bool>,
+    /// This phone can report its private connection history when enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_diagnostics: Option<bool>,
     /// Stream compression the client can send and receive in `0x03` frames, most preferred
     /// first (docs/03-protocol.md#compressed-frames). `HubClient` adds it to every hello.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -713,6 +789,18 @@ pub fn apply_index_patch(base: &crate::ThreadSummary, patch: &IndexPatch) -> Opt
 #[serde(rename_all = "camelCase")]
 pub struct ClientVisibilityParams {
     pub background: bool,
+    /// When returning, replay the selected live view in this round trip if possible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<ResumeView>,
+}
+
+/// A position already applied by the returning window (P703).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeView {
+    pub target: TargetId,
+    pub thread_id: crate::ThreadId,
+    pub position: crate::JournalPosition,
 }
 
 /// `hub/client/visibility` result: the open threads whose live events this client missed
@@ -768,8 +856,10 @@ pub struct PackedRows {
     pub partial: Vec<u32>,
 }
 
+type PackedDefault = (&'static str, fn() -> Value);
+
 /// Fields a summary always serializes, at the value [`pack_rows`] leaves out.
-pub const PACK_DEFAULTS: &[(&str, fn() -> Value)] = &[
+pub const PACK_DEFAULTS: &[PackedDefault] = &[
     ("archived", || Value::Bool(false)),
     ("fast", || Value::Bool(false)),
     ("children", || Value::from(0)),
@@ -831,7 +921,7 @@ pub fn pack_rows(rows: &[crate::ThreadSummary]) -> PackedRows {
             }
         }
         if lean {
-            out.partial.push(i as u32);
+            out.partial.push(u32::try_from(i).expect("row index fits the wire message"));
         }
         out.rows.push(packed);
     }
@@ -840,7 +930,7 @@ pub fn pack_rows(rows: &[crate::ThreadSummary]) -> PackedRows {
 
 /// `v` with its repeated objects and long strings replaced by references to `table`.
 fn share_inside(v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>) -> Value {
-    let mut share = |v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>| {
+    let share = |v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>| {
         let text = serde_json::to_string(v).unwrap_or_default();
         let next = table.len() as i64;
         let i = *index.entry(text).or_insert_with(|| { table.push(v.clone()); next });
@@ -936,6 +1026,9 @@ pub struct HelloResult {
     /// an older hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_kind: Option<HubKind>,
+    /// The hub accepts the opening viewer's time zone for an RDP session (P741).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_time_zone: Option<bool>,
     /// This hub can coordinate ordinary thread family archive or restore.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_family_retention: Option<bool>,
@@ -948,6 +1041,15 @@ pub struct HelloResult {
     /// Whether this hub relays pending wake schedules and accepts Stop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_wake: Option<bool>,
+    /// The hub keeps "Tell me when it finishes" (P629): a thread view's `finishNotice`, and
+    /// [`names::NOTIFICATIONS_FINISHED`]. Absent from an older hub: the menu entry is hidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_notice: Option<bool>,
+    /// `hub/transfer/candidates` also lists the other machines of this hub's Tailscale login
+    /// ([`HubTransferCandidatesResult::tailnet`], P632). Absent from an older hub: the client
+    /// shows no such group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet_machines: Option<bool>,
     /// Latest journaled family operation, including a result that settled while no window was attached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_family_retention: Option<HubThreadFamilyUpdate>,
@@ -1077,6 +1179,40 @@ pub struct HubTransferCandidate {
 #[serde(rename_all = "camelCase")]
 pub struct HubTransferCandidatesResult {
     pub candidates: Vec<HubTransferCandidate>,
+    /// The other machines of the hub's own Tailscale login, online and running Linux or
+    /// Windows, that are not targets yet (P632). Absent from an older hub. Listing one grants
+    /// nothing: the user adds it through the SSH setup, and only then is it judged like any
+    /// target in [`Self::candidates`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet: Option<HubTailnetMachines>,
+}
+
+/// The **Other machines on your tailnet** group of `hub/transfer/candidates` (P632).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetMachines {
+    pub machines: Vec<HubTailnetMachine>,
+    /// Why no machine could be listed (Tailscale missing, stopped or logged out on the hub's
+    /// computer), in words for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+}
+
+/// One machine of the hub's tailnet that is not a target yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetMachine {
+    /// Its name on the tailnet (`HostName`), to show.
+    pub name: String,
+    /// What the SSH form's Host field gets: the MagicDNS name when MagicDNS is on, else its
+    /// first Tailscale address.
+    pub host: String,
+    /// The operating system Tailscale reports (`linux`, `windows`).
+    pub os: String,
+    /// The machine runs Tailscale SSH (it advertises SSH host keys). Information only: the
+    /// SSH setup runs as for any server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tailscale_ssh: bool,
 }
 
 /// `hub/transfer/start` params: the selected destination and this attempt's operation id.
@@ -1237,6 +1373,39 @@ pub struct WindowsInteropTransport {
 }
 
 open_enum! {
+    /// How the hub tells the user that a thread finished (P629, "Tell me when it finishes").
+    pub enum FinishNotice fallback Unknown {
+        /// A notification.
+        Notify = "notify",
+        /// A ring on the phone, under the hub's Calls from agents policy; a notification when
+        /// the ring is not allowed or cannot be made.
+        Call = "call",
+    }
+}
+
+/// `hub/notifications/finished` params: a thread the user asked about finished (P629). It
+/// names the thread and its state only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishedNotice {
+    /// Unique for this hub's lifetime: a window shows each notice once.
+    pub id: u64,
+    /// The thread.
+    pub target: TargetId,
+    /// The thread.
+    pub thread_id: crate::ThreadId,
+    /// Its title, on one line.
+    pub title: String,
+    /// The state it ended in (`idle`, `done`, `failed`, `stopped`).
+    pub state: crate::ThreadState,
+    /// The target's name, for "on <machine>".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_name: Option<String>,
+    /// When it finished (Unix milliseconds).
+    pub at_ms: i64,
+}
+
+open_enum! {
     /// A target connection's state.
     pub enum ConnectionStatus fallback Unknown {
         /// Being established (or re-established).
@@ -1283,10 +1452,27 @@ pub struct DaemonSummary {
     /// `worktree/create`, P609).
     #[serde(default)]
     pub worktrees: bool,
+    /// The daemon reaches the target's own browsers through HIRD's extension
+    /// (`targetBrowser/*`, P638).
+    #[serde(default)]
+    pub target_browser: bool,
+    /// The daemon suggests addresses for the user's address field of a target tab
+    /// (`targetBrowser/suggest`, P737).
+    #[serde(default)]
+    pub target_browser_suggest: bool,
     /// The daemon lists a project's branches and starts a new worktree from one
     /// (`worktree/branches`, `worktree/create`'s `base`, P613).
     #[serde(default)]
     pub worktree_base: bool,
+    /// The daemon stores and fires schedules (`schedule/*`, P627).
+    #[serde(default)]
+    pub schedules: bool,
+    /// The daemon runs schedules on forge events (P627).
+    #[serde(default)]
+    pub schedule_forge_events: bool,
+    /// The daemon finds and probes RDP endpoints (`desktop/endpoints`, `desktop/probe`, docs/18-desktop.md).
+    #[serde(default)]
+    pub remote_desktop: bool,
     /// Reason the native terminal backend could not load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_unavailable_reason: Option<String>,
@@ -1882,7 +2068,7 @@ mod request_feed_patch_tests {
         assert_eq!((patch.base, patch.revision), (4, 5));
         assert_eq!(patch.set, vec![item("c", 3, "C2"), item("d", 4, "D")]);
         assert_eq!(patch.remove, vec![item("b", 2, "B").location]);
-        let mut held = old.clone();
+        let mut held = old;
         assert!(held.apply(&patch));
         assert_eq!(held, new);
         // Not its base: nothing changes.

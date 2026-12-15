@@ -867,7 +867,9 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, k
                 }
                 ui.add_space(space::S);
                 // The hint: the queue's, an edit's, `!` mode's, or why sending waits.
-                let hint = if editing {
+                let hint = if let Some(progress) = app.client.state.hub.connection_hint() {
+                    Some(progress.to_owned())
+                } else if editing {
                     Some("Editing a queued message".to_owned())
                 } else if let Some(h) = dimmed_hint.as_ref().or(question_hint.as_ref()) {
                     Some(h.clone())
@@ -1347,6 +1349,51 @@ fn strip_button(ui: &mut egui::Ui, p: &Palette, label: &str, id: egui::Id, enabl
     let resp = crate::ux::button_with_id(ui, p, &b, enabled, Some(id));
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     resp
+}
+
+/// The **Todo list** above the composer: the thread's newest plan while a step is open. The
+/// heading collapses it; the state lives in this window's memory only.
+pub(crate) fn todo_list(ui: &mut egui::Ui, app: &HirdApp, key: &ThreadKey) {
+    use crate::{ux, ux_side};
+    use hird_core::attention::Mark;
+    use hird_core::design::sheet::ButtonVariant::Quiet;
+    use hird_core::running_commands::LIST_HEIGHT;
+
+    let Some(t) = app.client.state.transcripts.get(key) else { return };
+    let Some(list) = hird_core::todo_list::latest(t) else { return };
+    let p = app.p;
+    let state_id = egui::Id::new(("todo-list-collapsed", key));
+    let collapsed = ui.ctx().data(|d| d.get_temp::<bool>(state_id)).unwrap_or(false);
+    let label = list.heading();
+    let b = ux::ButtonText { variant: Quiet, label: &label, hint: None };
+    let toggle = ux::button_with_id(ui, &p, &b, true, Some(egui::Id::unique(("todo-list-toggle", key))));
+    toggle.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, !collapsed, &label));
+    ux_side::record_visible(ui, "composer.todo.toggle", ux::Painted::same(toggle.rect));
+    if toggle.clicked() {
+        ui.ctx().data_mut(|d| d.insert_temp(state_id, !collapsed));
+    }
+    if collapsed {
+        return;
+    }
+    egui::ScrollArea::vertical().id_salt(("todo-list", key)).max_height(LIST_HEIGHT).show(ui, |ui| {
+        for (n, step) in list.steps.iter().enumerate() {
+            ui.push_id(n, |ui| {
+                ui.horizontal(|ui| {
+                    let (mark, color) = match hird_core::todo_list::mark(step) {
+                        "done" => (Mark::Done, p.text2),
+                        "active" => (Mark::Running, p.text),
+                        _ => (Mark::Idle, p.text2),
+                    };
+                    widgets::mark(ui, &p, mark, 11.0);
+                    let mut text = egui::RichText::new(&step.text).color(color);
+                    if mark == Mark::Done {
+                        text = text.strikethrough();
+                    }
+                    ui.add(egui::Label::new(text).truncate()).on_hover_text(&step.text);
+                });
+            });
+        }
+    });
 }
 
 pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut HirdApp, key: &ThreadKey, actions: &mut Vec<Action>) {
@@ -1959,7 +2006,8 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
         ui.scope_builder(egui::UiBuilder::new().max_rect(region), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), dshell::TITLEBAR), egui::Sense::hover());
-            let g = widgets::elided(ui, "New thread", &crate::ux::font(tx::TITLE), p.text, (right - bar.left()).max(1.0));
+            let title = hird_core::schedules::draft_title(&d).unwrap_or_else(|| "New thread".to_owned());
+            let g = widgets::elided(ui, &title, &crate::ux::font(tx::TITLE), p.text, (right - bar.left()).max(1.0));
             let tr = egui::Rect::from_min_size(egui::pos2(bar.left(), bar.center().y - g.size().y / 2.0), g.size());
             if right > bar.left() {
                 ui.painter().galley(tr.min, g, p.text);
@@ -2033,11 +2081,14 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
                     ui.spacing_mut().item_spacing.x = space::XS;
                     let start = ui.min_rect();
                     let _ = start;
-                    let why = if d.target.is_none() { Some("Choose a project to start the thread.") } else { blocked.as_deref() };
+                    let schedule_why = d.schedule.as_ref().and_then(|_| hird_core::schedules::blocked(&app.client.state, &d));
+                    let why = if d.schedule.is_some() { schedule_why } else if d.target.is_none() { Some("Choose a project to start the thread.") } else { blocked.as_deref() };
+                    // A schedule draft saves the schedule (P627); its prompt is the user's text.
+                    let primary = if d.schedule.is_some() { hird_core::schedules::SAVE } else { "Send" };
                     if starting {
                         composer_button(ui, &p, false, "Starting…", None, false);
                     } else {
-                        let r = composer_button(ui, &p, true, "Send", Some("Enter"), has && why.is_none());
+                        let r = composer_button(ui, &p, true, primary, Some("Enter"), has && why.is_none());
                         let r = match why {
                             Some(w) if has => r.on_hover_text(w),
                             _ => r,
@@ -2071,7 +2122,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
             actions.push(Action::StartDraft(id));
         }
         if let Some(target) = &target_name {
-            let row = draft_row(&providers, target, &d);
+            let row = hird_core::controls::draft_row_in(&providers, target, &d, hird_core::project_defaults::draft_tier(&app.client.state, &d));
             control_row(ui, app, &row, &Target::Draft(id), actions);
         } else {
             terminal_control(ui, app, &Target::Draft(id));
@@ -2086,6 +2137,17 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
     }
     let mut new_project = None;
     egui::CentralPanel::no_frame().show(ui, |ui| {
+        if d.schedule.is_some() {
+            // A schedule draft (P627): the *when* in front of the sentence, the run mode,
+            // the header's actions and the runs under it.
+            let room = ui.max_rect();
+            let step = hird_core::design::control::HEIGHT * 2.0 + hird_core::design::space::S;
+            let when = egui::Rect::from_min_size(egui::pos2(room.left(), room.center().y - step - hird_core::design::control::HEIGHT), egui::vec2(room.width(), hird_core::design::control::HEIGHT));
+            crate::schedules_ui::when_line(ui, app, id, when);
+            let below = egui::Rect::from_min_max(egui::pos2(room.left(), room.center().y + step), room.max);
+            let now = chrono::Utc::now().timestamp();
+            crate::schedules_ui::below(ui, app, id, now, below, actions);
+        }
         new_project = draft_sentence(ui, app, &d, actions);
     });
     if let Some(target) = new_project {
@@ -2127,10 +2189,11 @@ fn draft_sentence(ui: &mut egui::Ui, app: &mut HirdApp, d: &hird_core::state::Ne
         app.client.want_worktrees(project);
     }
     let s = hird_core::worktrees::sentence(&app.client.state, d);
+    let lead = if d.schedule.is_some() { hird_core::schedules::LEAD } else { LEAD };
     let font = theme::ui(tx::SECTION.size);
     let width = |ui: &egui::Ui, t: &str| ui.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), p.text2).size().x);
     let gap = space::S;
-    let first = width(ui, LEAD) + gap + width(ui, &s.project) + control::PAD_X * 2.0;
+    let first = width(ui, lead) + gap + width(ui, &s.project) + control::PAD_X * 2.0;
     let second = s.worktree.as_ref().map(|w| width(ui, JOIN) + gap + width(ui, w) + control::PAD_X * 2.0);
     let room = ui.max_rect().shrink2(egui::vec2(space::M, 0.0));
     let one_line = second.is_none_or(|w| first + gap + w <= room.width());
@@ -2153,7 +2216,7 @@ fn draft_sentence(ui: &mut egui::Ui, app: &mut HirdApp, d: &hird_core::state::Ne
             let last = if one_line { 2 } else { i + 1 };
             while part < last {
                 if part == 0 {
-                    words(ui, LEAD);
+                    words(ui, lead);
                     if let Some(project) = d.project.as_deref().and_then(|id| app.client.state.project(id)) {
                         let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
                         crate::project_icons::paint_project(ui, app, r, &project.id, &project.name);

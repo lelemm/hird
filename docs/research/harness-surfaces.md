@@ -844,6 +844,66 @@ Values below are as shaped, not as observed.
 - Where they come from: plan limits only apply to a first-party claude.ai sign-in; the usage
   report says `rate_limits_available: false` for API keys and cloud providers.
 
+## A turn ended by the usage limit (verified 2026-12-12, P630)
+
+Whether each harness says *this turn stopped because the account's usage limit is reached*,
+distinctly from other failures, and when the limit resets. No account was driven into a limit:
+Codex was read from `codex app-server generate-ts` (codex-cli **0.172.0**) and from a **recorded
+rollout** in `~/.codex/sessions/` in which a real turn had ended on the limit (2026-12-04);
+Claude Code from the Agent SDK's `sdk.d.ts` (**0.3.346**, `npm pack`) and the installed CLI's
+bundled code (**2.1.332**, read with `grep -a`), with no recorded stream of a limit available.
+
+**Codex — distinct, with the reset time: yes.**
+
+- A turn the limit ends finishes `status: "failed"` with `Turn.error: TurnError { message,
+  codexErrorInfo, additionalDetails }` where `codexErrorInfo` is **`"usageLimitExceeded"`**.
+  The same value comes in the `error` notification (`ErrorNotification { error, willRetry,
+  threadId, turnId }`). `CodexErrorInfo` keeps it apart from `rateLimitExceeded` (transient),
+  `apiKeySpendLimitExceeded`, `projectSpendLimitExceeded`, `organizationSpendLimitExceeded`,
+  `sessionBudgetExceeded` and `serverOverloaded`.
+- `TurnError` carries **no reset time** of its own except in the human message ("…or try again
+  at Dec 10th, 2026 7:15 AM.", in the user's time zone, not parsed). The time comes from the
+  rate-limit snapshot: in the recording, the `token_count` event just before the ending had
+  `rate_limits.primary = { used_percent: 100.0, window_minutes: 10080, resets_at: 1796897737 }`,
+  which is exactly the time in the message (2026-12-10 10:15:37 UTC = 07:15 in São Paulo). The
+  app-server forwards these as `account/rateLimits/updated` (`RateLimitWindow { usedPercent,
+  windowDurationMins, resetsAt }`, Unix seconds). The recording also had a sparse snapshot
+  for another bucket (`limit_id: "premium"`, all windows null) right after it, so a reader
+  must merge, not replace (as D161 already does).
+- In the rollout the ending is `event_msg` `task_complete` with `error: { message,
+  codex_error_info: "usage_limit_exceeded" }`; the app-server renders it in camel case.
+- `RateLimitSnapshot.rateLimitReachedType` (`rate_limit_reached`, `workspace_*_credits_depleted`,
+  `workspace_*_usage_limit_reached`) exists, but was null in the recording; HIRD does not rely on
+  it.
+
+So `hirdd` reads a turn as limited when the turn fails with `usageLimitExceeded` (or a final
+`error` notification said so for that turn), and takes the reset as the latest future
+`resetsAt` among the windows at 100 %.
+
+**Claude Code — distinct, with the reset time: yes, from the declared types and the CLI's
+code (not yet seen in a recorded stream).**
+
+- When the API refuses a claude.ai sign-in with 429 on its plan limit, the CLI builds a
+  synthetic assistant message (`model: "<synthetic>"`, text "You've hit your … · resets …")
+  with **`error: "rate_limit"`** (`SDKAssistantMessageError`), and sets the limit state to
+  `status: "rejected"`, which reaches the stream as **`rate_limit_event`** with
+  `rate_limit_info: { status: "rejected", resetsAt (Unix seconds), rateLimitType, … }`.
+- `error: "rate_limit"` alone is not enough: the CLI also uses it for a plain 429 on an API key
+  (no plan limit, no `rejected` event, no reset). `SDKAPIRetryMessage` carries the same error
+  value while it is still retrying; that is a `system` message, not the ending.
+- `TerminalReason` on the result has `blocking_limit` and `five_hour_line_reached`, but the SDK
+  declares it optional and HIRD does not rely on it.
+
+So `hirdd` reads a turn as limited when one of its main-thread assistant messages has
+`error: "rate_limit"`, and takes the reset from the last `rejected` `rate_limit_event`, else
+from a window at 100 % (D161's windows). An `allowed` event clears the remembered refusal. With
+neither, the turn is still limited but has no reset, and HIRD does not resume it by itself.
+
+**What HIRD offers from this.** Both providers declare `limitReached` and put
+`limit: { resetsAt }` on the ending (`turnCompleted`). An instance whose harness cannot tell a
+limit from another failure does not declare it, and Settings offers no choice for it. Re-check
+on every harness update: `codexErrorInfo` is an open list and the SDK's error value may move.
+
 ## A subagent's requests (verified 2026-11-22)
 
 Observed for D162 with one throwaway session (a temporary folder, Haiku) against Claude Code
@@ -1366,3 +1426,135 @@ and nine successive Stop blocks with the same reason and distinct invocation UUI
 - HIRD's own live mesh question returns a cancelled tool result. When the daemon
   has positive evidence that the asking request is gone, there is no provider
   handoff. In either case the decision is recorded under [P600](../decisions.md).
+
+## Harness maintenance: sign-in, update, daemon restart (verified 2026-12-12, P633)
+
+Read from the installed tools on the owner's Arch machine with `--help` and read-only commands
+only: nothing was updated, stopped, restarted, signed in or signed out. The two sign-in commands
+were started once each in a **throwaway** config folder (`CLAUDE_CONFIG_DIR` / `CODEX_HOME` set
+to a new temporary directory) and stopped after a few seconds, only to see what they print
+without a terminal; no account was touched.
+
+**Claude Code 2.1.332** (npm global install, `claude doctor`: "Running: npm-global (2.1.332)",
+"Auto-updates: enabled", channel `latest`):
+
+| Command | What its help / output says |
+| --- | --- |
+| `claude update` (alias `upgrade`) | "Check for updates and install if available; package-manager installs update through the package manager". No option. There is **no check-only command**: `claude doctor` reports the running version, the install method and auto-update state, not the latest version. |
+| `claude auth login` | Options `--claudeai` (default), `--console`, `--email`, `--sso`. Without a terminal it prints `Opening browser to sign in…`, `If the browser didn't open, visit:`, an `https://claude.ai/oauth/authorize?…` address, then `Paste code here if prompted >` and **reads the code from its standard input**. |
+| `claude auth status` | `--json` (default) or `--text`; `loggedIn`, method, account. Already used by the probe. |
+| `claude install [target]` | Installs the native build. **HIRD never runs it** (owner: HIRD does not install a harness). |
+
+Whether `claude update` disturbs a running session could not be observed without updating.
+The Claude provider runs `claude` as SDK child processes; on Linux a running process keeps the
+file it started from, and the provider resolves the executable when it is created (`realpath`),
+so an update applies to processes started after it, and the instance is probed again at once.
+On Windows a running `claude.exe` may be locked: an update may fail there and says so. Not
+verified on Windows.
+
+**Codex, codex-cli 0.172.0** (npm global install; managed daemon package
+`~/.codex/packages/app-server-daemon/current`):
+
+| Command | What its help / output says |
+| --- | --- |
+| `codex update` | "Update Codex to the latest version". Only `-c`, `--enable`, `--disable`. Updates the CLI. |
+| `codex app-server daemon version` | "Print local CLI and running app-server versions as JSON". Read-only. On this machine: `{"status":"running","backend":"pid","managedCodexPath":"…/packages/app-server-daemon/current/bin/codex","managedCodexVersion":"0.177.3","socketPath":"…","cliVersion":"0.172.0","appServerVersion":"0.177.3"}` — the **daemon runs its own managed package**, here newer than the CLI. |
+| `codex app-server daemon restart` | "Restart the local app server daemon". No option of its own. |
+| `codex app-server daemon stop` | "Stop the local app server daemon". HIRD does not use it. |
+| `codex app-server daemon update` | "Update the daemon package (may interrupt running work)"; `-y/--yes` skips its own prompt; `--from-cli` "Copy and pin this CLI package". HIRD does not use it (see below). |
+| `codex app-server daemon start` | "Start … if it is not already running". Already used (P13, P130). |
+| `$CODEX_HOME/version.json` | Codex's own update check: `{"latest_version":"0.175.0","last_checked_at":"…","dismissed_version":null}`. |
+| `codex login` | Starts a local server on `localhost:1455` and prints an `https://auth.openai.com/oauth/authorize?…redirect_uri=http://127.0.0.1:1455/…` address — a browser on another machine cannot reach that callback. It says so itself: "On a remote or headless machine? Use `codex login --device-auth` instead." |
+| `codex login --device-auth` | Prints `https://auth.openai.com/codex/device` and a one-time code (`XXXX-XXXXX`, "expires in 15 minutes"), in ANSI colour, and waits. Works with the browser anywhere. |
+
+**What each button runs** (P633, as built):
+
+- **Sign in…** — Codex: `codex login --device-auth` (the address and the code are shown; the
+  address opens in the client's browser, which may be on another machine than the target).
+  Claude Code: `claude auth login`; the address opens in the client's browser and the code the
+  page shows is pasted back into HIRD, which writes it to the command's input.
+- **Update to ‹version›… / Update…** — Codex: `codex update`, then
+  `codex app-server daemon update --yes` (owner's decision, P674: both on one click), each only
+  when `version.json` says that part is behind; Claude Code: `claude update`. The harness's own
+  updaters, so HIRD chooses no location and no package manager. Claude Code reports no version
+  without installing, so its button has no version.
+
+  What the codex binary says about the daemon package (read with `strings` on the installed
+  0.172.0 executable, not run): the package has its own updater process (`daemon-updater.pid`)
+  on "production updates"; `--from-cli` prints "The selected package will be pinned. Run
+  `codex app-server daemon update` to return to production updates." — so plain `daemon update`
+  takes the package back to the production channel and installs the latest release there. The
+  package directory on the owner's machine went 0.177.1 → 0.177.3 on 2026-12-11 without anyone
+  running it (`releases/`, `selection-history`, `auto-update-version`). Whether `daemon update`
+  restarts the running server could not be established without running it; HIRD keeps
+  offering **Restart** whenever the installed package is newer than the running server.
+  On this machine (package 0.177.3, CLI 0.172.0, `version.json` 0.175.0) plain `daemon update`
+  would most likely find the package already current; `--from-cli` would copy and pin the
+  0.172.0 CLI package, an older one, and stop its production updates.
+- **daemon still on ‹version› · Restart** — Codex only (a capability, not a kind check):
+  `codex app-server daemon restart`, offered when `daemon version` says the **managed package**
+  is newer than the running app server, since a restart runs the package. It is not offered
+  when only the CLI is newer than the daemon (a restart would start the same package again);
+  The owner then decided that Update updates both the CLI and the package (P674, below).
+
+## Antigravity CLI (`agy acp`, verified 2026-12-14)
+
+Checked against installed `agy` **1.5.30** (`Antigravity ACP Server`), with scratch sessions
+under `/tmp` deleted afterwards via `agy conversations clean --yes <id>`:
+
+- **Transport & flags:** `agy acp --process-per-session --disable-telemetry` speaks ACP v1
+  (newline-delimited JSON-RPC 2.0) over `stdin`/`stdout`. Passing `--gemini-dir <parent>` and
+  `--app-data-dir <name>` isolates credentials and conversations to `<parent>/<name>` (default
+  `~/.gemini/antigravity-cli`).
+- **`initialize`:** returns `agentInfo.version` (`1.5.30`), `authMethods`, `agentCapabilities`
+  (`loadSession`, `promptCapabilities: { image, audio, embeddedContext }`,
+  `sessionCapabilities: { list, load, resume, fork, close, additionalDirectories }`,
+  `mcpCapabilities: { http }`, and `_meta.antigravity: { tier, systemPrompt: { append },
+  autoReview, turnUsage }`).
+- **Authentication:** `initialize` succeeds when signed out; `session/list` and `session/new`
+  fail with JSON-RPC error `-32000` (`Authentication required`).
+- **Models, thinking levels, and modes:** `session/new` returns `models.availableModels`,
+  `modes.availableModes` (`default`, `accept-edits`, `auto`, `plan`), `configOptions`
+  (`model`, `thought_level`, `mode`), and `_meta.antigravity.tier`. Calling
+  `session/set_config_option` for `model` returns the selected model's `thought_level` options
+  immediately without LLM calls; `probe()` closes and cleans its throwaway session via
+  `agy conversations clean --yes <id>` (on default home only). `--dangerously-skip-permissions`
+  is a process-wide `agy acp` flag rather than a per-session ACP mode, so HIRD provides
+  per-thread `Bypass permissions` (`fullAccess`) by selecting ACP `auto` and letting `hirdd`
+  automatically approve remaining tool prompts (P342).
+- **Turns & streaming:** `session/prompt` accepts `text` and base64 `image` blocks, returns
+  `{ stopReason, usage }`, and streams `session/update` notifications (`agent_thought_chunk`,
+  `agent_message_chunk`, `tool_call`, `tool_call_update` with `diff` / `content`, `plan`,
+  `session_info_update`, `usage_update` with `used`, `size`, and `_meta.antigravity.turnUsage`,
+  `config_option_update`, `available_commands_update`). Sending `session/prompt` during an
+  active turn steers it — crucially, `agy acp` resolves the prior `session/prompt` immediately
+  and continues streaming the turn under the new `session/prompt`, so `AgyProvider` tracks
+  `inFlightPrompts` and finishes the turn only once the last prompt settles; `session/cancel`
+  cancels it.
+- **Checklist (`update_steps`):** the agent's task list arrives as a `tool_call` named
+  `update_steps` with `args.steps: [{ title, status }]` (`pending`, `in_progress`,
+  `completed`), the whole list on every call, not as an ACP `plan` update. HIRD maps it to the
+  turn's `plan` item, live and in `session/load` replay, and never shows it as a tool call.
+- **Background commands:** `run_command` takes `CommandLine`, `WaitMsBeforeAsync` and, for a
+  process meant to keep running, `IsDaemon: true`. Such a call stays `in_progress` when
+  `session/prompt` returns `end_turn`; its `tool_call_update` with `status: "completed"`,
+  `rawOutput.exit_code` and the output arrives later, outside any turn, when the process exits
+  (`sleep 25` measured on 1.5.30). A non-daemon call with a short `WaitMsBeforeAsync` was still
+  awaited to the end in ACP. The process is a child of `agy acp`: closing the session or the
+  process ends it. ACP has no method to read its output or stop it alone.
+- **Permissions & questions:** `session/request_permission` arrives with `toolCall` and
+  `options` (`allow_once`, `reject_once`, …), answered with `{ outcome: { outcome: "selected",
+  optionId } }`. `ask_question` arrives via ACP `elicitation/create` (`mode: "form"`) with
+  `requestedSchema.properties` containing `q1`, `q1_other`, … and `oneOf` choices, answered
+  with `{ action: "accept", content }` or `{ action: "decline" }`.
+- **Mesh MCP & system prompt:** `mcpServers` stdio entries on `session/new` / `session/resume`
+  / `session/fork` launch the `hirdd mcp` bridge (which handles `server/discover` → `-32601`,
+  then `initialize`, `tools/list`, `tools/call`). MCP calls arrive as `call_mcp_tool` with
+  `args: { ServerName, ToolName, Arguments }` and trigger `session/request_permission`.
+  `_meta.antigravity.systemPrompt.append` appends the mesh identity block cleanly.
+- **History, fork, delete, usage:** `session/load` replays history via `session/update`
+  (`user_message_chunk`, `agent_thought_chunk`, `tool_call`, `agent_message_chunk`);
+  `session/resume` resumes without replay; `session/fork` creates a native fork;
+  `agy conversations clean --yes <id>` deletes a conversation and `agy usage --json` reports
+  `5h` and `weekly` quota buckets per model group — both subcommands reject `--gemini-dir` /
+  `--app-data-dir` (default home only).

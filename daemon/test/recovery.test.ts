@@ -223,26 +223,27 @@ test("a turn awaiting its journal barrier is absent from the roster and subscrip
   const c = await client(d);
   const entered = gate();
   const release = gate();
-  const sync = Persistence.prototype.syncOpenFile;
   try {
     const { threadId } = await startThread(c, "/fake say ready");
     const rt = d.core.thread(threadId)!;
     await until(() => !rt.activeTurn);
     const journal = rt.journal!;
     const position = journal.headSeq;
-    const inode = fs.statSync(path.join(journal.dir, "events.jsonl"));
-    let once = false;
-    Persistence.prototype.syncOpenFile = async function(fd, kind, dir) {
-      const target = fs.fstatSync(fd);
-      if (!once && target.ino === inode.ino && target.dev === inode.dev && kind === "journal/events.jsonl") {
-        once = true;
+    // Finishing the seed turn can still sync and replace events.jsonl after
+    // activeTurn clears. Hold only the next turnStarted at its publication barrier.
+    const append = journal.appendDurable.bind(journal);
+    t.mock.method(journal, "appendDurable", (...args: Parameters<typeof append>) => {
+      const [event, meta, prerequisite, beforePublish, admission] = args;
+      if (event.type !== "turnStarted") return append(...args);
+      return append(event, meta, prerequisite, async () => {
         entered.resolve();
         await release.promise;
-      }
-      return sync.call(this, fd, kind, dir);
-    };
+        await beforePublish?.();
+      }, admission);
+    });
     const start = c.request("turn/start", { opId: opId(), threadId, input: text("/fake stall") });
-    await entered.promise;
+    const first = await Promise.race([entered.promise.then(() => "barrier"), start.then(() => "response")]);
+    assert.equal(first, "barrier", "turn/start returned before the journal barrier");
     assert.ok(rt.activeTurn, "the provider already accepted the turn");
     assert.equal(d.core.summaryOf(rt).turnActive, false);
     assert.equal(d.core.summaryOf(rt).state, "idle");
@@ -254,7 +255,6 @@ test("a turn awaiting its journal barrier is absent from the roster and subscrip
     assert.equal(d.core.summaryOf(rt).turnActive, true);
   } finally {
     release.resolve();
-    Persistence.prototype.syncOpenFile = sync;
     await c.close();
     await d.stop("test cleanup");
   }

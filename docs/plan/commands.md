@@ -38,6 +38,8 @@ Keys marked **new** are proposals; existing ones are kept. "—" means no defaul
 | --- | --- | --- |
 | Commander | Open this list. | Ctrl+Space **new** |
 | Search threads | Focus the sidebar's search field. | Ctrl+K |
+| Go to Schedules | Show the schedules in the sidebar (P627). | — |
+| Go to Desktops | Show the remote desktops in the sidebar (P698). | — |
 | Find a thread… | Fuzzy-find any thread by title or id across every target (hub search), and open it. | Ctrl+P **new** |
 | Next thread that needs you | Open the next thread waiting on you, at its request (D117). | Ctrl+J |
 | Jump to the bottom | Scroll the open thread to its newest message; with the view scrolled up, the button above the composer says how many messages arrived since (D142). | Ctrl+End |
@@ -134,6 +136,7 @@ Keys marked **new** are proposals; existing ones are kept. "—" means no defaul
 | Enable / disable a target… | — | — |
 | Add an SSH target… / Add WSL… | Open the add form. | — |
 | Refresh providers and models… | Re-read a target's harnesses. | — |
+| Browser on the machine… | Open a tab in one of your paired browser profiles on the open thread's machine (P638). | — |
 
 ### Terminal (P338)
 

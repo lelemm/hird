@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -63,6 +64,10 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -101,6 +106,8 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
     val sections = sidebar["sections"].objects
+    val desktops = sidebar["desktops"]
+    val schedulesTab = sidebar["schedulesTab"].flag()
 
     // Selection (A03): touch and hold a row, then choose Select thread; once there is
     // a selection, a tap anywhere on a row does. The controller learns it through sidebar.selection.
@@ -190,14 +197,29 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             NeedsButton(shell["needs"].int ?: 0, onNeeds)
             Spacer(Modifier.width(metrics.xs))
             SearchField(sidebar, send, Modifier.weight(1f), shell["focusSearch"].flag() && !startup.readOnly, startup.readOnly)
-            IconButton(YIcon.Sort, "Grouping and order", enabled = !startup.readOnly) { sortSheet = true }
+            if (desktops == null) IconButton(YIcon.Sort, "Grouping and order", enabled = !startup.readOnly) { sortSheet = true }
             val newThread = ActionItem.of(sidebar["newThread"])
             // New opens Thread and Project ▸ <target> (P607).
-            IconButton(YIcon.Plus, newThread?.label ?: "New", enabled = !startup.readOnly && newThread?.enabled == true) {
-                if (ActionItem.list(sidebar["newMenu"]).isEmpty()) { send("sidebar.new", null); openThread("") } else newSheet = true
+            if (desktops != null) IconButton(YIcon.Plus, "New desktop", enabled = !startup.readOnly) {
+                send("desktop.new", null)
+            } else IconButton(YIcon.Plus, newThread?.label ?: "New", enabled = !startup.readOnly && newThread?.enabled == true) {
+                // In the Schedules tab New starts a schedule (P627).
+                if (schedulesTab || ActionItem.list(sidebar["newMenu"]).isEmpty()) { send("sidebar.new", null); openThread("") } else newSheet = true
             }
         }
+        // Threads | Schedules (P627).
+        if (selection.isEmpty()) ScheduleTabs(sidebar, !startup.readOnly, send)
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
+        if (desktops != null) {
+            DesktopList(desktops, !startup.readOnly, send, Modifier.weight(1f))
+            Footer(sidebar["footer"], send, !startup.readOnly)
+            return@Column
+        }
+        if (schedulesTab) {
+            ScheduleList(sidebar, !startup.readOnly, send, openThread, Modifier.weight(1f))
+            Footer(sidebar["footer"], send, !startup.readOnly)
+            return@Column
+        }
 
         val searching = sidebar["searchResults"].flag()
         // Pinned always visible (P610): the Pinned section is a band above the list, which
@@ -241,7 +263,6 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             if (searching) {
                 sidebar["searchStatus"].text?.let { s -> item("searchStatus") { T(s, type.small, c.muted, modifier = Modifier.padding(16.dp, 10.dp)) } }
                 sidebar["searchError"].text?.let { s -> item("searchError") { T(s, type.small, c.failure, modifier = Modifier.padding(16.dp, 4.dp)) } }
-                if (sidebar["searchEmpty"].flag()) item("searchEmpty") { T("No threads found", type.ui, c.muted, modifier = Modifier.padding(16.dp, 10.dp)) }
                 items(sidebar["searchRows"].objects, key = { "row:" + it["id"].str }) { row ->
                     androidx.compose.runtime.key(startup) {
                         ThreadRow(row, onOpen = { send("sidebar.open", mapOf("id" to row["id"].str)); openThread(row["id"].str) },
@@ -253,6 +274,29 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                 }
                 ActionItem.of(sidebar["searchMore"])?.let { more ->
                     item("searchMore") { TextAction(more.label, more.enabled, modifier = Modifier.padding(horizontal = 6.dp)) { send("sidebar.searchMore", mapOf("query" to sidebar["search"].str)) } }
+                }
+                val conversations = sidebar["conversations"]
+                conversations["heading"].text?.let { heading ->
+                    item("conversationHeading") {
+                        T(heading, type.small, c.muted, Modifier.padding(metrics.l, metrics.s).semantics { heading() })
+                    }
+                }
+                items(conversations["rows"].objects, key = { "conversation:" + it["id"].str }) { row ->
+                    ConversationMatch(row) {
+                        val id = row["id"].str
+                        send("sidebar.open", mapOf("id" to id))
+                        openThread(id)
+                    }
+                }
+                conversations["more"].text?.let { label ->
+                    item("conversationMore") {
+                        TextAction(label, !startup.readOnly, modifier = Modifier.padding(horizontal = metrics.s)) {
+                            send("sidebar.conversationsMore", mapOf("query" to sidebar["search"].str))
+                        }
+                    }
+                }
+                items(conversations["notes"].list) { note ->
+                    T(note.str, type.small, c.muted, Modifier.padding(metrics.l, metrics.xs))
                 }
             } else {
                 // Dialogs integrators raised without a thread (P418), above every thread.
@@ -612,7 +656,8 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
     val hasMark = selected || tone in setOf("running", "needs", "needsYou", "waiting", "background", "paused", "done", "failed", "offline", "off")
 
     val detail = row["detail"].text
-    val hasMeta = line2 != null || detail != null || row["badge"].obj() != null || hasMark || unseen || row["readOnly"].flag()
+    val schedule = row["schedule"].text
+    val hasMeta = line2 != null || detail != null || schedule != null || row["badge"].obj() != null || hasMark || unseen || row["readOnly"].flag()
     val rowHeight = if (hasMeta) metrics.twoLine else metrics.oneLine
     Row(
         m.tapAndHold(onOpen, onHold)
@@ -631,6 +676,10 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(metrics.xs), verticalAlignment = Alignment.CenterVertically) {
                 T(row["title"].str, if (unseen) type.rowTitle else type.ui, if (dim) c.muted else c.text,
                     maxLines = 1, modifier = Modifier.weight(1f))
+                // "Tell me when it finishes" is on (P629): a quiet bell.
+                if (row["finishNotice"].text != null) {
+                    DesignIcon("bell", c.muted, Modifier.semantics { contentDescription = "Tells you when it finishes" })
+                }
                 row["right"].text?.takeIf { it.isNotBlank() }?.let {
                     T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.widthIn(max = metrics.xxl * 3), align = TextAlign.End)
                 }
@@ -649,9 +698,23 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
                             }
                             Spacer(Modifier.width(metrics.xs))
                         }
+                        // A schedule's run (P627): the clock and the schedule's name, git line or not.
+                        schedule?.let {
+                            DesignIcon("clock", c.muted)
+                            Spacer(Modifier.width(metrics.xs))
+                            T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                            Spacer(Modifier.width(metrics.s))
+                        }
                         if (line2 != null) {
                             val branch = line2["branch"].text?.takeIf(String::isNotBlank)
                             line2["logo"].text?.let { Logo(it, parseColor(line2["logoColor"].text) ?: c.muted, size = metrics.icon); Spacer(Modifier.width(metrics.xs)) }
+                            // A schedule's run (P627): the clock and the schedule's name.
+                            line2["schedule"].text?.let {
+                                DesignIcon("clock", c.muted)
+                                Spacer(Modifier.width(metrics.xs))
+                                T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                                Spacer(Modifier.width(metrics.s))
+                            }
                             val location = line2["location"].text
                             if (location != null) {
                                 T(location, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
@@ -900,4 +963,35 @@ private fun SelectionBar(count: Int, rangeMode: Boolean, bulk: List<ActionItem>,
         TextAction("Move", style = type.ui, onClick = onMove)
         ListIconAction("more-vertical", "More selection actions", onClick = onMore)
     }
+}
+
+/** The controller already split UTF-8 ranges into text runs. Compose counts UTF-16 units. */
+internal fun conversationSnippet(parts: JsonElement?, highlight: SpanStyle): AnnotatedString =
+    buildAnnotatedString {
+        for (part in parts.objects) {
+            val text = part["text"].str
+            if (part["matched"].flag()) withStyle(highlight) { append(text) } else append(text)
+        }
+    }
+
+@Composable
+private fun ConversationMatch(row: JsonObject, open: () -> Unit) {
+    val c = LocalHird.current
+    val metrics = LocalMetrics.current
+    val type = LocalType.current
+    Column(Modifier.fillMaxWidth().background(if (row["selected"].flag()) c.selected else Color.Transparent)
+        .clickable(role = Role.Button, onClick = open).padding(metrics.l, metrics.s)) {
+        T(row["title"].str, type.ui, c.text, maxLines = 1)
+        BasicText(
+            conversationSnippet(row["snippet"], SpanStyle(color = c.text, background = c.selection)),
+            style = type.small.copy(color = c.muted),
+            minLines = 2, maxLines = 3, overflow = TextOverflow.Ellipsis,
+        )
+        T(row["machine"].str + " · " + row["date"].str, type.small, c.muted, maxLines = 1)
+    }
+}
+
+@Composable
+internal fun DesktopThreadRow(row: JsonObject, pick: () -> Unit) {
+    ThreadRow(row, onOpen = pick, onHold = null, prAction = { _, _ -> pick() }, prOthers = pick, prMenu = pick)
 }

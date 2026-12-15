@@ -604,7 +604,7 @@ impl Terminals {
             self.close(client, id);
         }
         for (stream, bytes) in client.take_terminal_data() {
-            let Some(s) = self.streams.get(&stream).and_then(|id| self.sessions.get_mut(id)) else { continue };
+            let Some(s) = self.streams.get(&stream).and_then(|id| self.sessions.get_mut(id)) else { client.desktop_early_data(stream, bytes); continue };
             s.owed += bytes.len() as u64;
             s.term.feed(&bytes);
             if !self.shown_last.contains(&s.id) {
@@ -939,8 +939,9 @@ mod tests {
             terminal: true,
             budget_time_limit: false,
             project_clone: false,
-            worktrees: false,
-            worktree_base: false,
+            worktrees: false, target_browser: false, target_browser_suggest: false,
+            worktree_base: false, schedules: false, schedule_forge_events: false,
+            remote_desktop: false,
             terminal_unavailable_reason: None,
         });
         (client, hub, Browsers::default(), key)

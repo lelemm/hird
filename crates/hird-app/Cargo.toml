@@ -22,7 +22,7 @@ default = ["desktop", "glow", "wgpu", "hub"]
 # (ureq). Without it the crate builds only the window controller that the
 # Android frontend drives (`view_protocol`); each missing piece is a hook in `platform`.
 # Android and the headless Linux hub build it with `default-features = false, features = ["hub"]`.
-desktop = ["dep:eframe", "dep:rfd", "dep:arboard", "dep:ureq", "dep:cpal", "dep:flate2", "dep:rustix", "dep:tar", "fontdb/fontconfig"]
+desktop = ["hird-core/teams-calls", "dep:crossbeam-utils", "dep:eframe", "dep:rfd", "dep:arboard", "dep:ureq", "dep:cpal", "dep:flate2", "dep:rustix", "dep:tar", "fontdb/fontconfig"]
 # The real hub: `hird hub` and attaching to it. Without it the binary runs only `--demo`
 # (a window-only build for UI work).
 hub = ["dep:hird-hub", "dep:ureq"]
@@ -37,11 +37,14 @@ glow = ["desktop", "eframe/glow"]
 wgpu = ["desktop", "eframe/wgpu", "dep:pollster"]
 
 [dependencies]
+crossbeam-utils = { version = "0.8", optional = true }
 tempfile = "3.10"
+zstd = { version = "0.14", default-features = false }
 hird-code = { path = "../hird-code" }
 hird-term = { path = "../hird-term" }
 hird-preview = { path = "../hird-preview", optional = true }
 hird-core = { path = "../hird-core" }
+hird-desktop-codec = { path = "../hird-desktop-codec" }
 hird-protocol = { path = "../hird-protocol" }
 hird-hub = { path = "../hird-hub", optional = true }
 serde.workspace = true
@@ -58,6 +61,7 @@ png = "0.17"
 # The host's local UTC offset (D91: every time shown is in the local zone). Only the `clock`
 # feature: chrono plus iana-time-zone; no serde, no formatting tables.
 chrono = { version = "0.4.42", default-features = false, features = ["clock"] }
+iana-time-zone = "0.1"
 # Rasterises the two harness logos (SVG path data) into alpha masks; no dependencies.
 zeno = { version = "0.3.3", default-features = false, features = ["eval", "std"] }
 # Attachments (docs/06-attachments.md), all used on worker threads only:
@@ -107,6 +111,9 @@ png = "0.17"
 [dev-dependencies]
 hird-transport = { path = "../hird-transport" }
 tokio = { version = "1.43", default-features = false, features = ["io-util", "rt", "time", "sync"] }
+
+[target.'cfg(unix)'.dependencies]
+hird-executable = { path = "../hird-executable" }
 
 [lints]
 workspace = true

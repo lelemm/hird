@@ -417,7 +417,7 @@ impl Core {
         }
     }
 
-    fn open_notification(&mut self, open: attach::NotificationOpen) {
+    pub(super) fn open_notification(&mut self, open: attach::NotificationOpen) {
         let origin = (
             open.location.target.clone(),
             open.location.thread_id.clone(),
