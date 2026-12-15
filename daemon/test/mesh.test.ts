@@ -358,7 +358,9 @@ test("a message to a thread inside wait is returned by that wait, with no new tu
     assert.equal(fakeOf(d).turnLog(native(d, waiter)).length, turnsBefore, "no new turn");
     const waitItems = await kinds(c, waiter, "meshWait");
     assert.equal(waitItems[0]!.status, "completed");
-    assert.equal(inboxOf(d, waiter)[0]!.inState, "consumed");
+    // The turn's end confirms what `wait` handed over with a store write of its own, which can
+    // finish after the thread already shows idle on a slow runner.
+    await until(() => inboxOf(d, waiter)[0]!.inState === "consumed", "the offered message to be confirmed");
   } finally {
     await done();
   }
