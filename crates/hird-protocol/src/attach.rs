@@ -794,6 +794,7 @@ pub fn pack_rows(rows: &[crate::ThreadSummary]) -> PackedRows {
     let mut out = PackedRows::default();
     let mut keys: HashMap<String, i64> = HashMap::new();
     let mut shared: HashMap<String, i64> = HashMap::new();
+    let defaults: Vec<(&str, Value)> = PACK_DEFAULTS.iter().map(|(k, value)| (*k, value())).collect();
     for (i, row) in rows.iter().enumerate() {
         let Ok(Value::Object(fields)) = serde_json::to_value(row) else { continue };
         let active = row.turn_active == Some(true)
@@ -801,7 +802,7 @@ pub fn pack_rows(rows: &[crate::ThreadSummary]) -> PackedRows {
         let mut lean = false;
         let mut packed = Vec::with_capacity(fields.len() * 2);
         for (k, v) in fields {
-            if PACK_DEFAULTS.iter().any(|(d, value)| *d == k && value() == v) {
+            if defaults.iter().any(|(d, value)| *d == k && *value == v) {
                 continue;
             }
             let dropped = (!active && INACTIVE_LEAN.contains(&k.as_str())) || (row.archived && ARCHIVED_LEAN.contains(&k.as_str()));
@@ -809,10 +810,18 @@ pub fn pack_rows(rows: &[crate::ThreadSummary]) -> PackedRows {
                 lean |= v != Value::String(String::new());
                 continue;
             }
-            let next = keys.len() as i64;
-            let ki = *keys.entry(k.clone()).or_insert_with(|| { out.keys.push(k.clone()); next });
-            let text = serde_json::to_string(&v).unwrap_or_default();
-            if text.len() >= 8 && !UNSHARED.contains(&k.as_str()) {
+            let ki = match keys.get(k.as_str()) {
+                Some(ki) => *ki,
+                None => {
+                    let next = keys.len() as i64;
+                    out.keys.push(k.clone());
+                    keys.insert(k.clone(), next);
+                    next
+                }
+            };
+            // An unshared field's text is never needed: it is the largest part of a row.
+            let text = (!UNSHARED.contains(&k.as_str())).then(|| serde_json::to_string(&v).unwrap_or_default());
+            if let Some(text) = text.filter(|text| text.len() >= 8) {
                 let si = match shared.get(&text) {
                     Some(si) => *si,
                     None => {
@@ -840,7 +849,7 @@ pub fn pack_rows(rows: &[crate::ThreadSummary]) -> PackedRows {
 
 /// `v` with its repeated objects and long strings replaced by references to `table`.
 fn share_inside(v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>) -> Value {
-    let mut share = |v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>| {
+    let share = |v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>| {
         let text = serde_json::to_string(v).unwrap_or_default();
         let next = table.len() as i64;
         let i = *index.entry(text).or_insert_with(|| { table.push(v.clone()); next });
@@ -1855,6 +1864,99 @@ mod index_patch_tests {
         let s = row();
         let back: ThreadSummary = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(summary_hash(&s), summary_hash(&back));
+    }
+
+    /// [`pack_rows`] before it skipped the unshared fields' text, kept as the reference.
+    #[allow(clippy::cast_possible_truncation, reason = "a copy of the original, casts included")]
+    fn pack_rows_reference(rows: &[ThreadSummary]) -> PackedRows {
+        use std::collections::HashMap;
+        let mut out = PackedRows::default();
+        let mut keys: HashMap<String, i64> = HashMap::new();
+        let mut shared: HashMap<String, i64> = HashMap::new();
+        for (i, row) in rows.iter().enumerate() {
+            let Ok(Value::Object(fields)) = serde_json::to_value(row) else { continue };
+            let active = row.turn_active == Some(true)
+                || matches!(row.state, crate::ThreadState::Running | crate::ThreadState::NeedsAttention | crate::ThreadState::Waiting);
+            let mut lean = false;
+            let mut packed = Vec::with_capacity(fields.len() * 2);
+            for (k, v) in fields {
+                if PACK_DEFAULTS.iter().any(|(d, value)| *d == k && value() == v) {
+                    continue;
+                }
+                let dropped = (!active && INACTIVE_LEAN.contains(&k.as_str())) || (row.archived && ARCHIVED_LEAN.contains(&k.as_str()));
+                if dropped {
+                    lean |= v != Value::String(String::new());
+                    continue;
+                }
+                let next = keys.len() as i64;
+                let ki = *keys.entry(k.clone()).or_insert_with(|| { out.keys.push(k.clone()); next });
+                let text = serde_json::to_string(&v).unwrap_or_default();
+                if text.len() >= 8 && !UNSHARED.contains(&k.as_str()) {
+                    let si = match shared.get(&text) {
+                        Some(si) => *si,
+                        None => {
+                            let deep = share_inside(&v, &mut shared, &mut out.shared);
+                            let si = out.shared.len() as i64;
+                            out.shared.push(deep);
+                            shared.insert(text, si);
+                            si
+                        }
+                    };
+                    packed.push(Value::from(-ki - 1));
+                    packed.push(Value::from(si));
+                } else {
+                    packed.push(Value::from(ki));
+                    packed.push(v);
+                }
+            }
+            if lean {
+                out.partial.push(i as u32);
+            }
+            out.rows.push(packed);
+        }
+        out
+    }
+
+    /// Rows that touch every branch of packing: defaults at and off their value, lean
+    /// fields empty and set, short and long values, repeated objects and strings, unshared
+    /// fields that repeat.
+    fn varied_rows() -> Vec<ThreadSummary> {
+        (0..64)
+            .map(|i| {
+                let mut v = serde_json::to_value(row()).unwrap();
+                v["id"] = format!("t{i}").into();
+                v["title"] = if i % 5 == 0 { "Same long title for several".into() } else { format!("Title {i}").into() };
+                v["preview"] = if i % 7 == 0 { "".into() } else { format!("preview of {i} with some text").into() };
+                v["state"] = ["idle", "running", "needsAttention", "waiting", "idle"][i % 5].into();
+                v["archived"] = (i % 6 == 0).into();
+                v["fast"] = (i % 9 == 0).into();
+                v["children"] = (i % 4).into();
+                v["agents"] = if i % 8 == 0 { "allow".into() } else { "ask".into() };
+                v["control"] = if i % 10 == 0 { "held".into() } else { "free".into() };
+                v["branch"] = if i % 2 == 0 { "main".into() } else { format!("feature/a-long-branch-{}", i % 3).into() };
+                v["cwd"] = format!("/home/user/project-{}", i % 3).into();
+                if i % 3 == 0 {
+                    v["project"] = serde_json::json!({ "path": format!("/home/user/project-{}/.git", i % 3), "displayName": "project" });
+                    v["spawnedBy"] = format!("target/parent-thread-{}", i % 2).into();
+                }
+                if i % 4 == 1 {
+                    v["model"] = "a-model-name".into();
+                    v["nativeId"] = format!("native-{i}").into();
+                    v["turnActive"] = true.into();
+                }
+                serde_json::from_value(v).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn packing_matches_the_reference_exactly() {
+        let rows = varied_rows();
+        let packed = pack_rows(&rows);
+        let reference = pack_rows_reference(&rows);
+        assert_eq!(packed, reference);
+        assert_eq!(serde_json::to_vec(&packed).unwrap(), serde_json::to_vec(&reference).unwrap());
+        assert!(!packed.partial.is_empty() && !packed.shared.is_empty());
     }
 }
 

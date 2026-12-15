@@ -1953,6 +1953,7 @@ name = "hird-protocol"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "memchr",
  "opus-pure",
  "proptest",
  "schemars",
