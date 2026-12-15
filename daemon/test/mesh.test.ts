@@ -484,7 +484,12 @@ test("a message to a busy thread is queued and dispatched when its turn ends", a
     assert.equal(fakeOf(d).turnLog(native(d, busy)).length, 1, "never spliced into the running turn");
     await until(() => fakeOf(d).turnLog(native(d, busy)).length === 2, "a second turn");
     await untilIdle(d, busy);
-    const sent = await kinds(c, sender, "meshSent");
+    // The receipt is stored when the queued message's turn starts, with a mailbox write of its
+    // own; the short turn can end, and the thread show idle, before it reaches the sender.
+    const sent = await until(async () => {
+      const items = await kinds(c, sender, "meshSent");
+      return items[0]?.receipt.status === "delivered" ? items : null;
+    }, "the receipt to be updated in place");
     assert.equal(sent[0]!.receipt.status, "delivered", "the receipt is updated in place");
     const read = meshAgentCall("send_message", { to: addressOf(d, busy), text: "x" }, r.text)!;
     assert.equal(read.outcome, "queued");
