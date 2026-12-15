@@ -127,3 +127,18 @@ added these notes. Five alternating runs per side, median wall ms.
 The canonical digests and the replayed event counts were equal on both sides. The streaming
 `load` probe (300 threads, ~8,500 events/s) did not change: daemon CPU 75.7 % before and 75.9 %
 after, median of three alternating runs.
+
+## Journals in memory: many threads with realistic histories
+
+`scale-journals` seeds a home with compacted journals (2 % near the 8 MiB ceiling, the rest
+exponential around 400 KiB; about 550 KiB per thread), starts and stops it once so every
+journal carries a clean seal, then measures one start: RSS and heap after garbage collection
+while idle, the first read and subscribe of three threads nothing has opened yet, memory after
+them and after they are idle again, and the clean stop. Run `measure` with `--expose-gc`; a
+build that keeps every journal in memory needs `--max-old-space-size` for 5,000 threads.
+
+```sh
+cd daemon
+node experiments/scale-journals.mjs seed dist/test-build /tmp/journals-1000 1000 7
+node --expose-gc --max-old-space-size=12000 experiments/scale-journals.mjs measure dist/test-build /tmp/journals-1000
+```
