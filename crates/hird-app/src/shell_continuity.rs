@@ -2461,6 +2461,8 @@ fn shell_transcript_activity_keeps_the_thought_open_and_toggles_tool_file_and_tu
     let thread = threads::billing();
     app.open(&thread, None);
     app.ui.worked.toggle(&thread, &"b-t1".into());
+    // The lone command is its script group of one: open it so its row is drawn.
+    app.ui.expansion.toggle_run(&thread, &"b4".into());
     settle(&ctx, &mut app);
     let thought = (thread.clone(), "b2".into());
     let tool = (thread.clone(), "b4".into());
@@ -2518,6 +2520,7 @@ fn shell_tool_raw_payload_opens_only_from_the_row_context_menu() {
         if scene == "03" {
             app.open(&thread, None);
             app.ui.worked.toggle(&thread, &"b-t1".into());
+            app.ui.expansion.toggle_run(&thread, &"b4".into());
         } else {
             crate::screenshot::setup(&mut app, scene);
         }

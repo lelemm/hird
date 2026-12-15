@@ -2061,7 +2061,7 @@ test("Claude reports a subagent's Bash after the turn, tails output, and only st
   q.push(bgTasks([shell]), bgTasks([]));
   await until(() => r.events.findLast((e) => e.type === "runningCommands" && e.thread === active.thread && !e.commands.length), "command removed by harness");
   assert.equal(await r.provider.stopCommand(active.thread, cmd.id), false);
-  const notices = r.events.filter((e) => e.type === "itemCompleted" && e.thread === active.thread && e.item.kind === "notice" && e.item.text === `Started background command: ${command}`);
+  const notices = r.events.filter((e) => e.type === "itemCompleted" && e.thread === active.thread && e.item.kind === "notice" && e.item.text === "Started background command");
   assert.equal(notices.length, 1);
 });
 

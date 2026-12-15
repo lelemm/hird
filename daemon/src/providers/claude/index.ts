@@ -1833,7 +1833,7 @@ export class ClaudeProvider implements HarnessProvider {
       const command = live.commands.enrich(shell);
       if (command) {
         const turnId = (shell.parent && live.subagents.get(shell.parent)?.turnId) || live.turn?.turnId || "";
-        const item = { id: `notice:command:${shell.view.id}`, turnId, status: "completed", kind: "notice", noticeKind: "info", text: `Started background command: ${command}` } as const;
+        const item = { id: `notice:command:${shell.view.id}`, turnId, status: "completed", kind: "notice", noticeKind: "info", text: "Started background command" } as const;
         this.emit({ type: "itemCompleted", thread: owner, item });
       }
       const views = owners.get(owner) ?? [];

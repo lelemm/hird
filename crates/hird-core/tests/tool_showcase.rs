@@ -10,12 +10,26 @@ use hird_protocol::ItemBody;
 
 /// Every block of the showcase as one string: lines with what they hold.
 fn showcase() -> Vec<String> {
+    showcase_with(false)
+}
+
+/// As [`showcase`], with every script group opened (a lone command is a group of one), so
+/// its lines show.
+fn showcase_with(open_scripts: bool) -> Vec<String> {
     let (c, _) = boot_with(Scenario::ToolShowcase);
     let key = threads::tool_showcase();
     let map = AttentionMap::compute(&c.state);
     let t = c.state.transcripts.get(&key).expect("showcase transcript");
     let cwd = c.state.summary(&key).map(|s| s.cwd.as_str());
-    blocks(&c.state, &map, &key, &Expansion::default()).into_iter().map(|b| match b {
+    let mut e = Expansion::default();
+    if open_scripts {
+        for b in blocks(&c.state, &map, &key, &e) {
+            if let Block::Folded { first, script: Some(_), .. } = b {
+                e.toggle_run(&key, &first);
+            }
+        }
+    }
+    blocks(&c.state, &map, &key, &e).into_iter().map(|b| match b {
         Block::Run { lines } => format!("run[{}]", lines.iter().map(|l| {
             let holds = holds_with_cwd(Some(t), cwd, &t.items()[l.index], l);
             format!("{}{}{}{}", if l.failed { "!" } else { "" }, if l.in_progress { "~" } else { "" }, l.text, holds.map(|h| format!(" ‹{h}›")).unwrap_or_default())
@@ -44,7 +58,9 @@ fn the_fleet_scenario_has_no_showcase() {
 
 #[test]
 fn commands_are_expandable_only_with_something_to_show() {
-    let l = lines();
+    // Each lone command folds into its script group of one; opened, it shows its line.
+    assert!(lines().contains(&"folded[Ran 1 bash script]".to_owned()));
+    let l: Vec<String> = showcase_with(true).into_iter().filter(|b| b != "prose" && b != "user").collect();
     // Empty output in the thread's own folder: nothing to open. One line: a hover only.
     assert!(l.contains(&"run[Ran cargo fmt --check]".to_owned()), "{l:#?}");
     assert!(l.contains(&"run[Ran git rev-parse --short HEAD ‹Details›]".to_owned()), "{l:#?}");
