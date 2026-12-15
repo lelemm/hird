@@ -58,7 +58,7 @@ export interface CastTarget {
 export const SETTLE_MS = 250;
 const JPEG = { format: "jpeg", quality: 70 };
 /**
- * A page this long without a new picture gets one lossless picture (P749), when asked for. A
+ * A page this long without a new picture gets one lossless picture (decision `cast-lossless-at-rest`), when asked for. A
  * page that changes again soon after one waits twice as long for the next, up to the cap, so
  * a slow animation or a blinking caret does not keep producing them; one that then stays still
  * a while starts over. An animation or a video never goes quiet and never gets one.
@@ -117,13 +117,15 @@ export class Cast {
   /** The last picture sent, so an unchanged still is not sent again. */
   private lastData?: string;
   private nudging = false;
-  /** A settled page gets one lossless (PNG) picture (P749). */
+  /** A settled page gets one lossless (PNG) picture (decision `cast-lossless-at-rest`). */
   private lossless = false;
   /** The lossless picture of the page as it is now went out. */
   private exact = false;
   private exactAt = 0;
   private losslessQuiet = LOSSLESS_QUIET_MS;
   private losslessTimer?: NodeJS.Timeout;
+  /** The lossless picture is being taken. */
+  private losslessCapture = false;
   /** When the last picture (a frame or a still) went out. */
   private lastPicture = 0;
   /** Stills failed in a row (one alone may be a navigation). */
@@ -282,9 +284,9 @@ export class Cast {
       this.catchUps = 0;
       this.picture();
       const data = String(params.data ?? "");
-      // The page as the lossless picture shows it (a screenshot can make the browser paint a
-      // frame of an unchanged page): nothing to send.
-      if (this.exact && data === this.lastData) {
+      // The page as the last picture showed it, with the lossless picture out or being taken (a
+      // screenshot makes the browser paint a frame of the unchanged page): nothing to send.
+      if ((this.exact || this.losslessCapture) && data === this.lastData) {
         void this.t.send("Page.screencastFrameAck", { sessionId: params.sessionId }).catch(() => { /* tab gone */ });
         this.settle();
         return;
@@ -336,7 +338,7 @@ export class Cast {
     this.armLossless();
   }
 
-  /** Asked for by the hub while it draws this cast as desktop pictures (P749). */
+  /** Asked for by the hub while it draws this cast as desktop pictures (decision `cast-lossless-at-rest`). */
   setLossless(on: boolean): void {
     this.lossless = on;
     if (on) this.armLossless();
@@ -360,6 +362,7 @@ export class Cast {
     if (this.inFlight || this.capturing || this.dirty || this.settling) return;
     if (Date.now() - this.lastPicture < this.losslessQuiet) { this.armLossless(); return; }
     this.capturing = true;
+    this.losslessCapture = true;
     const seq = this.seq, view = this.viewGen;
     const obsolete = () => this.ended || this.seq !== seq || this.viewGen !== view || !this.lossless;
     try {
@@ -378,6 +381,7 @@ export class Cast {
       // Navigating or gone: the next picture arms another.
     } finally {
       this.capturing = false;
+      this.losslessCapture = false;
       this.settle();
     }
   }

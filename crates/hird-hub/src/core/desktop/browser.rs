@@ -328,6 +328,7 @@ impl Core {
             for seq in &v.held {
                 self.send::<m::TargetBrowserFrameAck>(&v.target, &TargetBrowserFrameAckParams { cast: v.cast.clone(), seq: *seq }, Pending::Ignore);
             }
+            self.browser_cast_lossless(&v.target, &v.cast, false);
             if !v.held.is_empty() {
                 self.flush(&v.target);
             }

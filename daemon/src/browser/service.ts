@@ -967,7 +967,7 @@ export class TargetBrowserService {
   }
 
   /**
-   * Casts whose settled page gets one lossless picture (P749): the hub asks while it draws the
+   * Casts whose settled page gets one lossless picture (decision `cast-lossless-at-rest`): the hub asks while it draws the
    * cast as desktop pictures, possibly before the cast has started.
    */
   private readonly lossless = new Set<string>();

@@ -128,6 +128,73 @@ fn take_picture(window: &Client, stream: hird_protocol::StreamId, decoder: &mut 
     ((patch.width, patch.height), (patch.area.left, patch.area.top, patch.area.right, patch.area.bottom))
 }
 
+fn png_b64(w: u32, h: u32, dot: Option<(u32, u32)>) -> String {
+    use base64::Engine;
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        let on = dot.is_some_and(|(dx, dy)| x.abs_diff(dx) < 12 && y.abs_diff(dy) < 12);
+        image::Rgb(if on { [10, 10, 10] } else { [220, 220, 220] })
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(img).write_to(&mut out, image::ImageFormat::Png).unwrap();
+    base64::engine::general_purpose::STANDARD.encode(out.into_inner())
+}
+
+/// The modes of a picture's groups (0 zstd, 1 XOR, 2 JPEG).
+fn picture_modes(window: &Client, stream: hird_protocol::StreamId) -> Vec<u8> {
+    let mut payload = Vec::new();
+    loop {
+        let (s, bytes) = window.link.recv_data_timeout(std::time::Duration::from_secs(10)).expect("a picture");
+        if s != stream {
+            continue;
+        }
+        let end = bytes[0] == hird_protocol::attach::DesktopFrame::TILES_END;
+        payload.extend_from_slice(&bytes[1..]);
+        if end {
+            break;
+        }
+    }
+    let (mut at, mut modes) = (6, Vec::new());
+    while at + 6 <= payload.len() {
+        let (mode, n) = (payload[at], usize::from(payload[at + 1]));
+        let len = u32::from_le_bytes(payload[at + 2..at + 6].try_into().unwrap()) as usize;
+        modes.push(mode);
+        at += 6 + n * 2 + len;
+    }
+    modes
+}
+
+/// A settled page's lossless picture (decision `cast-lossless-at-rest`): the hub asks `hirdd`
+/// for it while it draws the cast as pictures, sends what it changes losslessly, and stops
+/// asking once the stream goes.
+#[test]
+fn a_settled_pages_lossless_picture_goes_out_lossless() {
+    let home = Home::new();
+    let daemon = FakeDaemon::new("target");
+    daemon.set_features(vec![Capability::TargetBrowser, Capability::TargetBrowserLossless]);
+    home.fakes.add(&daemon);
+    let hub = home.start();
+    let window = hub.client();
+    let target = window.add_target("target").id;
+    window.wait_status(&target, ConnectionStatus::Connected);
+    let viewport = json!({ "width": 320, "height": 200, "scale": 1.0, "mobile": false, "touch": false });
+    window.routed(&target, names::TARGET_BROWSER_CAST, json!({ "cast": "w1-c1", "threadId": "t1", "tab": "tb-1", "viewport": viewport })).expect("cast");
+    let opened = window.call(attach::names::TARGET_BROWSER_PICTURES, json!({ "target": target, "cast": "w1-c1" })).expect("pictures");
+    let stream: hird_protocol::StreamId = serde_json::from_value(opened["stream"].clone()).unwrap();
+    let asked = |on: bool| daemon.target_browser_requests().iter().any(|(m, p)| m == names::TARGET_BROWSER_CAST_LOSSLESS && p["cast"] == "w1-c1" && p["lossless"] == on);
+    wait_until("the hub asked for lossless pictures", || asked(true));
+
+    daemon.originate_notification(names::TARGET_BROWSER_FRAME, json!({ "cast": "w1-c1", "seq": 1, "data": jpeg_b64(320, 200, Some((160, 100))), "width": 320, "height": 200 }));
+    picture_modes(&window, stream);
+    window.call(attach::names::DESKTOP_FRAME_ACK, json!({ "stream": stream })).expect("ack");
+    // The same page, lossless: what it changes (the JPEG's noise) goes lossless, never JPEG.
+    daemon.originate_notification(names::TARGET_BROWSER_FRAME, json!({ "cast": "w1-c1", "seq": 2, "data": png_b64(320, 200, Some((160, 100))), "width": 320, "height": 200 }));
+    let modes = picture_modes(&window, stream);
+    assert!(!modes.is_empty() && !modes.contains(&2), "lossless groups only: {modes:?}");
+
+    window.call(attach::names::DESKTOP_HIDE, json!({ "stream": stream })).expect("hide");
+    wait_until("the hub stopped asking", || asked(false));
+}
+
 #[test]
 fn a_cast_can_take_its_pictures_on_the_desktop_picture_path() {
     let home = Home::new();

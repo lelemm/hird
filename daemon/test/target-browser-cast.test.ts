@@ -563,7 +563,7 @@ test("a user press still queued when an agent starts acting is not delivered; a 
   await cast.stop();
 });
 
-/** A fake tab whose PNG screenshots answer (P749). */
+/** A fake tab whose PNG screenshots answer (decision `cast-lossless-at-rest`). */
 function losslessTab() {
   const f = fake();
   const target = {
@@ -579,7 +579,7 @@ function losslessTab() {
 const frameOf = (c: Cast, sessionId: number, data: string) =>
   c.onEvent("Page.screencastFrame", { sessionId, data, metadata: { deviceWidth: 400, deviceHeight: 800, pageScaleFactor: 1 } });
 
-test("a settled page gets one lossless picture; a repaint of the same page keeps it, a change waits longer for the next (P749)", async () => {
+test("a settled page gets one lossless picture; a repaint of the same page keeps it, a change waits longer for the next (decision `cast-lossless-at-rest`)", async () => {
   const f = losslessTab();
   const c = new Cast("c1", "tb-1", f.target, viewport);
   await c.start();
@@ -606,7 +606,7 @@ test("a settled page gets one lossless picture; a repaint of the same page keeps
   await c.stop();
 });
 
-test("an animated page never settles and never gets a lossless picture; without the hub's ask none either (P749)", async () => {
+test("an animated page never settles and never gets a lossless picture; without the hub's ask none either (decision `cast-lossless-at-rest`)", async () => {
   const f = losslessTab();
   const c = new Cast("c1", "tb-1", f.target, viewport);
   await c.start();

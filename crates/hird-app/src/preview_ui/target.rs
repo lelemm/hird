@@ -96,7 +96,7 @@ impl TargetUi {
             let _ = std::thread::Builder::new().name("target-cast-decode".into()).spawn(move || {
                 for (cast, seq, jpeg, ctx) in rx {
                     // A JPEG, or the PNG of a settled page the hub forwards when the cast leaves
-                    // the picture path (P749).
+                    // the picture path (decision `cast-lossless-at-rest`).
                     let format = match image::guess_format(&jpeg) {
                         Ok(f @ (image::ImageFormat::Jpeg | image::ImageFormat::Png)) => f,
                         _ => continue,

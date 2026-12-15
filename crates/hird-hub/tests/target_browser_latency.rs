@@ -318,7 +318,14 @@ fn cast_latency_through_the_real_hub() {
                     bottom: u16::try_from(vh).unwrap_or(u16::MAX),
                 };
                 let exact = if blink { decoder.approximate_outside(moving) == 0 } else { decoder.approximate() == 0 };
-                frames.push(json!({ "seq": 0, "arrive": ms(now), "bytes": len, "w": patch.width, "h": patch.height, "exact": exact,
+                // The marker as the page draws it (one flat colour, pure white beside it): only a
+                // lossless picture of the page shows it so (decision `cast-lossless-at-rest`).
+                let flat = {
+                    let px = |x: usize, y: usize| screen[(y * w + x) * 4..(y * w + x) * 4 + 3].to_vec();
+                    let c = px(m, m);
+                    (0..m * 2).all(|y| (0..m * 2).all(|x| px(x, y) == c)) && px(m * 3 + 2, m) == [255, 255, 255]
+                };
+                frames.push(json!({ "seq": 0, "arrive": ms(now), "bytes": len, "w": patch.width, "h": patch.height, "exact": exact, "flat": flat,
                     "area": [a.left, a.top, a.right, a.bottom], "rgb": [screen[px], screen[px + 1], screen[px + 2]] }));
             }
             acks.push((now + Duration::from_millis(draw_ms), u64::MAX));
@@ -406,6 +413,12 @@ fn cast_latency_through_the_real_hub() {
         match settled {
             Some(f) => eprintln!("screen exact {:.0} ms after the last move", f["arrive"].as_f64().unwrap() - last),
             None => eprintln!("screen never exact after the last move"),
+        }
+        let flat = frames.iter().find(|f| f["arrive"].as_f64().unwrap_or(0.) > last && f["flat"] == true);
+        match flat {
+            Some(f) => eprintln!("page lossless {:.0} ms after the last move ({} bytes after it)", f["arrive"].as_f64().unwrap() - last,
+                frames.iter().filter(|g| g["arrive"].as_f64().unwrap_or(0.) > last).map(|g| g["bytes"].as_u64().unwrap_or(0)).sum::<u64>()),
+            None => eprintln!("page never lossless after the last move"),
         }
     }
     v.send(names::TARGET_BROWSER_UNCAST, &t, json!({ "cast": "lat-1" }));

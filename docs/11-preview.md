@@ -804,7 +804,17 @@ watching, in a HIRD cast or at the tab itself, sees where an agent points.
   picture crosses the link, a newer frame replaces one still waiting, and each picture carries
   the newest screen (holding the acknowledgement while the viewer was busy made every picture
   about 120 ms old on a 1 Mbit/s link). On a slow link the pictures in motion are lean
-  ([18](18-desktop.md), decision `cast-slow-link`). Input
+  ([18](18-desktop.md), decision `cast-slow-link`).
+  **Lossless at rest** (decision `cast-lossless-at-rest`, the owner's choice): while the hub
+  draws the cast as pictures it asks `hirdd` for a lossless picture once the page settles
+  (`targetBrowser/castLossless`, where `hirdd` offers `targetBrowserLossless`). Once nothing
+  has gone out for 500 ms and nothing is undrawn, `hirdd` takes one PNG of the page and sends it
+  as the next frame; the hub sends what it changes losslessly, so text and icons are exact.
+  One per settle: a repaint of the same page (a screenshot makes the browser paint one) sends
+  nothing, and a page that changes again soon after waits twice as long for the next, up to
+  8 s; an animation or a video never settles and never gets one. Measured on a LAN: the PNG
+  takes 32–37 ms to capture and is about 15 KB for 1280 × 800 (44–51 ms and 19 KB for a phone
+  at 1080 × 1700); the page is lossless 0.9 s (1.4 s) after the last move. Input
   stays on the cast's own path. Hiding the stream, an older hub (`method_not_found`), or a
   picture the viewer cannot decode returns the cast to JPEG frames; on a hide the hub forwards
   the newest frame it took at once, so a still page is not left on an older picture. The

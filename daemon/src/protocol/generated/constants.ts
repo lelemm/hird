@@ -900,7 +900,7 @@ export interface RequestMap {
   "targetBrowser/cast": { params: TargetBrowserCastParams; result: Empty };
   /** Stop a cast. */
   "targetBrowser/uncast": { params: TargetBrowserCastRef; result: Empty };
-  /** Hub → target: once the cast's page settles, send one lossless picture (P749, */
+  /** Hub → target: once the cast's page settles, send one lossless picture (`cast-lossless-at-rest`, */
   "targetBrowser/castLossless": { params: TargetBrowserCastLosslessParams; result: Empty };
   /** The client drew a frame; the next may come. */
   "targetBrowser/frameAck": { params: TargetBrowserFrameAckParams; result: Empty };

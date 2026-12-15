@@ -7618,7 +7618,7 @@ export interface TargetBrowserAgentState {
 }
 
 /**
- * `targetBrowser/castLossless` (P749).
+ * `targetBrowser/castLossless` (decision `cast-lossless-at-rest`).
  */
 export interface TargetBrowserCastLosslessParams {
   /**
@@ -7746,7 +7746,7 @@ export interface TargetBrowserFrame {
   cast: string;
   /**
    * Base64 JPEG of the whole visible page; PNG for the lossless picture of a settled page,
-   * which only a cast with `targetBrowser/castLossless` on gets (P749).
+   * which only a cast with `targetBrowser/castLossless` on gets (decision `cast-lossless-at-rest`).
    */
   data: string;
   /**

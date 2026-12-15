@@ -736,7 +736,7 @@ catalogue! {
         /// Stop a cast.
         TargetBrowserUncast = "targetBrowser/uncast" as TARGET_BROWSER_UNCAST:
             t::TargetBrowserCastRef => t::Empty, HostToDaemon, request Control, response Control;
-        /// Hub → target: once the cast's page settles, send one lossless picture (P749,
+        /// Hub → target: once the cast's page settles, send one lossless picture (`cast-lossless-at-rest`,
         /// `targetBrowserLossless`). The hub asks while it draws the cast as desktop pictures.
         TargetBrowserCastLossless = "targetBrowser/castLossless" as TARGET_BROWSER_CAST_LOSSLESS:
             t::TargetBrowserCastLosslessParams => t::Empty, HostToDaemon, request Control, response Control;

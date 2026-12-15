@@ -100,7 +100,7 @@ open_enum! {
         /// suggestions for the user's own address field, from the profile's history when its
         /// extension offers it, else from HIRD's own addresses and the profile's open tabs.
         TargetBrowserSuggest = "targetBrowserSuggest",
-        /// As a daemon feature: `hirdd` answers `targetBrowser/castLossless` (P749): once a cast's
+        /// As a daemon feature: `hirdd` answers `targetBrowser/castLossless` (decision `cast-lossless-at-rest`): once a cast's
         /// page settles it sends one lossless (PNG) picture, for a hub that draws the cast as
         /// desktop pictures.
         TargetBrowserLossless = "targetBrowserLossless",
