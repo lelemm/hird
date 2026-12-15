@@ -198,6 +198,12 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             Spacer(Modifier.width(metrics.xs))
             SearchField(sidebar, send, Modifier.weight(1f), shell["focusSearch"].flag() && !startup.readOnly, startup.readOnly)
             if (desktops == null) IconButton(YIcon.Sort, "Grouping and order", enabled = !startup.readOnly) { sortSheet = true }
+            val markAllRead = ActionItem.of(sidebar["markAllRead"])
+            if (desktops == null && !startup.readOnly && markAllRead?.enabled == true) {
+                IconButton(YIcon.MailRead, markAllRead.label, enabled = true) {
+                    send("sidebar.action", mapOf("action" to markAllRead.id, "ids" to emptyList<String>()))
+                }
+            }
             val newThread = ActionItem.of(sidebar["newThread"])
             // New opens Thread and Project ▸ <target> (P607).
             if (desktops != null) IconButton(YIcon.Plus, "New desktop", enabled = !startup.readOnly) {

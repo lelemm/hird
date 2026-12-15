@@ -304,6 +304,9 @@ pub struct Section {
     pub settled_rows: Vec<ThreadRow>,
     /// Rows it holds, collapsed or not.
     pub count: usize,
+    /// Unseen threads belonging to this section (including folded groups and children),
+    /// for section-level Mark all as read.
+    pub unseen_keys: Vec<ThreadKey>,
     /// The split between ordinary and discovered sessions, when this group uses it.
     pub discovery: Option<crate::sidebar_discovery::Sessions>,
 }
@@ -478,12 +481,14 @@ pub fn desktop_sections(
             header.retry = retry;
             let key = machine_fold_key(&target);
             let collapsed = folded.is_some_and(|folded| folded.contains(&key));
+            let unseen_keys = children.iter().flat_map(|c| c.unseen_keys.iter().cloned()).collect();
             out.push(Section {
                 id: format!("{scope}{key}"),
                 kind: SectionKind::Machine(target),
                 header: Some(header),
                 collapsed,
                 count: children.len(),
+                unseen_keys,
                 rows: Vec::new(),
                 settled_rows: Vec::new(),
                 discovery: None,
@@ -566,12 +571,14 @@ pub fn offline_sections(state: &AppState, grouping: Grouping, sections: Vec<Sect
         }
     }
     if !moved.is_empty() {
+        let unseen_keys = moved.iter().flat_map(|c| c.unseen_keys.iter().cloned()).collect();
         before.push(Section {
             id: OFFLINE_ID.into(),
             kind: SectionKind::Offline,
             header: Some(simple_header("Offline".into())),
             collapsed,
             count: moved.len(),
+            unseen_keys,
             rows: Vec::new(),
             settled_rows: Vec::new(),
             discovery: None,
@@ -875,8 +882,16 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         groups.entry(id).or_insert_with(|| (header, Vec::new())).1.push(key.clone());
     }
     let newest_first = |v: &mut Vec<ThreadKey>| v.sort_by(|a, b| updated(state, b).cmp(&updated(state, a)).then_with(|| a.cmp(b)));
+    let children = state.threads.keys().any(|k| state.is_unseen(k)).then(|| state.children_index());
+    let unseen_of = |keys: &[ThreadKey]| -> Vec<ThreadKey> {
+        match &children {
+            Some(children) => unseen_with_descendants_index(state, children, keys),
+            None => Vec::new(),
+        }
+    };
     if !coordinators.is_empty() {
         coordinators.sort_by(|a, b| row_order(state, map, ordering, a, b));
+        let unseen_keys = unseen_of(&coordinators);
         let rows: Vec<ThreadRow> = coordinators.iter().map(|k| row(k, age(k), true)).collect();
         out.push(Section {
             id: RESOURCE_COORDINATORS_ID.into(),
@@ -884,6 +899,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             header: Some(simple_header(format!("Resource coordination · {}", rows.len()))),
             collapsed: false,
             count: rows.len(),
+            unseen_keys,
             discovery: None,
             settled_rows: Vec::new(),
             rows,
@@ -891,6 +907,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     }
     if !pinned.is_empty() {
         pinned.sort_by(|a, b| row_order(state, map, ordering, a, b));
+        let unseen_keys = unseen_of(&pinned);
         let rows: Vec<ThreadRow> = pinned.iter().map(|k| row(k, age(k), true)).collect();
         out.push(Section {
             id: "pinned".into(),
@@ -898,6 +915,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             header: Some(simple_header(format!("Pinned · {}", rows.len()))),
             collapsed: false,
             count: rows.len(),
+            unseen_keys,
             discovery: None,
             settled_rows: Vec::new(),
             rows,
@@ -934,11 +952,13 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     groups.sort_by(|a, b| latest(&b.1.1).cmp(&latest(&a.1.1)).then_with(|| a.0.cmp(&b.0)));
     for (id, (header, mut keys)) in groups {
         keys.sort_by(|a, b| row_order(state, map, ordering, a, b));
+        let unseen_keys = unseen_of(&keys);
         let rows: Vec<_> = keys.iter().map(|k| row(k, age(k), true)).collect();
-        out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len(), discovery: None, rows, settled_rows: Vec::new() });
+        out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len(), unseen_keys, discovery: None, rows, settled_rows: Vec::new() });
     }
     let worker_section = |kind, id, name: String, mut keys: Vec<ThreadKey>| {
         keys.sort_by(|a, b| row_order(state, map, ordering, a, b));
+        let unseen_keys = unseen_of(&keys);
         let rows: Vec<_> = keys.iter().map(|key| {
             let flags = match (state.is_muted(key, now), state.summary(key).is_some_and(|s| s.archived)) {
                 (true, true) => Some("muted · archived"),
@@ -955,6 +975,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             kind,
             header: Some(simple_header(format!("{name} · {count}"))),
             count,
+            unseen_keys,
             rows,
             discovery: None,
             settled_rows: Vec::new(),
@@ -979,6 +1000,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     }
     if !muted.is_empty() {
         newest_first(&mut muted);
+        let unseen_keys = unseen_of(&muted);
         let count = muted.len();
         out.push(Section {
             id: "muted".into(),
@@ -1000,17 +1022,20 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
                 Vec::new()
             },
             count,
+            unseen_keys,
             discovery: None,
             settled_rows: Vec::new(),
         });
     }
     if !settled.is_empty() {
         newest_first(&mut settled);
+        let unseen_keys = unseen_of(&settled);
         let count = settled.len();
-        out.push(Section { id: "settled".into(), kind: SectionKind::Settled, header: None, collapsed: false, count, rows: Vec::new(), settled_rows: settled.iter().map(|k| row(k, age(k), true)).collect(), discovery: None });
+        out.push(Section { id: "settled".into(), kind: SectionKind::Settled, header: None, collapsed: false, count, unseen_keys, rows: Vec::new(), settled_rows: settled.iter().map(|k| row(k, age(k), true)).collect(), discovery: None });
     }
     if !archived.is_empty() {
         newest_first(&mut archived);
+        let unseen_keys = unseen_of(&archived);
         let count = archived.len();
         out.push(Section {
             id: "archived".into(),
@@ -1019,6 +1044,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             collapsed: !open.archived,
             rows: if open.archived { archived.iter().map(|k| row(k, age(k), true)).collect() } else { Vec::new() },
             count,
+            unseen_keys,
             discovery: None,
             settled_rows: Vec::new(),
         });
@@ -1200,6 +1226,64 @@ pub const NEW_PROJECT_ID: &str = "new.project";
 pub const NEW_PROJECT_LABEL: &str = "Project";
 /// The New button's tooltip and accessible description.
 pub const NEW_TIP: &str = "New thread or project";
+/// Label for global and section-level Mark all as read.
+pub const MARK_ALL_READ: &str = "Mark all as read";
+/// Every thread currently marked unseen, across all targets, groups, and workers — including
+/// threads whose target's list has not loaded yet (the mark lives in the view preferences).
+/// Collects keys; call it on click, and use [`unseen_count`] to decide visibility per frame.
+pub fn all_unseen_keys(state: &AppState) -> Vec<ThreadKey> {
+    state.view.iter().filter(|(_, v)| v.unseen).map(|(k, _)| k.clone()).collect()
+}
+/// How many threads [`all_unseen_keys`] would return, without allocating.
+pub fn unseen_count(state: &AppState) -> usize {
+    state.view.values().filter(|v| v.unseen).count()
+}
+/// Collects unseen threads among `roots` and all their descendant workers (including nested
+/// sub-workers and harness subagents), skipping workers explicitly kept as standalone threads
+/// (which belong to their own sidebar section).
+pub(crate) fn unseen_with_descendants_index(
+    state: &AppState,
+    children: &BTreeMap<hird_protocol::Address, Vec<ThreadKey>>,
+    roots: &[ThreadKey],
+) -> Vec<ThreadKey> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut stack: Vec<(ThreadKey, bool)> = roots.iter().cloned().map(|k| (k, true)).collect();
+    while let Some((key, is_root)) = stack.pop() {
+        // A kept worker reached as a child belongs to its own section; skip it without
+        // marking it seen, so its own root entry (it may be a root of this same section)
+        // still walks it and its descendants.
+        if !is_root && worker_family::kept(state, &key) {
+            continue;
+        }
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        if state.is_unseen(&key) {
+            out.push(key.clone());
+        }
+        if let Some(kids) = children.get(&key.address()) {
+            for kid in kids {
+                if !seen.contains(kid) {
+                    stack.push((kid.clone(), false));
+                }
+            }
+        }
+    }
+    out
+}
+/// Convenience wrapper when no prebuilt `children_index` is in scope.
+pub(crate) fn unseen_with_descendants(state: &AppState, roots: &[ThreadKey]) -> Vec<ThreadKey> {
+    if roots.is_empty() || !state.threads.keys().any(|k| state.is_unseen(k)) {
+        return Vec::new();
+    }
+    let children = state.children_index();
+    unseen_with_descendants_index(state, &children, roots)
+}
+/// Tooltip for the global Mark all as read icon button.
+pub fn mark_all_read_tooltip(count: usize) -> String {
+    if count > 0 { format!("{MARK_ALL_READ} ({count})") } else { MARK_ALL_READ.to_owned() }
+}
 /// Why **Project** has no targets to offer.
 pub const NO_TARGETS: &str = "Add a machine in Settings first";
 
@@ -1369,5 +1453,43 @@ pub fn usage_popover(body: Option<SurfaceRect>) -> UsagePopover {
         content_width: (body.width - room).clamp(1.0, usage::POPOVER),
         max_content_height: (body.height - room).max(1.0),
         body_position: Some([body.left + space::S, body.top + space::S]),
+    }
+}
+
+#[cfg(test)]
+mod mark_all_read_tests {
+    use std::collections::BTreeMap;
+
+    use crate::key::ThreadKey;
+    use crate::state::AppState;
+
+    /// A worker kept as a thread in its parent's own section is still marked read with the
+    /// section, and so is its own worker, whichever of the two roots is walked first.
+    #[test]
+    fn kept_worker_in_its_parents_section_is_covered_in_either_order() {
+        let mut s = AppState::new();
+        let (parent, kept, grandchild) = (ThreadKey::new("a", "p"), ThreadKey::new("a", "k"), ThreadKey::new("a", "g"));
+        for k in [&kept, &grandchild] {
+            s.view.entry(k.clone()).or_default().unseen = true;
+        }
+        s.view.entry(kept.clone()).or_default().kept_as_thread = true;
+        let children = BTreeMap::from([(parent.address(), vec![kept.clone()]), (kept.address(), vec![grandchild.clone()])]);
+        for roots in [vec![kept.clone(), parent.clone()], vec![parent.clone(), kept.clone()]] {
+            let mut out = super::unseen_with_descendants_index(&s, &children, &roots);
+            out.sort();
+            assert_eq!(out, vec![grandchild.clone(), kept.clone()], "roots {roots:?}");
+        }
+        // Reached only as a child (its own section is elsewhere), the kept worker is skipped.
+        assert!(super::unseen_with_descendants_index(&s, &children, std::slice::from_ref(&parent)).is_empty());
+    }
+
+    /// Global mark-all covers threads whose target's list has not loaded (unindexed).
+    #[test]
+    fn global_unseen_includes_unindexed_threads() {
+        let mut s = AppState::new();
+        let k = ThreadKey::new("later", "t");
+        s.view.entry(k.clone()).or_default().unseen = true;
+        assert_eq!(super::all_unseen_keys(&s), vec![k]);
+        assert_eq!(super::unseen_count(&s), 1);
     }
 }

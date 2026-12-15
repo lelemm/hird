@@ -481,6 +481,12 @@ pub(crate) fn run(app: &mut HirdApp, ctx: &egui::Context, cmd: Cmd, card: Option
         }
         Cmd::ArchiveSelected => actions.push(Action::OpenBulkArchive(app.ui.list_sel.in_order(&app.ui.list_order))),
         Cmd::MuteSelected => actions.push(Action::OpenBulkMute(app.ui.list_sel.in_order(&app.ui.list_order))),
+        Cmd::MarkAllRead => {
+            let unread = hird_core::sidebar::all_unseen_keys(&app.client.state);
+            if !unread.is_empty() {
+                actions.push(Action::MarkRead(unread));
+            }
+        }
         Cmd::MoveSelected => actions.push(Action::OpenMove(app.ui.list_sel.in_order(&app.ui.list_order), None)),
         Cmd::MoveThread => {
             if let Some(k) = thread {
