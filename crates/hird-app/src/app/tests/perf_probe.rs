@@ -190,4 +190,18 @@ fn perf_probe() {
         m.frame(vec![]);
     }
     m.report("5 000 threads: pointer on the sidebar (a frame, order held)", 0);
+
+    // The worst case for the sidebar cache: the state changes before every frame, as when a
+    // thread streams (its summary's preview and time move with each event).
+    let mut m = Meter::with_threads(5_000);
+    let target = threads::fix().target;
+    let key = hird_core::ThreadKey::new(target.clone(), "probe-thread-0000");
+    for i in 0..100 {
+        let mut summary = m.app.client.state.summary(&key).expect("a probe thread").clone();
+        summary.preview = format!("Streaming, event {i}: the reducer replays the journal.");
+        summary.updated_at = hird_core::time::timestamp(m.app.now());
+        m.app.client.state.upsert_summary(&target, summary);
+        m.frame(vec![]);
+    }
+    m.report("5 000 threads: the state changes every frame (a streamed summary a frame)", 0);
 }
