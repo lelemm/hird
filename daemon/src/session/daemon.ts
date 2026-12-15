@@ -64,6 +64,8 @@ export interface DaemonConfig {
   socketPath?: string;
   /** Provider kinds besides the built-in fake. */
   factories?: ProviderFactory[];
+  /** How often a running turn's items refresh its last activity; tests shorten it. */
+  activityTouchMs?: number;
   coalesceMs?: number;
   coalesceBytes?: number;
   /** The in-use re-check period (P386); tests shorten it. */
@@ -401,6 +403,7 @@ export class Daemon implements FrozenCoreHost {
       log: (l) => this.log(l),
       coalesceMs: config.coalesceMs ?? 25,
       coalesceBytes: config.coalesceBytes ?? 8 * 1024,
+      ...(config.activityTouchMs !== undefined ? { activityTouchMs: config.activityTouchMs } : {}),
       journal: {
         ...DEFAULT_JOURNAL_OPTIONS, log: (l) => this.log(l), ...config.journal, persistence,
         // Windows does not expose directory fsync through Node. Fence the journal epoch

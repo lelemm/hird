@@ -974,7 +974,10 @@ api · main
 | on | off | off | One sticky section per machine |
 | off | off | off | No group headers: one list, newest first |
 
-Within any group, threads sort by last activity. Threads needing attention float to the top of
+Within any group, threads sort by last activity, which is also the age shown on the row. Last
+activity is a turn starting or ending, a rename, and — so a long turn does not show the age of
+its start — items starting or completing inside a running turn, recorded at most every 30
+seconds (`ThreadSummary.updatedAt`). Threads needing attention float to the top of
 their group. Grouping is a view over the same rows, so toggling is instant and needs no
 round-trip.
 

@@ -143,6 +143,8 @@ import { loadLaunchHook, type LaunchIdentity } from "./worker-launch.js";
 export const PAGE_MAX_BYTES = 64 * 1024;
 export const ITEM_READ_MAX = 512 * 1024;
 const SNAPSHOT_TTL_MS = 10 * 60 * 1000;
+/** A running turn's items refresh its last activity at most this often (sidebar age). */
+const ACTIVITY_TOUCH_MS = 30_000;
 /** The longest a stop waits for git status computations in flight. */
 const CLOSE_GIT_WAIT_MS = 2000;
 const PROVIDER_DISPOSE_WAIT_MS = 5000;
@@ -181,6 +183,8 @@ export interface CoreOptions {
   coalesceMs: number;
   /** …or once this many bytes are pending. */
   coalesceBytes: number;
+  /** Overrides `ACTIVITY_TOUCH_MS`. */
+  activityTouchMs?: number;
   journal: JournalOptions;
   /** The previous daemon stopped cleanly. */
   cleanStart: boolean;
@@ -2399,6 +2403,20 @@ export class Core {
     if (c.controlHolder) out.controlHolder = c.controlHolder;
     else delete out.controlHolder;
     return out;
+  }
+
+  /**
+   * Work inside a running turn is activity: a long turn would otherwise show the age of its
+   * start in the sidebar. Throttled so streaming items cost at most one record write and one
+   * index update per `ACTIVITY_TOUCH_MS`.
+   */
+  private touchActivity(rt: ThreadRuntime): void {
+    if (rt.deleted) return;
+    const now = Date.now();
+    const last = Date.parse(rt.record.updatedAt);
+    if (Number.isFinite(last) && now - last < (this.opts.activityTouchMs ?? ACTIVITY_TOUCH_MS)) return;
+    rt.record.updatedAt = nowIso();
+    this.trackProviderEvent("thread activity could not be saved", rt.saveRecord().then(() => this.updateIndex(rt)));
   }
 
   updateIndex(rt: ThreadRuntime): void {
@@ -7940,6 +7958,7 @@ ${plan.markdown}` : p.feedback!;
       case "itemUpdated":
       case "itemCompleted": {
         if (admission?.ingress && this.journalOf(rt).hasIngress(admission.ingress.id)) return;
+        if (ev.type !== "itemUpdated" && !admission?.ingress?.replay) this.touchActivity(rt);
         const item = clone(ev.item);
         // A provider has to identify an outside human prompt explicitly.
         if (item.kind === "userMessage" && (item.sentFrom?.type !== "outsideHird" || rt.record.subagent)) delete item.sentFrom;
