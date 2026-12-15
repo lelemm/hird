@@ -7,7 +7,8 @@
 //   - text and thinking are `<API message id>#<block index>`;
 //   - a tool call (and a TodoWrite plan) is the tool_use id; an AskUserQuestion is the request
 //     item `request:<tool_use id>`, because hirdd raises that question with the tool_use id as
-//     its request id.
+//     its request id;
+//   - the Task tools' list (TaskCreate, TaskUpdate) is one plan per turn, `tasks:<turn id>`.
 // Anything that does not map becomes a `toolCall` of type `other`, or a `notice`; nothing is
 // dropped.
 
@@ -29,6 +30,12 @@ const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const obj = (v: unknown): Json => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : {});
 
 export const TODO_TOOL = "TodoWrite";
+/** Claude Code's Task tools: the checklist of current models, given incrementally (see [`TaskBoard`]). */
+export const TASK_CREATE = "TaskCreate";
+export const TASK_UPDATE = "TaskUpdate";
+export const TASK_LIST = "TaskList";
+/** Task tools shown only as the plan they change, never as tool calls. */
+const TASK_WRITES = new Set([TASK_CREATE, TASK_UPDATE]);
 
 export function describeTool(name: string, input: Json): { tool: ToolKind; title: string } {
   const p = str(input.file_path) ?? str(input.notebook_path) ?? str(input.path);
@@ -68,8 +75,73 @@ export function todoSteps(input: Json): PlanStep[] {
   const todos = Array.isArray(input.todos) ? (input.todos as Json[]) : [];
   return todos.map((t) => ({
     text: str(t.content) ?? str(t.activeForm) ?? "",
-    state: t.status === "completed" ? "completed" : t.status === "in_progress" ? "inProgress" : "pending",
+    state: stepState(t.status),
   }));
+}
+
+function stepState(status: unknown): PlanStep["state"] {
+  return status === "completed" ? "completed" : status === "in_progress" ? "inProgress" : "pending";
+}
+
+const taskId = (v: unknown): string | null => (typeof v === "number" ? String(v) : str(v));
+
+/**
+ * The session's task list, from Claude Code's Task tools (2.1.x; on current models only with
+ * `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`, verified on 2.1.332). Unlike TodoWrite each call changes
+ * one task: `TaskCreate { subject }` answers `{ task: { id } }`, `TaskUpdate { taskId, status?,
+ * subject? }` (`status` `pending` | `in_progress` | `completed` | `deleted`), and `TaskList`
+ * answers the whole list `{ tasks: [{ id, subject, status }] }`. A task this board never saw
+ * created (a resumed session) is `Task #<id>` until the next TaskList.
+ */
+export class TaskBoard {
+  private tasks = new Map<string, PlanStep>();
+
+  /** Applies a Task tool's result; true when the list changed. */
+  apply(name: string, input: Json, result: Block, structured: unknown): boolean {
+    if (result.is_error === true) return false;
+    const out = obj(structured);
+    switch (name) {
+      case TASK_CREATE: {
+        const task = obj(out.task);
+        const id = taskId(task.id) ?? /Task #(\S+) created/.exec(resultText(result.content))?.[1] ?? null;
+        if (!id) return false;
+        this.tasks.set(id, { text: str(task.subject) ?? str(input.subject) ?? `Task #${id}`, state: "pending" });
+        return true;
+      }
+      case TASK_UPDATE: {
+        const id = taskId(input.taskId) ?? taskId(out.taskId);
+        if (!id) return false;
+        if (input.status === "deleted") return this.tasks.delete(id);
+        const prev = this.tasks.get(id);
+        this.tasks.set(id, {
+          text: str(input.subject) ?? prev?.text ?? `Task #${id}`,
+          state: input.status === undefined ? (prev?.state ?? "pending") : stepState(input.status),
+        });
+        return true;
+      }
+      case TASK_LIST: {
+        if (!Array.isArray(out.tasks)) return false;
+        this.tasks = new Map((out.tasks as unknown[]).flatMap((t): [string, PlanStep][] => {
+          const task = obj(t);
+          const id = taskId(task.id);
+          return id ? [[id, { text: str(task.subject) ?? `Task #${id}`, state: stepState(task.status) }]] : [];
+        }));
+        return true;
+      }
+      default:
+        return false;
+    }
+  }
+
+  /** The list as the turn's plan item. */
+  plan(turnId: TurnId): Item {
+    return { id: `tasks:${turnId}`, turnId, status: "completed", kind: "plan", steps: [...this.tasks.values()] };
+  }
+}
+
+/** A Task tool whose result [`TaskBoard`] reads. */
+export function isTaskTool(name: string): boolean {
+  return TASK_WRITES.has(name) || name === TASK_LIST;
 }
 
 /** The text of a tool_result's content (a string, or text and image blocks). */
@@ -176,11 +248,13 @@ export function questionHistoryItem(toolUseId: string, turnId: TurnId, input: Js
 export function historyItems(
   messages: SessionMessage[],
   cwd: string | null,
-  opts: { subagent?: boolean; storeImage?: StoreToolImage; imageRange?: { start: number; end: number } } = {},
+  opts: { search?: boolean; subagent?: boolean; storeImage?: StoreToolImage; imageRange?: { start: number; end: number } } = {},
 ): Item[] {
   const items: Item[] = [];
   const byId = new Map<string, number>();
+  let timestamp: string | undefined;
   const put = (item: Item) => {
+    if (timestamp) item.completedAt = timestamp;
     const at = byId.get(item.id);
     if (at === undefined) {
       byId.set(item.id, items.length);
@@ -189,15 +263,21 @@ export function historyItems(
   };
   const blockCount = new Map<string, number>();
   const asks = new Map<string, { turnId: TurnId; input: Json }>();
+  const board = new TaskBoard();
+  const taskCalls = new Map<string, { name: string; turnId: TurnId; input: Json }>();
   let turnId: TurnId = "h:start";
   for (const m of messages) {
     // A subagent's own messages carry the Agent tool call they run under: kept only when reading
     // that subagent's transcript (D151).
     if (m.parent_tool_use_id && !opts.subagent) continue;
+    // Verified against a synthetic store using SDK 0.3.329. Its SessionMessage
+    // declaration omits timestamp, so accept it only when actually supplied.
+    if (opts.search) timestamp = str(obj(m).timestamp) ?? undefined;
     const message = obj(m.message);
     const content = message.content;
     if (m.type === "user") {
       if (isToolResultMessage(content)) {
+        if (opts.search) continue;
         // The structured result of a lone tool result, when the stored message kept it.
         const results = (content as Block[]).filter((b) => b.type === "tool_result");
         const raw = m as unknown as { toolUseResult?: unknown; tool_use_result?: unknown };
@@ -210,6 +290,9 @@ export function historyItems(
             put(questionHistoryItem(id, ask.turnId, ask.input, b.is_error !== true));
             continue;
           }
+          const task = taskCalls.get(id);
+          if (task && board.apply(task.name, task.input, b, structured)) put(board.plan(task.turnId));
+          if (task && TASK_WRITES.has(task.name)) continue;
           const at = byId.get(id);
           if (at !== undefined && items[at]!.kind === "toolCall") {
             const range = opts.imageRange;
@@ -233,6 +316,7 @@ export function historyItems(
       const k = blockCount.get(msgId) ?? 0;
       blockCount.set(msgId, k + 1);
       const id = `${msgId}#${k}`;
+      if (opts.search && b.type !== "text") continue;
       switch (b.type) {
         case "text":
           put({ id, turnId, status: "completed", kind: "agentMessage", text: str(b.text) ?? "" });
@@ -252,7 +336,10 @@ export function historyItems(
             asks.set(toolId, { turnId, input });
             put(questionHistoryItem(toolId, turnId, input, false));
           } else if (name === TODO_TOOL) put(planItem(toolId, turnId, input));
-          else put(toolCallItem(toolId, turnId, name, input, cwd));
+          else {
+            if (isTaskTool(name)) taskCalls.set(toolId, { name, turnId, input });
+            if (!TASK_WRITES.has(name)) put(toolCallItem(toolId, turnId, name, input, cwd));
+          }
           break;
         }
         case "web_search_tool_result":
@@ -309,6 +396,11 @@ export class LiveTranslator {
   private tools = new Map<string, Item>();
   private skipTools = new Set<string>();
   private inputSeen = new Set<string>();
+  private board = new TaskBoard();
+  /** Task tool calls awaiting their results, with the turn that made them. */
+  private taskCalls = new Map<string, { name: string; turnId: TurnId; input: Json }>();
+  /** The turns whose task plan item has started. */
+  private taskPlans = new Set<string>();
 
   constructor(
     private readonly emit: (ev: ItemEvent) => void,
@@ -351,7 +443,7 @@ export class LiveTranslator {
         ob.name = str(block.name) ?? "tool";
         // The block may carry its input already (no deltas follow then).
         ob.input = obj(block.input);
-        if (ob.name === ASK_TOOL || ob.name === TODO_TOOL) this.skipTools.add(id);
+        if (ob.name === ASK_TOOL || ob.name === TODO_TOOL || TASK_WRITES.has(ob.name)) this.skipTools.add(id);
         else if (!this.started.has(id)) {
           // Never over what is known: its complete message may have come first.
           const item = toolCallItem(id, this.turnId, ob.name, ob.input, this.cwd);
@@ -407,6 +499,8 @@ export class LiveTranslator {
 
   private toolInput(id: string, name: string, input: Json): void {
     if (name === ASK_TOOL) return;
+    if (isTaskTool(name)) this.taskCalls.set(id, { name, turnId: this.taskCalls.get(id)?.turnId ?? this.turnId, input });
+    if (TASK_WRITES.has(name)) return;
     if (name === TODO_TOOL) {
       const plan = planItem(id, this.turnId, input);
       if (!this.started.has(id)) this.start({ ...plan, status: "inProgress" } as Item);
@@ -491,6 +585,16 @@ export class LiveTranslator {
 
   private result(b: Block, structured?: unknown): void {
     const id = str(b.tool_use_id) ?? "";
+    const task = this.taskCalls.get(id);
+    if (task) {
+      this.taskCalls.delete(id);
+      if (this.board.apply(task.name, task.input, b, structured)) {
+        const plan = this.board.plan(task.turnId);
+        const first = !this.taskPlans.has(plan.id);
+        this.taskPlans.add(plan.id);
+        this.emit({ type: first ? "itemStarted" : "itemUpdated", item: plan });
+      }
+    }
     if (this.skipTools.has(id)) return;
     const item = this.tools.get(id);
     if (!item) return;

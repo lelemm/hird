@@ -34,12 +34,20 @@ object NativeController {
 
     /** Waits up to [timeoutMs] for the next view frame. Called on a background thread only. */
     external fun waitFrame(handle: Long, timeoutMs: Long): String?
+    external fun desktopTile(handle: Long): java.nio.ByteBuffer?
+    external fun castTile(handle: Long): java.nio.ByteBuffer?
 
     /** Resolves the manifest entry on the update worker. A null build checks the latest release. */
     external fun resolveUpdate(build: String?): String
 
     /** Computes update offers across this phone's saved hub controllers. */
     external fun updateOffers(ownBuild: String, hubsJson: String, latestBuild: String?): String
+
+    /** Formats the ongoing notification across this phone's saved hub controllers. */
+    external fun ongoing(hubsJson: String): String
+
+    /** On-demand synthetic codec and disabled device gate check. Available in debug JNI builds. */
+    external fun teamsMediaSynthetic(host: org.slimcore.media.MediaHost, codec: Class<*>)
 
     external fun stop(handle: Long)
 }

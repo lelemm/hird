@@ -319,6 +319,33 @@ fn card(app: &HirdApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
                 },
             )
         }
+        // A schedule an agent proposes (P627): the whole prompt, with Save schedule, Edit…
+        // and Dismiss.
+        RequestBody::ScheduleProposal(_) => {
+            let view = hird_core::schedules::proposal_view(state, key, &request.body);
+            if pending {
+                actions = vec![
+                    json!({ "id": "proposal:save", "label": hird_core::schedules::SAVE_PROPOSAL, "enabled": true, "primary": true }),
+                    sidebar_view::action("proposal:edit", hird_core::schedules::EDIT_PROPOSAL, true),
+                    json!({ "id": "proposal:dismiss", "label": hird_core::schedules::DISMISS_PROPOSAL, "enabled": true, "key": "Escape" }),
+                ];
+            }
+            let title = view.as_ref().map_or_else(|| hird_core::schedules::PROPOSED.to_owned(), |v| v.title.clone());
+            let text = view.map(|v| {
+                let zone = if v.zone.is_empty() { String::new() } else { format!("\nTimes in {}", v.zone) };
+                format!("{}\n{} · {} · {}{zone}\n\n{}", v.name, v.place, v.mode, v.runs, v.prompt)
+            }).unwrap_or_default();
+            ("scheduleProposal", title, text)
+        }
+        RequestBody::BrowserPermission(b) => {
+            if pending {
+                actions = vec![
+                    json!({ "id": "browser:allow", "label": "Allow", "enabled": true, "primary": true }),
+                    json!({ "id": "browser:deny", "label": "Deny", "enabled": true, "key": "Escape" }),
+                ];
+            }
+            ("permission", requests::BROWSER_PERMISSION_TITLE.to_owned(), requests::browser_permission_text(b, &state.target_name(&key.target), pending))
+        }
         RequestBody::Dialog(d) => {
             let draft = app.ui.dialog_drafts.get(&(key.target.clone(), key.thread.clone(), request.request_id.clone()));
             let mut frame = super::inbox::frame(d, &state.target_name(&key.target), draft, pending);
@@ -775,7 +802,15 @@ fn diff_excerpt(file: &FileDiff, shown: usize) -> (String, usize) {
     (lines.join("\n"), prefix)
 }
 
-fn run_row(first: &ItemId, text: &str, failed: bool, open: bool) -> Value {
+fn run_row(first: &ItemId, text: &str, failed: bool, open: bool, script: Option<&activity::ScriptGroup>) -> Value {
+    if let Some(s) = script {
+        // A script group (P752): the shell prompt (a spinner while one runs), muted text, and
+        // its failures after it in the failed colour.
+        return json!({ "id": format!("~run:{first}"), "actionId": first, "kind": "activity",
+            "icon": if s.running { "running" } else { "terminal" }, "tone": "muted",
+            "lead": text, "failures": s.failures(), "disclosureName": "script group", "groupOpen": open,
+            "copyText": s.plain(), "groupToggle": sidebar_view::action("toggleRun", "Toggle script group", true) });
+    }
     json!({ "id": format!("~run:{first}"), "actionId": first, "kind": "activity",
         "icon": failed.then_some("failed"), "tone": if failed { "error" } else { "muted" },
         "lead": text, "disclosureName": "command group", "groupOpen": open, "copyText": text,
@@ -841,7 +876,7 @@ impl Projection<'_> {
         self.push(row, &item.turn_id);
     }
 
-    fn block(&mut self, block: Block, open_runs: &mut BTreeMap<ItemId, (String, bool, usize)>) {
+    fn block(&mut self, block: Block, open_runs: &mut BTreeMap<ItemId, activity::OpenRun>) {
         let items = self.transcript.items();
         match block {
             Block::Copy { worker, item } => {
@@ -876,8 +911,19 @@ impl Projection<'_> {
             | Block::Card { index } | Block::Handoff { index } => self.render(index, None, None),
             Block::Wake { index } => {
                 let item = &items[index];
+                let mut details = Vec::new();
                 let (kind, label, actions) = match wake::row(item, self.app.zone) {
                     Some(wake::Row::Ended { label }) => ("wakeOutcome", label, vec![]),
+                    // A schedule's run (P627): the same divider; it opens the schedule.
+                    Some(wake::Row::ScheduleRun { label, schedule, details: lines }) => {
+                        let key = hird_core::schedules::ScheduleKey { target: self.key.target.clone(), id: schedule };
+                        let actions = hird_core::schedules::find(&self.app.client.state, &key)
+                            .map(|_| sidebar_view::action("openSchedule", "Open the schedule", true))
+                            .into_iter().collect::<Vec<_>>();
+                        // What started a forge run, shown under the divider (P627).
+                        details = lines;
+                        ("wakeDelivery", label, actions)
+                    }
                     Some(wake::Row::Delivery { label, .. }) => {
                         let actions = wake::destination(&self.app.client.state, self.key, item)
                             .map(|_| sidebar_view::action("openWakeSchedule", wake::OPEN_SCHEDULE_HELP, true))
@@ -886,7 +932,11 @@ impl Projection<'_> {
                     }
                     None => return,
                 };
-                self.push(json!({ "id": item.id, "kind": kind, "title": label, "actions": actions }), &item.turn_id);
+                let mut row = json!({ "id": item.id, "kind": kind, "title": label, "actions": actions });
+                if !details.is_empty() {
+                    row["details"] = json!(details);
+                }
+                self.push(row, &item.turn_id);
             }
             Block::Compaction { index, summary } => {
                 let item = &items[index];
@@ -908,8 +958,8 @@ impl Projection<'_> {
                 let mut open_run: Option<(String, usize)> = None;
                 for line in lines {
                     let item = &items[line.index];
-                    if let Some((text, failed, last)) = open_runs.remove(&line.id) {
-                        let row = run_row(&line.id, &text, failed, true);
+                    if let Some((text, failed, last, script)) = open_runs.remove(&line.id) {
+                        let row = run_row(&line.id, &text, failed, true, script.as_ref());
                         open_run = Some((string(&row, "id").to_owned(), last));
                         self.push(row, &item.turn_id);
                     }
@@ -917,9 +967,9 @@ impl Projection<'_> {
                     self.render(line.index, Some(&line), run);
                 }
             }
-            Block::Folded { first, text, failed, last_index, .. } => {
+            Block::Folded { first, text, failed, last_index, script, .. } => {
                 if let Some(index) = self.transcript.index_of(&first) {
-                    let row = run_row(&first, &text, failed, false);
+                    let row = run_row(&first, &text, failed, false, script.as_ref());
                     self.hidden_runs.push((index..=last_index, string(&row, "id").to_owned()));
                     self.push(row, &items[index].turn_id);
                 }
@@ -1352,6 +1402,16 @@ fn answer(r: &RequestItem, id: &str, p: &Value) -> Option<RequestResponse> {
             }
             Some(RequestResponse::Question(QuestionAnswers { answers }))
         }
+        RequestBody::ScheduleProposal(_) => match id {
+            "proposal:save" => Some(hird_core::schedules::proposal_response(true, None)),
+            "proposal:dismiss" => Some(hird_core::schedules::proposal_response(false, None)),
+            _ => None,
+        },
+        RequestBody::BrowserPermission(_) => match id {
+            "browser:allow" => Some(RequestResponse::BrowserPermission(hird_protocol::BrowserPermissionAnswer { allow: true })),
+            "browser:deny" => Some(RequestResponse::BrowserPermission(hird_protocol::BrowserPermissionAnswer { allow: false })),
+            _ => None,
+        },
         RequestBody::MeshPermission(_) => {
             let decision = match id {
                 "permission:allow" => PermissionDecision::Allow,
@@ -1390,6 +1450,16 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         && k.address().as_str() != thread
     {
         return unavailable(app);
+    }
+    if name == "transcript.openLink" {
+        // "Open in …" on a link (P747); the default browser is the embedder's to open.
+        let url = string(p, "url");
+        let rows = crate::preview_ui::link_open_rows(app, &k, url, false);
+        let Some(row) = rows.into_iter().find(|r| r.id == string(p, "id")) else {
+            return Err("That place to open the link is no longer available.".into());
+        };
+        crate::preview_ui::open_link_in(app, &k, url, row.choice);
+        return Ok(());
     }
     if name == "transcript.retryHistory" {
         app.apply(vec![Action::RetryHistory(k)]);
@@ -1475,6 +1545,15 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
     }
     let act = string(p, "action");
     let id = ItemId::from(string(p, "id"));
+    if act == "openSchedule" {
+        let schedule = app.client.state.transcripts.get(&k).and_then(|t| t.item(&id)).and_then(|item| match wake::row(item, app.zone) {
+            Some(wake::Row::ScheduleRun { schedule, .. }) => Some(hird_core::schedules::ScheduleKey { target: k.target.clone(), id: schedule }),
+            _ => None,
+        }).filter(|s| hird_core::schedules::find(&app.client.state, s).is_some());
+        let schedule = schedule.ok_or("This schedule is no longer there.")?;
+        app.apply(vec![Action::SidebarTab(hird_core::schedules::SidebarTab::Schedules), Action::OpenSchedule(schedule)]);
+        return Ok(());
+    }
     if act == "stopWakeSchedule" || act == "openWakeSchedule" {
         let state = &app.client.state;
         let action = if act == "stopWakeSchedule" {
@@ -1529,7 +1608,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             app.apply(vec![Action::OpenAt(copy.worker, Some(copy.item))]);
             return Ok(());
         }
-        if !matches!(act, "checkLatest" | "answerQuestions" | "dialogDismiss" | "dismissQuestion" | "cancelQuestionDismissal" | "confirmQuestionDismissal") && !act.starts_with("confirmQuestionDismissalAndStop:") && !act.starts_with("approval:") && !act.starts_with("permission:") && !act.starts_with("dialog:") && !act.starts_with("dialogFilePick:") && !act.starts_with("dialogFileRemove:") && !public_extension::is_action(act) {
+        if !matches!(act, "browser:allow" | "browser:deny" | "checkLatest" | "answerQuestions" | "dialogDismiss" | "dismissQuestion" | "cancelQuestionDismissal" | "confirmQuestionDismissal") && !act.starts_with("confirmQuestionDismissalAndStop:") && !act.starts_with("approval:") && !act.starts_with("permission:") && !act.starts_with("dialog:") && !act.starts_with("dialogFilePick:") && !act.starts_with("dialogFileRemove:") && !public_extension::is_action(act) {
             return unavailable(app);
         }
         (copy.worker, copy.item)
@@ -1754,6 +1833,11 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             if r.state != RequestState::Pending || t.dismissal(r).is_some() || requests::dismissal_waiting_for_stop(r) {
                 return unavailable(app);
             }
+            if matches!(r.body, RequestBody::ScheduleProposal(_)) && id == "proposal:edit" {
+                let request = r.request_id.clone();
+                app.apply(vec![Action::EditProposal(k, request)]);
+                return Ok(());
+            }
             if let RequestBody::Dialog(d) = &r.body {
                 let (d, request) = (d.clone(), r.request_id.clone());
                 if super::inbox::file_action(app, k.target.clone(), request.clone(), &d.layout, id) { return Ok(()); }
@@ -1817,6 +1901,36 @@ pub(super) fn diff(old: &Value, new: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_projects_a_browser_permission_card_and_answers_it() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "browser-permission");
+        app.ui.platform = hird_core::input::Platform::Android;
+        let key = selected_thread(&app).unwrap().clone();
+        let mut md = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        let projected = view(&app, &map, &mut md);
+        let rows = projected["rows"].as_array().unwrap();
+        let card = rows.iter().find(|row| row["id"] == "request:bp-demo").expect("the card");
+        assert_eq!(card["kind"], "permission");
+        assert_eq!(card["title"], requests::BROWSER_PERMISSION_TITLE);
+        let body = card.to_string();
+        assert!(body.contains("Microsoft Edge · Work on devbox"), "{body}");
+        assert!(body.contains("Open https://crm.contoso.example/customers in a new window"), "{body}");
+        let ids: Vec<_> = card["actions"].as_array().unwrap().iter().map(|a| string(a, "id").to_owned()).collect();
+        assert_eq!(ids, ["browser:allow", "browser:deny"]);
+        let response = answer(
+            &match &app.client.state.transcripts[&key].item(&ItemId::from("request:bp-demo")).unwrap().body {
+                hird_protocol::ItemBody::Request(r) => r.clone(),
+                _ => unreachable!(),
+            },
+            "browser:deny",
+            &json!({}),
+        );
+        assert_eq!(response, Some(RequestResponse::BrowserPermission(hird_protocol::BrowserPermissionAnswer { allow: false })));
+    }
 
     #[test]
     fn android_timeline_projects_and_opens_loaded_compaction_boundaries() {
@@ -2305,6 +2419,27 @@ mod tests {
     }
 
     #[test]
+    fn android_answers_browser_permission_on_a_worker_copy() {
+        let mut app = crate::app::tests::demo_app(&egui::Context::default());
+        let root = hird_core::demo::threads::orchestrator();
+        let worker = hird_core::demo::threads::users();
+        app.ui.platform = hird_core::input::Platform::Android;
+        app.apply(vec![Action::Scene(hird_core::demo::Scene::BrowserPermission)]);
+        app.pump_demo();
+        app.apply(vec![Action::Open(root.clone())]);
+        app.client.set_showing(vec![root.clone()]);
+        app.pump_demo();
+        assert!(hird_core::queue::composer_guard(&app.client.state, &worker).is_none());
+        let id = hird_core::copies::copy_id(&worker, &"u-browser".into());
+        command(&mut app, "transcript.action", &json!({
+            "threadId": root.address(), "id": id, "action": "browser:allow"
+        })).unwrap();
+        let request = app.client.state.transcripts[&worker].item(&"u-browser".into()).unwrap();
+        assert!(matches!(&request.body, ItemBody::Request(r) if r.state == RequestState::Submitted || r.state == RequestState::Resolved));
+        assert_eq!(app.client.state.selected_thread(), Some(&root));
+    }
+
+    #[test]
     fn mirrored_approval_action_uses_worker_and_returns_focus_to_copy() {
         let ctx = egui::Context::default();
         let mut app = crate::app::tests::demo_app(&ctx);
@@ -2316,7 +2451,7 @@ mod tests {
         app.ui.platform = hird_core::input::Platform::Android;
         app.client.state.hub.thread_wake = true;
         app.client.state.threads.get_mut(&root).unwrap().summary.wake = Some(hird_protocol::ThreadWake {
-            id: "schedule".into(), remaining: 1, total: 1, queued: false, next_fire_at: None,
+            id: "schedule".into(), remaining: 1, total: 1, queued: false, next_fire_at: None, reason: None,
         });
         app.ui.focus_wake = Some((root.clone(), "schedule".into()));
         app.apply(vec![Action::OpenRequest(worker.clone())]);
@@ -2629,6 +2764,32 @@ mod tests {
     }
 
     #[test]
+    fn a_script_group_row_has_the_prompt_and_its_failures_apart() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let key = hird_core::demo::threads::parser();
+        app.apply(vec![Action::Open(key.clone())]);
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        let mut items = t.items().to_vec();
+        if let Some(item) = items.iter_mut().find(|item| item.id.as_str() == "parser-6") {
+            item.status = ItemStatus::Failed;
+        }
+        t.replace_all(items, 99);
+        t.active_turn = Some(TurnId::from("p-t1"));
+        let mut markdown = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        let view = view(&app, &map, &mut markdown);
+        let ids: Vec<_> = view["rows"].as_array().unwrap().iter().map(|row| format!("{} {}", row["id"], row["lead"])).collect();
+        let row = view["rows"].as_array().unwrap().iter().find(|row| row["id"] == "~run:parser-3").cloned().unwrap_or_else(|| panic!("{ids:#?}"));
+        assert_eq!(row["lead"], "Ran 5 bash scripts");
+        assert_eq!(row["failures"], "1 failed");
+        assert_eq!(row["icon"], "terminal");
+        assert_eq!(row["tone"], "muted");
+        assert_eq!(row["copyText"], "Ran 5 bash scripts · 1 failed");
+        assert_eq!(row["groupOpen"], false);
+    }
+
+    #[test]
     fn failed_tool_calls_stay_visible_between_independently_folded_groups() {
         let ctx = egui::Context::default();
         let mut app = crate::app::tests::demo_app(&ctx);
@@ -2643,6 +2804,11 @@ mod tests {
             item.id = format!("command-{n}").into();
             if n == 0 || n == 8 {
                 item.status = ItemStatus::Failed;
+            }
+            // Not shell commands, which would fold as one script group (P752): only the
+            // failed one at 8 is.
+            if n != 8 && let ItemBody::ToolCall(tool) = &mut item.body {
+                tool.tool = ToolKind::Other;
             }
             if n == 0 {
                 let ItemBody::ToolCall(tool) = &mut item.body else { unreachable!() };

@@ -198,7 +198,7 @@ impl Core {
             .and_then(|t| t.conn.as_ref())
             .and_then(|c| c.terminal_streams.get(&remote))
         else {
-            if !self.attach_tunnel_data(target, remote, bytes.clone()) {
+            if !self.attach_tunnel_data(target, remote, bytes.clone()) && !self.desktop_tunnel_data(target, remote, bytes.clone()) {
                 self.preview_data(target, remote, bytes);
             }
             return;

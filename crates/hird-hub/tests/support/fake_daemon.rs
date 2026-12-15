@@ -60,9 +60,13 @@ struct Conn {
 
 #[derive(Debug, Default)]
 struct State {
+    /// Notifications the hub sent, by method.
+    notes: Vec<(String, Value)>,
     /// `target/telemetry`'s answer; absent: the method is unknown.
     telemetry: Option<Value>,
     telemetry_reads: u64,
+    desktop_probe: Option<Value>,
+    desktop_probe_reads: u64,
     /// The stream compression this daemon speaks; `None`: an older daemon that ignores the offer.
     compression: Option<hird_protocol::compress::Algorithm>,
     /// What each connection agreed on in `initialize`.
@@ -99,6 +103,8 @@ struct State {
     hidden: Vec<ThreadSummary>,
     lookups: Vec<String>,
     hold_mesh_reads: bool,
+    text_page: Option<Value>,
+    searches: Vec<Value>,
     held_mesh_reads: Vec<(u64, Message)>,
     hold_thread_open: Option<ThreadId>,
     held_thread_open: Option<(u64, Message, Vec<Message>)>,
@@ -119,9 +125,13 @@ struct State {
     voice_audio: BTreeMap<u32, Vec<u8>>,
     /// Every `voice/*` request, in order: method and params as received.
     voice_calls: Vec<(String, Value)>,
+    hold_voice_start: bool,
+    held_voice_start: Option<(u64, Message)>,
     next_voice: u32,
     /// Every `voiceCall/*` request, in order.
     call_requests: Vec<(String, Value)>,
+    /// `targetBrowser/*` requests, in order.
+    target_browser: Vec<(String, Value)>,
     suppress_call_ended: bool,
     /// `hubHost/*` (moving the hub here).
     hub_host: HubHost,
@@ -180,7 +190,7 @@ fn frame(message: &Message) -> Vec<u8> {
 }
 
 pub fn summary(id: &str) -> ThreadSummary {
-    ThreadSummary {
+    ThreadSummary { schedule: None,
         wake: None,
         resource_incident: None,
         id: ThreadId::new(id),
@@ -290,6 +300,14 @@ impl FakeDaemon {
     /// How many times `target/telemetry` was read.
     pub fn telemetry_reads(&self) -> u64 {
         self.lock().telemetry_reads
+    }
+
+    pub fn set_desktop_probe(&self, probe: Value) {
+        self.lock().desktop_probe = Some(probe);
+    }
+
+    pub fn desktop_probe_reads(&self) -> u64 {
+        self.lock().desktop_probe_reads
     }
 
     pub fn set_features(&self, features: Vec<hird_protocol::Capability>) {
@@ -593,6 +611,14 @@ impl FakeDaemon {
         self.lock().lookups.clone()
     }
 
+    pub fn text_page(&self, page: Value) {
+        self.lock().text_page = Some(page);
+    }
+
+    pub fn searches(&self) -> Vec<Value> {
+        self.lock().searches.clone()
+    }
+
     /// Hold mesh read replies while the target remains available for other traffic.
     pub fn hold_mesh_reads(&self) {
         self.lock().hold_mesh_reads = true;
@@ -655,6 +681,11 @@ impl FakeDaemon {
     }
 
     /// Pushes a notification to live connections.
+    /// Notifications the hub sent this daemon.
+    pub fn notes(&self) -> Vec<(String, Value)> {
+        self.lock().notes.clone()
+    }
+
     pub fn originate_notification(&self, method: &str, params: Value) {
         let s = self.lock();
         let bytes = frame(&Message::notification(method, params));
@@ -694,8 +725,30 @@ impl FakeDaemon {
     }
 
     /// Every `voiceCall/*` request received.
+    pub fn target_browser_requests(&self) -> Vec<(String, Value)> {
+        self.lock().target_browser.clone()
+    }
+
     pub fn call_requests(&self) -> Vec<(String, Value)> {
         self.lock().call_requests.clone()
+    }
+
+    /// Hold the next start after the daemon has allocated its stream.
+    pub fn hold_voice_start(&self) {
+        self.lock().hold_voice_start = true;
+    }
+
+    pub fn voice_start_waiting(&self) -> bool {
+        self.lock().held_voice_start.is_some()
+    }
+
+    pub fn release_voice_start(&self) {
+        let mut s = self.lock();
+        if let Some((conn_id, reply)) = s.held_voice_start.take()
+            && let Some(conn) = s.conns.get(&conn_id)
+        {
+            let _ = conn.tx.send(frame(&reply));
+        }
     }
 
     /// Every `voice/*` request received.
@@ -879,7 +932,14 @@ impl FakeDaemon {
                     self.lock().held_thread_open = Some((conn_id, reply, out));
                     return;
                 }
-                if matches!(method.as_str(), names::THREAD_LOOKUP | names::MESH_QUERY) {
+                if method == names::VOICE_START {
+                    let mut s = self.lock();
+                    if std::mem::take(&mut s.hold_voice_start) {
+                        s.held_voice_start = Some((conn_id, reply));
+                        return;
+                    }
+                }
+                if matches!(method.as_str(), names::THREAD_LOOKUP | names::MESH_QUERY | names::SEARCH_TEXT) {
                     let mut s = self.lock();
                     if s.hold_mesh_reads {
                         s.held_mesh_reads.push((conn_id, reply));
@@ -899,6 +959,9 @@ impl FakeDaemon {
                 result,
             } => {
                 self.lock().peer_answers.insert(n, Ok(result));
+            }
+            Message::Notification { method, params } => {
+                self.lock().notes.push((method, params));
             }
             Message::Error {
                 id: Some(RpcId::Number(n)),
@@ -975,6 +1038,11 @@ impl FakeDaemon {
                 Ok(serde_json::to_value(result).unwrap())
             }
             names::PING => Ok(json!({})),
+            names::DESKTOP_ENDPOINTS if s.desktop_probe.is_some() => Ok(json!({"endpoints": []})),
+            names::DESKTOP_PROBE if s.desktop_probe.is_some() => {
+                s.desktop_probe_reads += 1;
+                Ok(s.desktop_probe.clone().unwrap())
+            }
             names::TARGET_TELEMETRY if s.telemetry.is_some() => {
                 s.telemetry_reads += 1;
                 Ok(s.telemetry.clone().unwrap_or_default())
@@ -1345,6 +1413,10 @@ impl FakeDaemon {
                 Ok(json!({}))
             }
             names::DISCOVERY_CAPS => Ok(json!({ "caps": s.caps.clone().unwrap_or_default() })),
+            names::SEARCH_TEXT => {
+                s.searches.push(params);
+                s.text_page.clone().ok_or_else(|| ErrorObject::new(ErrorCode::InternalError, "private index error"))
+            }
             names::THREAD_LOOKUP => {
                 let p: hird_protocol::ThreadLookupParams =
                     serde_json::from_value(params).map_err(bad)?;
@@ -1374,6 +1446,10 @@ impl FakeDaemon {
                     }))
                     .unwrap(),
                 )
+            }
+            other if other.starts_with("targetBrowser/") => {
+                s.target_browser.push((other.to_owned(), params));
+                Ok(json!({}))
             }
             other => Err(ErrorObject::new(
                 ErrorCode::MethodNotFound,

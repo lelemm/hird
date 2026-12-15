@@ -12,3 +12,9 @@ export function readable(e: unknown): string {
   const m = (e as { message?: unknown })?.message;
   return typeof m === "string" && m ? m : "the hird tool failed";
 }
+
+/** MCP content of a tool result: the text, or the image after its caption if it has one. */
+export function toolContent(r: { text: string; caption?: string; image?: { type: "image"; mimeType: string; data: string } }): ({ type: "text"; text: string } | { type: "image"; mimeType: string; data: string })[] {
+  if (!r.image) return [{ type: "text", text: r.text }];
+  return r.caption ? [{ type: "text", text: r.caption }, r.image] : [r.image];
+}

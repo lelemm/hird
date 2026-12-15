@@ -205,6 +205,7 @@ private fun requestIcon(kind: String): String? = when (kind) {
     "approval" -> "terminal"
     "question" -> "question"
     "permission" -> "shield"
+    "scheduleProposal" -> "clock"
     "form", "dialog" -> "comment"
     else -> null
 }

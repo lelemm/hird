@@ -20,7 +20,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import type { MeshToolCall, MeshToolResult } from "../providers/types.js";
 import { HUMAN_CONFIRMATION_TOOLS, TOOL_TIMEOUT_SECS, SERVER_INSTRUCTIONS, SERVER_NAME, meshTools, TOOL_NAMES } from "./tools.js";
 
-import { BRIDGE_DISCONNECTED, BRIDGE_MAGIC, readable } from "./link.js";
+import { BRIDGE_DISCONNECTED, BRIDGE_MAGIC, readable, toolContent } from "./link.js";
 
 export { BRIDGE_MAGIC, readable };
 
@@ -46,7 +46,7 @@ export function createMeshServer(call: ToolCaller, version = "1", iconAvailable 
     } catch (e) {
       result = { text: readable(e), isError: true };
     }
-    return { content: result.image ? [result.image] : [{ type: "text" as const, text: result.text }], ...(result.isError ? { isError: true } : {}) };
+    return { content: toolContent(result), ...(result.isError ? { isError: true } : {}) };
   });
   return mcp;
 }

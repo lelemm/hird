@@ -38,6 +38,12 @@ pub use ssh::*;
 
 /// Additional attach method names.
 pub mod names {
+    /// Hub → capable client after hello, and all attached clients on change.
+    pub const DIAGNOSTICS_CONFIG: &str = "hub/diagnostics/config";
+    /// Hub → capable client, one snapshot request.
+    pub const DIAGNOSTICS_REQUEST: &str = "hub/diagnostics/request";
+    /// Client → hub, a bounded snapshot after reattach or in answer to a request.
+    pub const DIAGNOSTICS_EVENTS: &str = "hub/diagnostics/events";
     /// Hub → window notification: a cached thread was rebuilt; re-read it from the cache.
     pub const THREAD_RESET: &str = "hub/thread/reset";
     /// Hub → window notification: the target list changed (added, renamed, removed,
@@ -50,6 +56,8 @@ pub mod names {
     /// Window → hub: find threads across every target in the cached index, by id or by a
     /// fuzzy title match, one page at a time ([`crate::find`]).
     pub const THREADS_FIND: &str = "hub/threads/find";
+    /// Window → hub `{ query, prefix?, target?, cursor? }`: full-text hits, backfill and missed targets.
+    pub const THREADS_FIND_TEXT: &str = "hub/threads/findText";
     /// Window → hub `{ id, target? }`: find a thread by id on every connected target (or one),
     /// asking each `hirdd` — which asks its harnesses — when no index has it
     /// (`thread/lookup`). Result: [`LookupResult`].
@@ -400,6 +408,9 @@ pub struct SettingsUpdateParams {
     /// Allow the Android client over Tailscale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailscale_attach: Option<bool>,
+    /// Allow client connection diagnostics uploads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic_telemetry: Option<bool>,
     /// Automatically settle threads after observing a newly merged pull request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_settle_on_pr_merge: Option<bool>,
@@ -630,12 +641,16 @@ pub struct ThreadView {
     /// Settled by the user, agent or merge monitor; independent of pin and mute.
     #[serde(default)]
     pub settled: bool,
+    /// "Tell me when it finishes" (P629): how the hub tells the user when the thread's turn
+    /// ends with nothing it started still running. On until the user turns it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_notice: Option<hird_protocol::attach::FinishNotice>,
 }
 
 impl ThreadView {
     /// Whether the entry says anything (an empty one is removed).
     pub fn is_empty(&self) -> bool {
-        !self.pinned && !self.muted && !self.dismissed && !self.unseen && !self.kept_as_thread && !self.settled && self.muted_until.is_none()
+        !self.pinned && !self.muted && !self.dismissed && !self.unseen && !self.kept_as_thread && !self.settled && self.muted_until.is_none() && self.finish_notice.is_none()
     }
 
     /// Kept by the user: the target's discovery caps must not cut it (`thread/keep`).
@@ -705,6 +720,9 @@ pub struct ViewSetParams {
     /// Settle or unsettle without changing the other preferences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled: Option<bool>,
+    /// Turn "Tell me when it finishes" on (`notify`, `call`) or off (`null`) (P629).
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub finish_notice: Option<Option<hird_protocol::attach::FinishNotice>>,
 }
 
 /// `hub/view/set` result.

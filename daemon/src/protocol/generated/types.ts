@@ -341,7 +341,7 @@ export interface AutomaticResolution {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type BackendKind = "daemon" | "sdk";
+export type BackendKind = "daemon" | "sdk" | "acp";
 
 /**
  * Whether `hirdd` found the harness's backend process (a daemon) already running or
@@ -356,7 +356,7 @@ export type BackendOrigin = "foundRunning" | "startedByHird";
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type BackendPreference = "auto" | "daemon" | "sdk";
+export type BackendPreference = "auto" | "daemon" | "sdk" | "acp";
 
 /**
  * One branch a new worktree can start from (`worktree/branches`, P613): a local branch
@@ -406,7 +406,22 @@ export type BrowserAction = ({
   kind: "press";
 } & BrowserPressParams) | ({
   kind: "eval";
-} & BrowserEvalParams);
+} & BrowserEvalParams) | ({
+  kind: "pointerClick";
+} & BrowserPointerClickParams) | ({
+  kind: "move";
+} & BrowserMoveParams) | ({
+  kind: "scroll";
+} & BrowserScrollParams) | ({
+  kind: "drag";
+} & BrowserDragParams);
+
+/**
+ * A mouse button.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type BrowserButton = "left" | "right" | "middle";
 
 /**
  * A request from the thread authenticated by hirdd.
@@ -451,7 +466,15 @@ export type BrowserCallResult = ({
   kind: "press";
 } & Empty) | ({
   kind: "eval";
-} & BrowserEvalResult);
+} & BrowserEvalResult) | ({
+  kind: "pointerClick";
+} & BrowserPointerResult) | ({
+  kind: "move";
+} & BrowserPointerResult) | ({
+  kind: "scroll";
+} & BrowserPointerResult) | ({
+  kind: "drag";
+} & BrowserPointerResult);
 
 /**
  * Click an element (snapshot reference or CSS selector) or a viewport point in CSS pixels.
@@ -508,6 +531,36 @@ export interface BrowserConsoleEntry {
 }
 
 /**
+ * Press a button at the first point, move through the rest with it held, release at the last.
+ */
+export interface BrowserDragParams {
+  /**
+   * Button; left when absent.
+   */
+  button?: BrowserButton | null;
+  /**
+   * Modifier keys held during the action.
+   */
+  modifiers?: BrowserModifier[] | null;
+  /**
+   * The picture the points refer to; refused if the page changed since.
+   */
+  observation?: string | null;
+  /**
+   * Return a new picture (JPEG, with its observation) after the action.
+   */
+  observe?: boolean | null;
+  /**
+   * Two or more points.
+   */
+  path: BrowserPoint[];
+  /**
+   * Opaque identifier scoped to the calling thread.
+   */
+  tab: string;
+}
+
+/**
  * Evaluate JavaScript in the page.
  */
 export interface BrowserEvalParams {
@@ -536,7 +589,14 @@ export interface BrowserEvalResult {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type BrowserHistory = "back" | "forward" | "reload";
+export type BrowserHistory = "back" | "forward" | "reload" | "stop";
+
+/**
+ * Encoding of a browser picture.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type BrowserImageFormat = "png" | "jpeg";
 
 /**
  * Read a tab’s bounded diagnostics buffer.
@@ -550,6 +610,43 @@ export interface BrowserLogParams {
    * Opaque identifier scoped to the calling thread.
    */
   tab: string;
+}
+
+/**
+ * A modifier key held during a pointer action.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type BrowserModifier = "alt" | "control" | "meta" | "shift";
+
+/**
+ * Move the pointer to a point (hover).
+ */
+export interface BrowserMoveParams {
+  /**
+   * Modifier keys held during the action.
+   */
+  modifiers?: BrowserModifier[] | null;
+  /**
+   * The picture the points refer to; refused if the page changed since.
+   */
+  observation?: string | null;
+  /**
+   * Return a new picture (JPEG, with its observation) after the action.
+   */
+  observe?: boolean | null;
+  /**
+   * Opaque identifier scoped to the calling thread.
+   */
+  tab: string;
+  /**
+   * Horizontal position.
+   */
+  x: number;
+  /**
+   * Vertical position.
+   */
+  y: number;
 }
 
 /**
@@ -611,6 +708,49 @@ export interface BrowserNetworkEntry {
 }
 
 /**
+ * The page state a picture was taken in. An action that names it is refused once the page
+ * navigated, resized or scrolled, instead of landing somewhere else.
+ */
+export interface BrowserObservation {
+  /**
+   * Size of the captured area in CSS pixels.
+   */
+  area: BrowserSize;
+  /**
+   * The main frame's document (changes on every cross-document navigation).
+   */
+  document: string;
+  /**
+   * Opaque identifier, scoped to the tab.
+   */
+  id: string;
+  /**
+   * The image's size in pixels; `image / area` is the scale.
+   */
+  image: BrowserSize;
+  /**
+   * Top left of the captured area, in viewport CSS pixels.
+   */
+  origin: BrowserPoint;
+  /**
+   * The visible page's scroll position in CSS pixels.
+   */
+  scroll: BrowserPoint;
+  /**
+   * The tab.
+   */
+  tab: string;
+  /**
+   * The page address when the picture was taken.
+   */
+  url: string;
+  /**
+   * The visible page's size in CSS pixels.
+   */
+  viewport: BrowserSize;
+}
+
+/**
  * Open a tab in the calling thread's browser area.
  */
 export interface BrowserOpenParams {
@@ -618,6 +758,110 @@ export interface BrowserOpenParams {
    * Address: a URL, `host:port`, or a bare port (`5173` means `http://localhost:5173/`).
    */
   url: string;
+}
+
+/**
+ * The answer to a `browserPermission` request.
+ */
+export interface BrowserPermissionAnswer {
+  /**
+   * Whether the user allowed it.
+   */
+  allow: boolean;
+}
+
+/**
+ * "An agent wants to use your browser" (P680): raised by `hirdd` when an agent's browser tool
+ * needs more than listing tabs in a paired browser profile on the thread's machine. The answer
+ * covers that thread and that profile until the user revokes it or forgets the profile.
+ */
+export interface BrowserPermissionRequest {
+  /**
+   * The browser's name ("Microsoft Edge").
+   */
+  browser: string;
+  /**
+   * The pairing of the profile asked for.
+   */
+  pairing: string;
+  /**
+   * The profile's name ("Work").
+   */
+  profile: string;
+  /**
+   * What the agent asked to do, as one plain line ("Open https://intranet/ in a new tab").
+   */
+  summary: string;
+}
+
+/**
+ * A point.
+ */
+export interface BrowserPoint {
+  /**
+   * Horizontal position.
+   */
+  x: number;
+  /**
+   * Vertical position.
+   */
+  y: number;
+}
+
+/**
+ * A click with a chosen button and count, on an element or at a point.
+ */
+export interface BrowserPointerClickParams {
+  /**
+   * Button; left when absent.
+   */
+  button?: BrowserButton | null;
+  /**
+   * 1 to 3 (double, triple click); 1 when absent.
+   */
+  count?: number | null;
+  /**
+   * Modifier keys held during the action.
+   */
+  modifiers?: BrowserModifier[] | null;
+  /**
+   * The picture the points refer to; refused if the page changed since.
+   */
+  observation?: string | null;
+  /**
+   * Return a new picture (JPEG, with its observation) after the action.
+   */
+  observe?: boolean | null;
+  /**
+   * Element reference from the latest snapshot.
+   */
+  ref?: string | null;
+  /**
+   * CSS selector; the first match is used.
+   */
+  selector?: string | null;
+  /**
+   * Opaque identifier scoped to the calling thread.
+   */
+  tab: string;
+  /**
+   * Horizontal position, with `y`.
+   */
+  x?: number | null;
+  /**
+   * Vertical position, with `x`.
+   */
+  y?: number | null;
+}
+
+/**
+ * A pointer action done, with the picture asked for by `observe`.
+ */
+export interface BrowserPointerResult {
+  /**
+   * The page after the action.
+   */
+  picture?: BrowserScreenshot | null;
 }
 
 /**
@@ -643,19 +887,31 @@ export interface BrowserPressParams {
 }
 
 /**
- * A PNG suitable for MCP image content.
+ * A picture suitable for MCP image content.
  */
 export interface BrowserScreenshot {
   /**
-   * Base64 encoded PNG.
+   * Base64 encoded image.
    */
   data: string;
+  /**
+   * Its encoding; PNG when absent (hosts that predate JPEG).
+   */
+  format?: BrowserImageFormat | null;
+  /**
+   * What the picture shows, so its pixels map to the page; absent from hosts that predate it.
+   */
+  observation?: BrowserObservation | null;
 }
 
 /**
  * Capture a tab or an element.
  */
 export interface BrowserScreenshotParams {
+  /**
+   * Image format; PNG when absent. JPEG is drawn at CSS size (one image pixel per CSS pixel).
+   */
+  format?: BrowserImageFormat | null;
   /**
    * CSS selector to capture.
    */
@@ -664,6 +920,58 @@ export interface BrowserScreenshotParams {
    * Opaque identifier scoped to the calling thread.
    */
   tab: string;
+}
+
+/**
+ * Turn the wheel over a point, by CSS pixels.
+ */
+export interface BrowserScrollParams {
+  /**
+   * Horizontal distance; positive scrolls right.
+   */
+  dx?: number;
+  /**
+   * Vertical distance; positive scrolls down.
+   */
+  dy?: number;
+  /**
+   * Modifier keys held during the action.
+   */
+  modifiers?: BrowserModifier[] | null;
+  /**
+   * The picture the points refer to; refused if the page changed since.
+   */
+  observation?: string | null;
+  /**
+   * Return a new picture (JPEG, with its observation) after the action.
+   */
+  observe?: boolean | null;
+  /**
+   * Opaque identifier scoped to the calling thread.
+   */
+  tab: string;
+  /**
+   * Horizontal position.
+   */
+  x: number;
+  /**
+   * Vertical position.
+   */
+  y: number;
+}
+
+/**
+ * A width and height.
+ */
+export interface BrowserSize {
+  /**
+   * Height.
+   */
+  height: number;
+  /**
+   * Width.
+   */
+  width: number;
 }
 
 /**
@@ -813,7 +1121,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "textSearch" | "worktrees" | "worktreeBase" | "targetBrowser" | "targetBrowserSuggest" | "projectDefaultTier" | "threadWake" | "schedules" | "scheduleForgeEvents" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -1044,6 +1352,84 @@ export interface CommandStopParams {
 }
 
 /**
+ * A bounded page of connection events, answered by the hub.
+ */
+export interface ConnectionDiagnosticsQuery {
+  /**
+   * Hub-local client number. Defaults to the most recent capable phone.
+   */
+  client?: number | null;
+  /**
+   * Continue toward older events.
+   */
+  cursor?: string | null;
+  /**
+   * Ask the connected phone for recent events before reading.
+   */
+  fresh?: boolean | null;
+  /**
+   * Page size (default 20, maximum 50).
+   */
+  limit?: number | null;
+}
+
+/**
+ * The hub's merged timeline, including retained events while offline.
+ */
+export interface ConnectionDiagnosticsReply {
+  /**
+   * Selected client, if any.
+   */
+  client?: number | null;
+  /**
+   * Available client numbers and capabilities.
+   */
+  clients: DiagnosticClient[];
+  /**
+   * Present when older events are available.
+   */
+  cursor?: string | null;
+  /**
+   * Whether collection is enabled.
+   */
+  enabled: boolean;
+  /**
+   * One page of events.
+   */
+  events: ConnectionEvent[];
+  /**
+   * Outcome of the requested read or refresh.
+   */
+  status: string;
+}
+
+/**
+ * A connection measurement with fixed codes and numeric payloads only.
+ */
+export interface ConnectionEvent {
+  /**
+   * Unix time in milliseconds.
+   */
+  atMs: number;
+  /**
+   * Secondary state code.
+   */
+  detail: number;
+  /**
+   * Allowlisted event code.
+   */
+  kind: string;
+  /**
+   * Phone or hub.
+   */
+  source: string;
+  /**
+   * Measurement or state code.
+   */
+  value: number;
+}
+
+/**
  * How full the context window is.
  */
 export interface ContextUsage {
@@ -1191,6 +1577,181 @@ export type DeliveryHandling = "steered" | "nextBoundary" | "interruptedAndDeliv
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
 export type DeltaField = "text" | "reasoning" | "output";
+
+/**
+ * The server's TLS certificate, as the probe saw it.
+ */
+export interface DesktopCertificate {
+  /**
+   * The DNS names it lists, if any.
+   */
+  dnsNames?: string[];
+  /**
+   * The subject's common name: for Windows, its computer name.
+   */
+  name?: string | null;
+  /**
+   * When it expires (RFC 3339), if it could be read.
+   */
+  notAfter?: string | null;
+  /**
+   * SHA-256 of the DER certificate, `AB:CD:…`.
+   */
+  sha256: string;
+}
+
+/**
+ * A candidate RDP server `tunnel/open` can reach from this target.
+ */
+export interface DesktopEndpoint {
+  /**
+   * Host name or address for `tunnel/open`.
+   */
+  host: string;
+  /**
+   * Whose desktop it is.
+   */
+  kind: DesktopEndpointKind;
+  /**
+   * SHA-256 of the desktop machine's identity (Windows' `MachineGuid`, or `/etc/machine-id`),
+   * so the hub can tell two targets reach the same machine (docs/18-desktop.md, P698).
+   */
+  machineId?: string | null;
+  /**
+   * TCP port for `tunnel/open`.
+   */
+  port: number;
+  probe: DesktopProbeResult;
+  protocol: DesktopProtocol;
+}
+
+/**
+ * Whose desktop the endpoint shows (P690).
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DesktopEndpointKind = "windowsHost" | "thisMachine" | "typed";
+
+/**
+ * `desktop/endpoints`: every candidate, probed; `reason` when there is none to try.
+ */
+export interface DesktopEndpointsResult {
+  endpoints: DesktopEndpoint[];
+  /**
+   * Entra join of the Windows host running the sign-in page, if known. Informational only.
+   */
+  entraJoined?: boolean | null;
+  reason?: string | null;
+}
+
+/**
+ * P693. The hub decides when the RDP server needs Entra and supplies that
+ * server's resource. The target hosts the page even for a different machine.
+ */
+export interface DesktopEntraSignInParams {
+  authority?: string | null;
+  loginHint?: string | null;
+  /**
+   * Public confirmation of the hub's ephemeral PoP key.
+   */
+  reqCnf: string;
+  resource: string;
+}
+
+/**
+ * Remove the per-user SDK cache and sign-in profiles, even after eligibility changes.
+ */
+export interface DesktopEntraSignInRemoveParams {
+  opId: OpId;
+}
+
+/**
+ * One sign-in only. Never persist or forward to the window.
+ */
+export interface DesktopEntraSignInResult {
+  aadNonce: string;
+  accessToken: string;
+  resource: string;
+}
+
+/**
+ * A way to sign in to an RDP server (P691, P692).
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DesktopMethod = "nla" | "entra" | "tls";
+
+/**
+ * The server's answer when offered one method alone.
+ */
+export interface DesktopMethodAnswer {
+  /**
+   * The server selected it.
+   */
+  accepted: boolean;
+  /**
+   * The RDP Negotiation Failure code when it refused (MS-RDPBCGR 2.2.1.2.2; 5 is
+   * `HYBRID_REQUIRED_BY_SERVER`).
+   */
+  failureCode?: number | null;
+  method: DesktopMethod;
+}
+
+/**
+ * `desktop/probe` params: the server to ask, as `tunnel/open` reaches it.
+ */
+export interface DesktopProbeParams {
+  host: string;
+  port: number;
+}
+
+/**
+ * What an endpoint is and what it accepts. Nothing was signed in to learn it.
+ */
+export interface DesktopProbeResult {
+  certificate?: DesktopCertificate | null;
+  /**
+   * One answer per method offered alone, when `reach` is `rdp`.
+   */
+  methods?: DesktopMethodAnswer[];
+  reach: DesktopReach;
+  /**
+   * What the user can do about it, when it is not usable.
+   */
+  reason?: string | null;
+}
+
+/**
+ * The remote desktop protocol an endpoint speaks. Only RDP exists; VNC would be a new value.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DesktopProtocol = "rdp";
+
+/**
+ * What answered at an endpoint.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DesktopReach = "rdp" | "notRdp" | "refused" | "timeout" | "unreachable";
+
+/**
+ * A client selectable without exposing its name or address.
+ */
+export interface DiagnosticClient {
+  /**
+   * Can supply phone events.
+   */
+  capable: boolean;
+  /**
+   * Hub-local number.
+   */
+  client: number;
+  /**
+   * Currently attached.
+   */
+  online: boolean;
+}
 
 /**
  * One section of a diagnostics report.
@@ -1717,7 +2278,7 @@ export type Epoch = number;
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type ErrorCode = "protocol_unsupported" | "provider_unavailable" | "store_change" | "needs_auth" | "capability_missing" | "thread_not_found" | "thread_in_use" | "turn_in_progress" | "turn_mismatch" | "outcome_unknown" | "upload_mismatch" | "upload_not_found" | "instance_not_found" | "model_unavailable" | "request_not_found" | "request_not_pending" | "limit_exceeded" | "policy_denied" | "target_unknown" | "target_offline" | "not_initialized" | "parse_error" | "invalid_request" | "method_not_found" | "connection_refused" | "no_window" | "invalid_params" | "internal_error";
+export type ErrorCode = "protocol_unsupported" | "entra_not_eligible" | "entra_policy_blocked" | "entra_needs_user" | "entra_authority" | "entra_cancelled" | "provider_unavailable" | "store_change" | "needs_auth" | "capability_missing" | "thread_not_found" | "thread_in_use" | "turn_in_progress" | "turn_mismatch" | "outcome_unknown" | "upload_mismatch" | "upload_not_found" | "instance_not_found" | "model_unavailable" | "request_not_found" | "request_not_pending" | "limit_exceeded" | "policy_denied" | "target_unknown" | "target_offline" | "not_initialized" | "parse_error" | "invalid_request" | "method_not_found" | "connection_refused" | "no_window" | "invalid_params" | "internal_error";
 
 /**
  * The error object: `code`, `message`, `data`. Frozen core.
@@ -1876,6 +2437,13 @@ export interface ForgeAccess {
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
 export type ForgeCapability = "prList" | "prGet" | "prCreate" | "prChecks" | "prRerun" | "prComments" | "prReply";
+
+/**
+ * The forge events a schedule can run on: a short fixed list (P627).
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ForgeEventKind = "checksFailed" | "reviewRequested" | "issueAssigned";
 
 /**
  * Which forge hosts a repository. Display only: branch on capabilities.
@@ -2095,6 +2663,21 @@ export interface ForgeRepo {
 }
 
 /**
+ * An event on the project's repository, read by `hirdd` through the forge login it already
+ * uses for pull-request badges, with no listener (under `scheduleForgeEvents`).
+ */
+export interface ForgeWhen {
+  /**
+   * The branch, for `checksFailed`.
+   */
+  branch?: string | null;
+  /**
+   * Which event.
+   */
+  event: ForgeEventKind;
+}
+
+/**
  * How a fork carries history.
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
@@ -2128,6 +2711,28 @@ export interface FormRequest {
    * Who asks (e.g. an MCP server name).
    */
   source?: string | null;
+}
+
+/**
+ * One `searchText` match: the newest matching item of one thread.
+ */
+export interface FoundTextInfo {
+  /**
+   * When it was said.
+   */
+  at: Timestamp;
+  /**
+   * What matched.
+   */
+  kind: TextHitKind;
+  /**
+   * Text around the match.
+   */
+  snippet: string;
+  /**
+   * The thread.
+   */
+  thread: MeshThreadInfo;
 }
 
 /**
@@ -2564,6 +3169,53 @@ export type HandoverState = "scheduled" | "exiting";
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
 export type HandoverWhen = "idle" | "now";
+
+/**
+ * What an instance offers to maintain, with the facts its buttons show. Present only when the
+ * matching capability is (`harnessSignIn`, `harnessUpdate`, `harnessDaemonRestart`); the UI
+ * branches on the capabilities, never on the provider kind.
+ */
+export interface HarnessMaintenance {
+  /**
+   * The version of the harness's command-line program, as the harness reports it.
+   */
+  cliVersion?: string | null;
+  /**
+   * The daemon version a restart would run.
+   */
+  daemonInstalled?: string | null;
+  /**
+   * The version of the daemon package the harness manages (what a daemon start runs).
+   */
+  daemonPackage?: string | null;
+  /**
+   * The version of the harness's daemon that is running now, when a restart would move it
+   * to a newer installed one (`daemon_installed`). Absent: nothing to restart onto.
+   */
+  daemonRunning?: string | null;
+  /**
+   * For `notInstalled`: how the harness says to install it. HIRD never installs one.
+   */
+  installHint?: string | null;
+  /**
+   * A newer version the harness itself says is available (its own update check). Absent
+   * when it says none or cannot tell; **Update…** is then offered without a version.
+   */
+  updateAvailable?: string | null;
+  /**
+   * What **Update…** would change, one step per part, in the order they run (owner,
+   * 2026-12-12: the CLI and the daemon's package on one click). A part that is already
+   * current is left out; empty: nothing to update, no button.
+   */
+  updateParts?: MaintenanceStep[];
+}
+
+/**
+ * The part of a harness a maintenance step acts on.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type HarnessPart = "cli" | "daemon";
 
 /**
  * A conversation the **harness itself** started for one of its own agents (D151): a Claude
@@ -3079,6 +3731,22 @@ export interface InstanceRateLimits {
 }
 
 /**
+ * A turn a restart would interrupt.
+ */
+export interface InterruptedTurn {
+  /**
+   * The thread is known to be in use elsewhere (another program drives it); otherwise the
+   * turn is HIRD's own.
+   */
+  elsewhere?: boolean;
+  threadId: ThreadId;
+  /**
+   * The thread's title, when it has one.
+   */
+  title?: string | null;
+}
+
+/**
  * One item of a turn: common fields plus the kind-specific body (flattened, so `kind` sits
  * next to `id` on the wire).
  *
@@ -3259,6 +3927,14 @@ export interface JournalPosition {
 }
 
 /**
+ * What `hirdd` does when a turn of the instance stops on its account's usage limit
+ * (P630), under the `limitReached` capability.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type LimitAction = "nothing" | "resumeAtReset";
+
+/**
  * `listModels`: the instances on the destination and their models.
  */
 export type ListModelsQuery = { [key: string]: unknown };
@@ -3315,6 +3991,52 @@ export interface ListThreadsReply {
    * How many threads matched in all, when the answer is paged.
    */
   total?: number | null;
+}
+
+/**
+ * One maintenance action, chosen by the user's click.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type MaintenanceAction = "signIn" | "update" | "restartDaemon";
+
+/**
+ * How a maintenance request ended.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type MaintenanceOutcomeKind = "needsConfirmation" | "done" | "failed" | "uncertain" | "signInStarted" | "notStarted";
+
+/**
+ * One recorded step of a maintenance action: one of the harness's own commands. An update may
+ * have two (the CLI, then the daemon's package); a step that fails or is uncertain stops the
+ * ones after it, which stay `notStarted`.
+ */
+export interface MaintenanceStep {
+  /**
+   * The command line, as shown to the user ("codex update").
+   */
+  command: string;
+  /**
+   * The version now, when known.
+   */
+  from?: string | null;
+  /**
+   * It may interrupt running work (a daemon package update): the confirmation lists the
+   * turns, as for a restart.
+   */
+  interruptsWork?: boolean;
+  /**
+   * In a result: how this step ended. Absent in a plan.
+   */
+  outcome?: MaintenanceOutcomeKind | null;
+  output?: string | null;
+  part: HarnessPart;
+  reason?: string | null;
+  /**
+   * The version it would bring, when the harness says.
+   */
+  to?: string | null;
 }
 
 /**
@@ -3775,8 +4497,12 @@ export type MeshQuery = ({
 } & ThreadStatesQuery) | ({
   tool: "findThreads";
 } & FindThreadsQuery) | ({
+  tool: "searchText";
+} & SearchTextQuery) | ({
   tool: "listTargets";
-} & ListTargetsQuery);
+} & ListTargetsQuery) | ({
+  tool: "connectionDiagnostics";
+} & ConnectionDiagnosticsQuery);
 
 /**
  * `mesh/query`. Sent by the source `hirdd` to the hub with `target` = destination; the hub
@@ -3820,8 +4546,12 @@ export type MeshQueryResult = ({
 } & ThreadStatesReply) | ({
   tool: "findThreads";
 } & FindThreadsReply) | ({
+  tool: "searchText";
+} & SearchTextReply) | ({
   tool: "listTargets";
-} & ListTargetsReply);
+} & ListTargetsReply) | ({
+  tool: "connectionDiagnostics";
+} & ConnectionDiagnosticsReply);
 
 /**
  * `mesh/receipt` (hub → source target): a relayed message moved on (for example it reached
@@ -4311,6 +5041,20 @@ export interface ModelInfo {
 }
 
 /**
+ * A target a search did not reach, and why.
+ */
+export interface NotSearched {
+  /**
+   * `offline`, `late`, `unsupported` (no `textSearch`), or `failed`.
+   */
+  reason: string;
+  /**
+   * The target's name.
+   */
+  target: TargetName;
+}
+
+/**
  * `notice`: out-of-band information.
  */
 export interface NoticeItem {
@@ -4587,6 +5331,12 @@ export interface Project {
    */
   crossTargetKey?: string | null;
   /**
+   * The permission tier the project's new threads start in (P628, proposed). Always sent by
+   * a `hirdd` that has the `projectDefaultTier` feature (`harnessDefault` when none is set);
+   * absent from an older one, which then offers no way to set it.
+   */
+  defaultTier?: ProjectDefaultTier | null;
+  /**
    * Whether `hirdd` discovers conversations HIRD did not start in this project (P428).
    * Always sent by a `hirdd` that has `project/setDiscovery`; absent from an older one,
    * which then offers no way to change it.
@@ -4672,6 +5422,15 @@ export interface ProjectCreateParams {
    */
   opId: OpId;
 }
+
+/**
+ * The permission tier a project's new threads start in (P628), by tier (P437) so that it
+ * reads the same for every provider. Never `fullAccess`: a mode that never asks is
+ * confirmed on one thread each time (D71, N37), so it cannot be a project's default.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ProjectDefaultTier = "harnessDefault" | "ask" | "auto";
 
 /**
  * `project/delete`. The folder and the threads are untouched; the threads fall back to an
@@ -4956,13 +5715,34 @@ export interface ProjectResolveResult {
 }
 
 /**
- * Result of `project/create`, `project/rename` and `project/setDiscovery`.
+ * Result of `project/create`, `project/rename`, `project/setDiscovery` and
+ * `project/setDefaultTier`.
  */
 export interface ProjectResult {
   /**
    * The project after the change.
    */
   project: Project;
+}
+
+/**
+ * `project/setDefaultTier` (P628, proposed; under the `projectDefaultTier` feature): the
+ * permission tier the project's new threads start in. HIRD answers no approval itself: the
+ * tier only picks the mode a new thread's harness runs in.
+ */
+export interface ProjectSetDefaultTierParams {
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The project.
+   */
+  projectId: ProjectId;
+  /**
+   * The tier; `harnessDefault` clears it. Anything else is refused.
+   */
+  tier: ProjectDefaultTier;
 }
 
 /**
@@ -5051,6 +5831,11 @@ export interface ProviderDescriptor {
    * Its kind. Display and diagnostics only — never branch on it.
    */
   kind: ProviderKind;
+  /**
+   * What the user can do to this instance's harness from Settings (P633, *Proposed*):
+   * sign in, update, restart its daemon. Present only with the matching capabilities.
+   */
+  maintenance?: HarnessMaintenance | null;
   /**
    * Models, fetched from the harness.
    */
@@ -5196,6 +5981,11 @@ export interface ProviderInstanceConfig {
    */
   name?: string | null;
   /**
+   * "When the limit is reached" (P630), under the `limitReached` capability. Absent:
+   * `nothing`.
+   */
+  onLimit?: LimitAction | null;
+  /**
    * "Trust folders HIRD works in" (D147): under the `folderTrust` capability, mark the
    * folder of a thread HIRD starts in a user's project as trusted in the harness. Absent:
    * on.
@@ -5211,6 +6001,75 @@ export interface ProviderInstanceListResult {
    * Every configured or implicit instance.
    */
   instances: ProviderInstanceConfig[];
+}
+
+/**
+ * `providerInstance/maintain`: run one maintenance action. Never sent by an agent, a schedule
+ * or a timer — only from a client, on the user's click.
+ */
+export interface ProviderInstanceMaintainParams {
+  action: MaintenanceAction;
+  /**
+   * The user saw the confirmation (what would be interrupted) and accepted it. Without it,
+   * an update or a restart answers `needsConfirmation` and runs nothing. A confirmed request
+   * carries a new operation id.
+   */
+  confirmed?: boolean;
+  instance: InstanceId;
+  opId: OpId;
+}
+
+/**
+ * The result of `providerInstance/maintain`.
+ */
+export interface ProviderInstanceMaintainResult {
+  /**
+   * `signInStarted`: the harness waits for a code the page shows, pasted back with
+   * `providerInstance/signInCode`.
+   */
+  acceptsCode?: boolean;
+  /**
+   * The command line that runs (or ran), as shown to the user ("codex update").
+   */
+  command?: string | null;
+  /**
+   * `needsConfirmation` for a restart, or an update with a step that `interruptsWork`: the
+   * turns it would interrupt, HIRD's own and those known to be in use elsewhere.
+   */
+  interrupts?: InterruptedTurn[];
+  outcome: MaintenanceOutcomeKind;
+  /**
+   * The last lines the command printed (no secrets: sign-in codes are not echoed back).
+   */
+  output?: string | null;
+  /**
+   * Why it failed, or why the outcome is uncertain.
+   */
+  reason?: string | null;
+  /**
+   * The steps, in order: in `needsConfirmation` what will run, in a result how each ended.
+   * The overall `outcome` is that of the last step that ran.
+   */
+  steps?: MaintenanceStep[];
+  /**
+   * `signInStarted`: the address to open in the client's browser.
+   */
+  url?: string | null;
+  /**
+   * `signInStarted`: a one-time code the user enters on that page (device sign-in).
+   */
+  userCode?: string | null;
+}
+
+/**
+ * `providerInstance/maintenance` (notification): a sign-in started by the user has ended.
+ * The instance is probed again, so its descriptor says whether it is signed in now.
+ */
+export interface ProviderInstanceMaintenanceParams {
+  action: MaintenanceAction;
+  instance: InstanceId;
+  outcome: MaintenanceOutcomeKind;
+  reason?: string | null;
 }
 
 /**
@@ -5247,6 +6106,16 @@ export interface ProviderInstanceSetModelEnabledParams {
    * The model ID advertised by this instance.
    */
   model: ModelId;
+  opId: OpId;
+}
+
+/**
+ * `providerInstance/signInCode`: the code the sign-in page showed, for a sign-in that asked
+ * for one (`acceptsCode`). Secret: never logged, never in a shared compression dictionary.
+ */
+export interface ProviderInstanceSignInCodeParams {
+  code: string;
+  instance: InstanceId;
   opId: OpId;
 }
 
@@ -5293,6 +6162,10 @@ export interface ProviderInstanceUpdateParams {
    * New name: absent = unchanged, `null` = remove the name.
    */
   name?: string | null;
+  /**
+   * New "When the limit is reached" choice (P630). `nothing` clears it.
+   */
+  onLimit?: LimitAction | null;
   /**
    * Operation id.
    */
@@ -5795,7 +6668,11 @@ export type RequestItem = ({
   requestKind: "dialog";
 } & DialogRequest) | ({
   requestKind: "meshPermission";
-} & MeshPermissionRequest));
+} & MeshPermissionRequest) | ({
+  requestKind: "scheduleProposal";
+} & ScheduleProposalRequest) | ({
+  requestKind: "browserPermission";
+} & BrowserPermissionRequest));
 
 /**
  * How a request was resolved.
@@ -5868,7 +6745,11 @@ export type RequestResponse = ({
   requestKind: "dialog";
 } & DialogAnswer) | ({
   requestKind: "meshPermission";
-} & MeshPermissionAnswer);
+} & MeshPermissionAnswer) | ({
+  requestKind: "scheduleProposal";
+} & ScheduleProposalAnswer) | ({
+  requestKind: "browserPermission";
+} & BrowserPermissionAnswer);
 
 /**
  * The state of a request item. Always exactly one.
@@ -5963,6 +6844,326 @@ export interface RunningCommand {
    * When the harness or HIRD first observed this process run.
    */
   observedAt: Timestamp;
+}
+
+/**
+ * A saved schedule.
+ */
+export interface Schedule {
+  /**
+   * When it was created.
+   */
+  createdAt: Timestamp;
+  /**
+   * What the user saved.
+   */
+  draft: ScheduleDraft;
+  /**
+   * The schedule.
+   */
+  id: ScheduleId;
+  /**
+   * When it next comes due; absent while paused.
+   */
+  nextRunAt?: Timestamp | null;
+  /**
+   * Paused: it does not come due until resumed.
+   */
+  paused?: boolean;
+  /**
+   * The agent's proposal it was saved from, if any.
+   */
+  proposal?: ScheduleProposalOrigin | null;
+  /**
+   * The most recent runs, newest first (bounded).
+   */
+  runs?: ScheduleRun[];
+  /**
+   * The thread a **Continue the same thread** schedule continues.
+   */
+  threadId?: ThreadId | null;
+}
+
+/**
+ * `schedule/changed` (notification): a schedule was saved, ran, paused, or deleted.
+ */
+export interface ScheduleChangedParams {
+  /**
+   * The deleted schedule.
+   */
+  deleted?: ScheduleId | null;
+  /**
+   * The schedule as now stored; absent when it was deleted.
+   */
+  schedule?: Schedule | null;
+}
+
+/**
+ * What the user saves: the new-thread draft with a *when* in front.
+ */
+export interface ScheduleDraft {
+  /**
+   * The folder its threads start in: the project's checkout or one of its worktrees.
+   */
+  cwd: TargetPath;
+  /**
+   * Effort.
+   */
+  effort?: EffortId | null;
+  /**
+   * The provider instance its threads run in.
+   */
+  instance: InstanceId;
+  /**
+   * Mode. Never a mode the instance marks as skipping approvals (N37): refused on save.
+   */
+  mode?: ModeId | null;
+  /**
+   * Model; the harness default when absent.
+   */
+  model?: ModelId | null;
+  /**
+   * The project, when the folder is a project's.
+   */
+  project?: ProjectId | null;
+  /**
+   * The prompt each run sends, as the user's own text.
+   */
+  prompt: string;
+  /**
+   * A new thread each run, or the same thread.
+   */
+  runMode: ScheduleRunMode;
+  /**
+   * Shown in the list; the first line of the prompt when empty.
+   */
+  title?: string;
+  /**
+   * When it runs.
+   */
+  when: ScheduleWhen;
+}
+
+/**
+ * A schedule on one target. Opaque, generated by `hirdd`.
+ */
+export type ScheduleId = string;
+
+/**
+ * `schedule/runNow` and `schedule/delete`.
+ */
+export interface ScheduleIdParams {
+  /**
+   * The schedule.
+   */
+  id: ScheduleId;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+}
+
+/**
+ * `schedule/list`: every schedule on the target.
+ */
+export interface ScheduleListResult {
+  /**
+   * The schedules.
+   */
+  schedules?: Schedule[];
+}
+
+/**
+ * Answer to a schedule proposal.
+ */
+export interface ScheduleProposalAnswer {
+  /**
+   * Save or dismiss.
+   */
+  decision: ScheduleProposalDecision;
+  /**
+   * The schedule as the user edited it (**Edit…**); the proposed one when absent. Ignored
+   * with `dismiss`.
+   */
+  draft?: ScheduleDraft | null;
+  /**
+   * The schedule saved, filled by `hirdd` when it records the answer.
+   */
+  scheduleId?: ScheduleId | null;
+}
+
+/**
+ * The user's answer to a schedule proposal.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ScheduleProposalDecision = "save" | "dismiss";
+
+/**
+ * Where a schedule came from when an agent proposed it (`propose_schedule`): the proposing
+ * thread, stamped by `hirdd` from the tool call's ticket, and the request the user answered.
+ */
+export interface ScheduleProposalOrigin {
+  /**
+   * The proposal request in that thread.
+   */
+  requestId: RequestId;
+  /**
+   * The thread that proposed it.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * A schedule an agent proposes to the user (`propose_schedule`, a `scheduleProposal` request).
+ * Nothing runs until the user saves it.
+ */
+export interface ScheduleProposalRequest {
+  /**
+   * The schedule as proposed: the *when* (in the hub's user time), the prompt, and the
+   * proposing thread's instance, folder, model, effort and mode. With `sameThread` the
+   * schedule continues the proposing thread.
+   */
+  draft: ScheduleDraft;
+}
+
+/**
+ * Result of `schedule/save`, `schedule/setPaused` and `schedule/runNow`.
+ */
+export interface ScheduleResult {
+  /**
+   * The schedule as stored.
+   */
+  schedule: Schedule;
+}
+
+/**
+ * One time a schedule came due, or the user chose **Run now**.
+ */
+export interface ScheduleRun {
+  /**
+   * When.
+   */
+  at: Timestamp;
+  /**
+   * The user chose **Run now**.
+   */
+  manual?: boolean;
+  /**
+   * Why it failed or was skipped, in words.
+   */
+  message?: string | null;
+  /**
+   * What happened.
+   */
+  outcome: ScheduleRunOutcome;
+  /**
+   * The thread it started or continued.
+   */
+  threadId?: ThreadId | null;
+}
+
+/**
+ * Whether each run starts a thread or continues the schedule's thread.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ScheduleRunMode = "newThread" | "sameThread";
+
+/**
+ * What happened when a schedule came due.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ScheduleRunOutcome = "started" | "skipped" | "failed";
+
+/**
+ * `schedule/save`: create a schedule, or replace an existing one's draft.
+ */
+export interface ScheduleSaveParams {
+  /**
+   * What to save.
+   */
+  draft: ScheduleDraft;
+  /**
+   * The schedule to change; absent: a new one.
+   */
+  id?: ScheduleId | null;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+}
+
+/**
+ * `schedule/setPaused`: **Pause** or **Resume**.
+ */
+export interface ScheduleSetPausedParams {
+  /**
+   * The schedule.
+   */
+  id: ScheduleId;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * Paused or not.
+   */
+  paused: boolean;
+}
+
+/**
+ * When a schedule runs. A short fixed list; there is no rule builder.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ScheduleWhen = ({
+  type: "weekly";
+} & WeeklyWhen) | ({
+  type: "forge";
+} & ForgeWhen);
+
+/**
+ * `searchText`: search what was said in threads across every target that announces
+ * `textSearch` (P631). Answered by the hub, which asks each connected target with a deadline;
+ * the query's `target` is ignored. Pages are small: at most ten threads and 4 KiB of snippets.
+ */
+export interface SearchTextQuery {
+  /**
+   * The cursor of a previous page.
+   */
+  cursor?: string | null;
+  /**
+   * Only threads of this target.
+   */
+  onlyTarget?: TargetId | null;
+  /**
+   * Treat the last word as a prefix (at least four letters).
+   */
+  prefix?: boolean;
+  /**
+   * Words to find (required; never read as query syntax).
+   */
+  query: string;
+}
+
+/**
+ * `searchText` reply: one page, newest first.
+ */
+export interface SearchTextReply {
+  /**
+   * The next page, when there is one.
+   */
+  cursor?: string | null;
+  /**
+   * Targets that were not searched (offline, late, or without `textSearch`), with why.
+   */
+  notSearched?: NotSearched[] | null;
+  /**
+   * This page.
+   */
+  results: FoundTextInfo[];
 }
 
 /**
@@ -6356,6 +7557,744 @@ export type Support = "supported" | "unsupported" | "unknown";
 export type SyncToken = string;
 
 /**
+ * One Chromium-family browser on the target.
+ */
+export interface TargetBrowser {
+  /**
+   * `hirdd` found the browser's program, so it can open a profile that is not running.
+   */
+  canOpen: boolean;
+  /**
+   * Stable id (`edge`, `chrome`, `chromium`, `brave`, …); `other` gathers paired profiles of
+   * a browser `hirdd` does not know.
+   */
+  id: string;
+  /**
+   * Display name.
+   */
+  name: string;
+  /**
+   * Profiles, in the browser's own order.
+   */
+  profiles: TargetBrowserProfile[];
+  /**
+   * `windows` when a WSL target lists the Windows side's browser.
+   */
+  side?: string | null;
+}
+
+/**
+ * Take control of a cast tab from its agent, or hand it back (P735).
+ */
+export interface TargetBrowserAgentControlParams {
+  /**
+   * The cast showing the tab.
+   */
+  cast: string;
+  /**
+   * `true` takes control (the agent's action in flight is stopped, its input refused);
+   * `false` hands it back.
+   */
+  take: boolean;
+}
+
+/**
+ * An agent's use of a cast tab.
+ */
+export interface TargetBrowserAgentState {
+  /**
+   * The agent's cursor, for the client to draw, when it is not already in the frames (the
+   * cast is on stills, or the browser could not draw it). Absent: nothing to draw.
+   */
+  cursor?: TargetBrowserCursor | null;
+  /**
+   * An agent is acting on the tab, or did in the last seconds.
+   */
+  driving: boolean;
+  /**
+   * The user took control: the agent's input on this tab is refused until handed back.
+   */
+  userControl: boolean;
+}
+
+/**
+ * Start casting a tab to this client. One cast per tab: a new one ends the previous (its client
+ * gets `targetBrowser/castState` with `ended`).
+ */
+export interface TargetBrowserCastParams {
+  /**
+   * The client's own id for this cast, unique on its hub connection; the hub sends this cast's
+   * frames to that client only.
+   */
+  cast: string;
+  /**
+   * The tab, from the thread's tabs.
+   */
+  tab: string;
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+  /**
+   * The client's view.
+   */
+  viewport: TargetBrowserViewport;
+}
+
+/**
+ * Identify a cast.
+ */
+export interface TargetBrowserCastRef {
+  /**
+   * The cast.
+   */
+  cast: string;
+}
+
+/**
+ * What changed about a cast, for its client only.
+ */
+export interface TargetBrowserCastState {
+  /**
+   * An agent's use of this tab (P735), whole each time it is sent. Absent from a `hirdd` that
+   * predates it; its presence is what lets the client offer **Take control**.
+   */
+  agent?: TargetBrowserAgentState | null;
+  /**
+   * The cast.
+   */
+  cast: string;
+  /**
+   * An editable element has focus in the page: the client opens its keyboard.
+   */
+  editable?: boolean | null;
+  /**
+   * The cast ended, and why, in words (the tab closed, another device took it, the profile
+   * disconnected, the user pressed Cancel on the browser's bar).
+   */
+  ended?: string | null;
+  /**
+   * A load is in progress.
+   */
+  loading?: boolean | null;
+  /**
+   * A nonterminal status message from HIRD for the person viewing the cast.
+   */
+  notice?: string | null;
+  /**
+   * The window on the target is covered or minimized: no frames come until it is shown
+   * (P634). `false` when frames come again.
+   */
+  stalled?: boolean | null;
+  /**
+   * The page's title.
+   */
+  title?: string | null;
+  /**
+   * The page's address.
+   */
+  url?: string | null;
+}
+
+/**
+ * Where the agent's cursor is, in the page's CSS pixels.
+ */
+export interface TargetBrowserCursor {
+  /**
+   * A button is held.
+   */
+  pressed: boolean;
+  /**
+   * Horizontal position.
+   */
+  x: number;
+  /**
+   * Vertical position.
+   */
+  y: number;
+}
+
+/**
+ * Whether HIRD's extension is installed in a profile, as `hirdd` read it from the
+ * profile's own preferences.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type TargetBrowserExtension = "installed" | "missing";
+
+/**
+ * One frame of a cast tab (bulk class; never journaled or cached).
+ */
+export interface TargetBrowserFrame {
+  /**
+   * The cast.
+   */
+  cast: string;
+  /**
+   * Base64 JPEG of the whole visible page.
+   */
+  data: string;
+  /**
+   * The frame's size in pixels.
+   */
+  height: number;
+  /**
+   * Increasing per cast.
+   */
+  seq: number;
+  /**
+   * The frame's size in pixels.
+   */
+  width: number;
+}
+
+/**
+ * The client has drawn a frame: the next may be sent. One frame is in flight at a time.
+ */
+export interface TargetBrowserFrameAckParams {
+  /**
+   * The cast.
+   */
+  cast: string;
+  /**
+   * The frame's sequence number.
+   */
+  seq: number;
+}
+
+/**
+ * A thread whose agents the user allowed to use a profile (P680): until revoked, or until the
+ * profile is forgotten.
+ */
+export interface TargetBrowserGrant {
+  /**
+   * When the user allowed it, in milliseconds since the epoch.
+   */
+  grantedAt: number;
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * One input sample, as the client captured it: `kind` names the field that holds it.
+ */
+export interface TargetBrowserInput {
+  /**
+   * A key.
+   */
+  key?: TargetBrowserKey | null;
+  /**
+   * Which field holds the sample.
+   */
+  kind: TargetBrowserInputKind;
+  /**
+   * A mouse sample.
+   */
+  mouse?: TargetBrowserMouse | null;
+  /**
+   * Text.
+   */
+  text?: TargetBrowserText | null;
+  /**
+   * A touch sample.
+   */
+  touch?: TargetBrowserTouch | null;
+}
+
+/**
+ * Which kind of input a sample is.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type TargetBrowserInputKind = "mouse" | "touch" | "key" | "text";
+
+/**
+ * Input for a cast tab. Samples of one display frame may share a message; `hirdd` replays them at
+ * their captured spacing after a short playout delay and drops pointer movements that went stale
+ * in a stall, so a page never receives a burst (P625).
+ */
+export interface TargetBrowserInputParams {
+  /**
+   * The cast.
+   */
+  cast: string;
+  /**
+   * Samples, oldest first.
+   */
+  samples: TargetBrowserInput[];
+  /**
+   * The client's view, when it changed: the page lays out for the client that last
+   * interacted.
+   */
+  viewport?: TargetBrowserViewport | null;
+}
+
+/**
+ * A key press or release, in DOM terms.
+ */
+export interface TargetBrowserKey {
+  /**
+   * DOM `code`.
+   */
+  code: string;
+  /**
+   * Pressed (`true`) or released.
+   */
+  down: boolean;
+  /**
+   * DOM `key`.
+   */
+  key: string;
+  /**
+   * Windows virtual-key code.
+   */
+  keyCode: number;
+  /**
+   * Modifier mask.
+   */
+  modifiers?: number;
+  /**
+   * Capture time in the client's milliseconds.
+   */
+  t: number;
+}
+
+/**
+ * Result of `targetBrowser/list`, and the body of `targetBrowser/changed`.
+ */
+export interface TargetBrowserListResult {
+  /**
+   * Browsers found on the target (for a WSL target, on the Windows side).
+   */
+  browsers: TargetBrowser[];
+  /**
+   * The extension ids `hirdd` accepts.
+   */
+  extensionIds: string[];
+  /**
+   * The loopback listener.
+   */
+  listener: TargetBrowserListener;
+}
+
+/**
+ * The loopback listener the extension dials (P638).
+ */
+export interface TargetBrowserListener {
+  /**
+   * Why it could not listen, in words.
+   */
+  error?: string | null;
+  /**
+   * Listening on 127.0.0.1 (and ::1 where the machine has it). Off while nothing is paired
+   * and no pairing code is waiting.
+   */
+  listening: boolean;
+  /**
+   * The port, once one was chosen.
+   */
+  port?: number | null;
+}
+
+/**
+ * A mouse sample.
+ */
+export interface TargetBrowserMouse {
+  /**
+   * `left`, `middle` or `right` for `down` and `up`.
+   */
+  button?: string | null;
+  /**
+   * Buttons held, as a DOM `buttons` mask.
+   */
+  buttons?: number;
+  /**
+   * 1 for a click, 2 for a double click.
+   */
+  clickCount?: number;
+  /**
+   * Wheel deltas in CSS pixels.
+   */
+  deltaX?: number;
+  /**
+   * Wheel deltas in CSS pixels.
+   */
+  deltaY?: number;
+  /**
+   * What happened.
+   */
+  kind: TargetBrowserPointerKind;
+  /**
+   * Modifier mask: 1 Alt, 2 Control, 4 Meta, 8 Shift.
+   */
+  modifiers?: number;
+  /**
+   * When the client captured it, in its own milliseconds; only differences matter.
+   */
+  t: number;
+  /**
+   * X in CSS pixels.
+   */
+  x: number;
+  /**
+   * Y in CSS pixels.
+   */
+  y: number;
+}
+
+/**
+ * Open a profile that is not running: `hirdd` starts the browser with that profile and no
+ * other switch, and its extension connects by itself.
+ */
+export interface TargetBrowserOpenParams {
+  /**
+   * The browser's id from `targetBrowser/list`.
+   */
+  browser: string;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The profile's folder name.
+   */
+  profileDir: string;
+}
+
+/**
+ * Start pairing a profile: `hirdd` issues a one-time code the user enters in the extension.
+ */
+export interface TargetBrowserPairParams {
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+}
+
+/**
+ * A one-time pairing code.
+ */
+export interface TargetBrowserPairResult {
+  /**
+   * The code to enter in the extension; it carries the port and a one-time secret.
+   */
+  code: string;
+  /**
+   * When it stops being accepted, in milliseconds since the epoch.
+   */
+  expiresAt: number;
+}
+
+/**
+ * A profile's pairing with this `hirdd`.
+ */
+export interface TargetBrowserPairing {
+  /**
+   * The browser's own name and version, as the extension last announced them.
+   */
+  browserVersion?: string | null;
+  /**
+   * The extension's version, as it last announced itself.
+   */
+  extensionVersion?: string | null;
+  /**
+   * The threads whose agents the user allowed to use this profile (P680).
+   */
+  grants?: TargetBrowserGrant[];
+  /**
+   * The pairing's id, for `targetBrowser/unpair` and `targetBrowser/revoke`.
+   */
+  id: string;
+  /**
+   * When the profile was paired, in milliseconds since the epoch.
+   */
+  pairedAt: number;
+}
+
+/**
+ * What made a pointer sample.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type TargetBrowserPointerKind = "down" | "move" | "up" | "wheel" | "cancel";
+
+/**
+ * One profile of a browser on the target.
+ */
+export interface TargetBrowserProfile {
+  /**
+   * The profile's extension is connected to `hirdd` now.
+   */
+  connected: boolean;
+  /**
+   * The profile's folder name inside the browser's data folder (`Default`, `Profile 1`);
+   * empty for a paired profile `hirdd` could not place.
+   */
+  dir: string;
+  /**
+   * Whether the extension is installed in it.
+   */
+  extension: TargetBrowserExtension;
+  /**
+   * The profile's name as the browser shows it.
+   */
+  name: string;
+  /**
+   * Its pairing, when it has one.
+   */
+  pairing?: TargetBrowserPairing | null;
+}
+
+/**
+ * Take back a thread's permission to use a paired profile (P680). Its agents are asked again
+ * the next time they need more than the list of tabs.
+ */
+export interface TargetBrowserRevokeParams {
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The pairing.
+   */
+  pairing: string;
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * The address field of a thread's target tab asks for suggestions while the user types
+ * (`targetBrowser/suggest`, P737). Answered to the asking client only; never journaled.
+ */
+export interface TargetBrowserSuggestParams {
+  /**
+   * The tab whose address is edited; absent for a new tab (the thread's chosen profile).
+   */
+  tab?: string | null;
+  /**
+   * What the user has typed so far.
+   */
+  text: string;
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * Suggestions for an address field, best first, at most a handful.
+ */
+export interface TargetBrowserSuggestResult {
+  /**
+   * Best first.
+   */
+  suggestions: TargetBrowserSuggestion[];
+  /**
+   * The text they answer.
+   */
+  text: string;
+}
+
+/**
+ * One suggested address.
+ */
+export interface TargetBrowserSuggestion {
+  /**
+   * The page's title, when known.
+   */
+  title?: string;
+  /**
+   * The address.
+   */
+  url: string;
+}
+
+/**
+ * The user's own action on a thread's target tabs: `open`, `close` or `navigate` (the same
+ * shapes as an agent's `browser/call` actions). It does not wait for the page to load.
+ */
+export interface TargetBrowserTabParams {
+  /**
+   * `open`, `close` or `navigate`.
+   */
+  action: BrowserAction;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * Text the client's keyboard or IME produced.
+ */
+export interface TargetBrowserText {
+  /**
+   * An IME composition still being edited (replaced by the next one, or by `text`).
+   */
+  composing?: boolean;
+  /**
+   * Capture time in the client's milliseconds.
+   */
+  t: number;
+  /**
+   * Inserted text.
+   */
+  text: string;
+}
+
+/**
+ * Identify a thread.
+ */
+export interface TargetBrowserThreadParams {
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * A thread's browser on the target: the paired profile it uses and its tabs, which are also its
+ * agents' tabs. Result of `targetBrowser/tabs`, `targetBrowser/use` and `targetBrowser/tab`, and
+ * the body of `targetBrowser/tabsChanged`.
+ */
+export interface TargetBrowserThreadState {
+  /**
+   * The chosen profile is connected, or, without a choice, any tab is connected.
+   */
+  connected: boolean;
+  /**
+   * Tab names whose own profile is connected. Older daemons only report `connected`.
+   */
+  connectedTabs?: string[] | null;
+  /**
+   * The pairing chosen by the user. Agents may have tabs before that choice.
+   */
+  pairing?: string | null;
+  /**
+   * Agents' browser calls for this thread go to a paired profile here, though the user may
+   * not have chosen one (P746): it drives tabs there, or a profile is connected and the user
+   * has not chosen the device's browser. Clients offer **Use this device's browser instead**.
+   * Absent from older daemons.
+   */
+  servesAgents?: boolean | null;
+  /**
+   * The thread's tabs there, oldest first.
+   */
+  tabs: BrowserTab[];
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * A touch sample: every finger still down.
+ */
+export interface TargetBrowserTouch {
+  /**
+   * `down` (a finger started), `move`, `up` (a finger lifted) or `cancel`.
+   */
+  kind: TargetBrowserPointerKind;
+  /**
+   * Modifier mask.
+   */
+  modifiers?: number;
+  /**
+   * The fingers on the screen after this change (none after the last `up`).
+   */
+  points: TargetBrowserTouchPoint[];
+  /**
+   * Capture time in the client's milliseconds.
+   */
+  t: number;
+}
+
+/**
+ * One touch point, in CSS pixels of the viewport.
+ */
+export interface TargetBrowserTouchPoint {
+  /**
+   * Stable while the finger is down.
+   */
+  id: number;
+  /**
+   * X in CSS pixels.
+   */
+  x: number;
+  /**
+   * Y in CSS pixels.
+   */
+  y: number;
+}
+
+/**
+ * Forget a pairing; its extension is disconnected and must be paired again.
+ */
+export interface TargetBrowserUnpairParams {
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The pairing.
+   */
+  pairing: string;
+}
+
+/**
+ * Make a thread use a paired profile for its browser, or stop (`pairing` absent). Stopping
+ * closes the thread's tabs there, as a host handoff closes a host's tabs (P444).
+ */
+export interface TargetBrowserUseParams {
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The pairing; absent to stop.
+   */
+  pairing?: string | null;
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * The client's view of a cast tab, in CSS pixels.
+ */
+export interface TargetBrowserViewport {
+  /**
+   * Height in CSS pixels.
+   */
+  height: number;
+  /**
+   * Lay the page out as on a phone (meta viewport honoured).
+   */
+  mobile: boolean;
+  /**
+   * Device pixels per CSS pixel on the client.
+   */
+  scale: number;
+  /**
+   * The client is touched: the page gets touch emulation (`maxTouchPoints`, `pointer: coarse`).
+   */
+  touch: boolean;
+  /**
+   * Width in CSS pixels.
+   */
+  width: number;
+}
+
+/**
  * One target in a `listTargets` reply.
  */
 export interface TargetCount {
@@ -6684,6 +8623,57 @@ export interface TerminalTitleParams {
 }
 
 /**
+ * One hit: the newest matching item of one thread.
+ */
+export interface TextHit {
+  /**
+   * When the item was said.
+   */
+  at: Timestamp;
+  /**
+   * The matching item, when it is one (absent for a title).
+   */
+  item?: ItemId | null;
+  /**
+   * What matched.
+   */
+  kind: TextHitKind;
+  /**
+   * The matched words in `snippet`.
+   */
+  ranges?: TextRange[];
+  /**
+   * About 200 bytes of text around the first match, cut on character boundaries.
+   */
+  snippet: string;
+  /**
+   * The thread.
+   */
+  thread: ThreadId;
+}
+
+/**
+ * What kind of item matched.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type TextHitKind = "title" | "user" | "agent" | "agentToAgent" | "plan";
+
+/**
+ * How far the index has got through older history (the backfill, P666).
+ */
+export interface TextIndexProgress {
+  /**
+   * Threads whose whole history is indexed.
+   */
+  indexed: number;
+  /**
+   * Threads the target knows.
+   */
+  threads: number;
+}
+
+/**
  * Plain text.
  */
 export interface TextPart {
@@ -6702,6 +8692,20 @@ export interface TextPart {
 }
 
 /**
+ * A matched span of a snippet, in UTF-8 bytes: `start` inclusive, `end` exclusive.
+ */
+export interface TextRange {
+  /**
+   * One past the last byte.
+   */
+  end: number;
+  /**
+   * First byte.
+   */
+  start: number;
+}
+
+/**
  * What a text part of a message is, when it is not text the user typed. Set by `hirdd`
  * when it splits a stored or streamed message along the harness's own markup
  * (docs/03-protocol.md#input-parts); a client never sends it.
@@ -6709,6 +8713,61 @@ export interface TextPart {
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
 export type TextRole = "pasted" | "command" | "context";
+
+/**
+ * `search/text` params.
+ */
+export interface TextSearchParams {
+  /**
+   * The cursor of the previous page (opaque).
+   */
+  cursor?: string | null;
+  /**
+   * Stop after this many milliseconds and answer with what was found (`complete: false`).
+   */
+  deadlineMs?: number | null;
+  /**
+   * At most this many bytes of snippets (default [`TEXT_SEARCH_BYTES_DEFAULT`], largest
+   * [`TEXT_SEARCH_BYTES_MAX`]).
+   */
+  maxBytes?: number | null;
+  /**
+   * At most this many threads (default and largest: [`TEXT_SEARCH_THREADS_MAX`]).
+   */
+  maxThreads?: number | null;
+  /**
+   * Expand the last word as a prefix, when it has at least [`TEXT_SEARCH_PREFIX_MIN`]
+   * letters. Clients set it only after typing pauses for [`TEXT_SEARCH_DEBOUNCE_MS`].
+   */
+  prefix?: boolean;
+  /**
+   * The user's words, at most [`TEXT_SEARCH_QUERY_MAX`] bytes. Never read as query syntax:
+   * the target splits it into words, quotes each one and joins them with AND.
+   */
+  query: string;
+}
+
+/**
+ * `search/text` result: one page.
+ */
+export interface TextSearchResult {
+  /**
+   * Present while older history is still being indexed: results may be missing from it.
+   */
+  backfill?: TextIndexProgress | null;
+  /**
+   * Every match was examined (no cursor, deadline not reached).
+   */
+  complete?: boolean;
+  /**
+   * The next page, when more may exist.
+   */
+  cursor?: string | null;
+  /**
+   * Newest first, at most one per thread.
+   */
+  hits: TextHit[];
+}
 
 /**
  * Window appearance operation from a ticket-authenticated thread.
@@ -8043,6 +10102,10 @@ export interface ThreadSummary {
    */
   runningCommands?: RunningCommand[] | null;
   /**
+   * The schedule that started this thread, or that continues it (P627).
+   */
+  schedule?: ScheduleId | null;
+  /**
    * The agent that started this thread, possibly on another target.
    */
   spawnedBy?: Address | null;
@@ -8239,6 +10302,10 @@ export interface ThreadWake {
    * The due wake is waiting for the thread to accept a new turn.
    */
   queued?: boolean;
+  /**
+   * Why HIRD wakes the thread. Absent: the thread asked for it (`wake_me_in`).
+   */
+  reason?: WakeReason | null;
   /**
    * Wakes still to run.
    */
@@ -8487,6 +10554,10 @@ export interface TunnelOpenParams {
    * Bytes granted to the peer for this direction.
    */
   initialCredit: number;
+  /**
+   * Keep this tunnel's data outside link compression in both directions (P697).
+   */
+  opaque?: boolean;
   /**
    * Target TCP port.
    */
@@ -9220,6 +11291,36 @@ export interface WaitTarget {
    * Its live state.
    */
   state: ThreadState;
+}
+
+/**
+ * Why a schedule wakes its thread, when it was not the thread's own `wake_me_in`.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type WakeReason = "limitReset";
+
+/**
+ * Days and an hour: "Weekdays 08:00".
+ */
+export interface WeeklyWhen {
+  /**
+   * ISO weekdays it runs on, 1 (Monday) through 7 (Sunday). Not empty.
+   */
+  days: number[];
+  /**
+   * Hour of the day, 0–23.
+   */
+  hour: number;
+  /**
+   * Minute of the hour, 0–59.
+   */
+  minute: number;
+  /**
+   * The IANA time zone the hour is in: the hub's user time when the schedule was saved, so
+   * the target can fire it with the hub away.
+   */
+  timeZone: string;
 }
 
 /**

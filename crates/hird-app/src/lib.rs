@@ -40,6 +40,8 @@ mod ssh_hub;
 #[cfg(feature = "hub")]
 mod device_drafts;
 #[cfg(feature = "hub")]
+mod teams_consent;
+#[cfg(feature = "hub")]
 pub mod wsl_service;
 #[cfg(feature = "hub")]
 mod wsl_update;
@@ -85,6 +87,9 @@ mod mermaid;
 mod messages;
 mod nav;
 mod pr_ui;
+mod schedules_ui;
+mod desktop_ui;
+mod desktop_frame;
 mod screenshot;
 mod seltext;
 mod settings;

@@ -32,6 +32,12 @@ import type {
   DaemonHandoverParams,
   DaemonHandoverResult,
   DaemonStatusResult,
+  DesktopEndpointsResult,
+  DesktopEntraSignInParams,
+  DesktopEntraSignInRemoveParams,
+  DesktopEntraSignInResult,
+  DesktopProbeParams,
+  DesktopProbeResult,
   DiagnosticsGetResult,
   DialogCloseParams,
   DialogOpenParams,
@@ -122,12 +128,17 @@ import type {
   ProjectResolveParams,
   ProjectResolveResult,
   ProjectResult,
+  ProjectSetDefaultTierParams,
   ProjectSetDiscoveryParams,
   ProviderInstanceAddParams,
   ProviderInstanceListResult,
+  ProviderInstanceMaintainParams,
+  ProviderInstanceMaintainResult,
+  ProviderInstanceMaintenanceParams,
   ProviderInstanceRemoveParams,
   ProviderInstanceResult,
   ProviderInstanceSetModelEnabledParams,
+  ProviderInstanceSignInCodeParams,
   ProviderInstanceUpdateParams,
   ProviderListResult,
   ProviderRateLimitsParams,
@@ -136,9 +147,34 @@ import type {
   ProviderUpdatedParams,
   RequestDismissParams,
   RequestRespondParams,
+  ScheduleChangedParams,
+  ScheduleIdParams,
+  ScheduleListResult,
+  ScheduleResult,
+  ScheduleSaveParams,
+  ScheduleSetPausedParams,
   SkillsListParams,
   SkillsListResult,
   StreamCreditParams,
+  TargetBrowserAgentControlParams,
+  TargetBrowserCastParams,
+  TargetBrowserCastRef,
+  TargetBrowserCastState,
+  TargetBrowserFrame,
+  TargetBrowserFrameAckParams,
+  TargetBrowserInputParams,
+  TargetBrowserListResult,
+  TargetBrowserOpenParams,
+  TargetBrowserPairParams,
+  TargetBrowserPairResult,
+  TargetBrowserRevokeParams,
+  TargetBrowserSuggestParams,
+  TargetBrowserSuggestResult,
+  TargetBrowserTabParams,
+  TargetBrowserThreadParams,
+  TargetBrowserThreadState,
+  TargetBrowserUnpairParams,
+  TargetBrowserUseParams,
   TargetTelemetry,
   TerminalAttachParams,
   TerminalAttachResult,
@@ -153,6 +189,8 @@ import type {
   TerminalResizeParams,
   TerminalShellsResult,
   TerminalTitleParams,
+  TextSearchParams,
+  TextSearchResult,
   ThemeCallParams,
   ThemeCallResult,
   ThreadAckParams,
@@ -287,6 +325,8 @@ export const METHODS = {
   PROVIDER_MODEL_BEST_USE_SET: "provider/modelBestUse/set",
   PROVIDER_INSTANCE_LIST: "providerInstance/list",
   PROVIDER_INSTANCE_SET_MODEL_ENABLED: "providerInstance/setModelEnabled",
+  PROVIDER_INSTANCE_MAINTAIN: "providerInstance/maintain",
+  PROVIDER_INSTANCE_SIGN_IN_CODE: "providerInstance/signInCode",
   PROVIDER_INSTANCE_ADD: "providerInstance/add",
   PROVIDER_INSTANCE_UPDATE: "providerInstance/update",
   PROVIDER_INSTANCE_REMOVE: "providerInstance/remove",
@@ -376,12 +416,17 @@ export const METHODS = {
   BROWSER_CALL: "browser/call",
   TUNNEL_OPEN: "tunnel/open",
   PREVIEW_PORTS: "preview/ports",
+  DESKTOP_ENDPOINTS: "desktop/endpoints",
+  DESKTOP_PROBE: "desktop/probe",
+  DESKTOP_ENTRA_SIGN_IN: "desktop/entraSignIn",
+  DESKTOP_ENTRA_SIGN_IN_REMOVE: "desktop/entraSignInRemove",
   UPLOAD_BEGIN: "upload/begin",
   UPLOAD_END: "upload/end",
   UPLOAD_CANCEL: "upload/cancel",
   UPLOAD_READ: "upload/read",
   FS_LIST: "fs/list",
   FS_SEARCH: "fs/search",
+  SEARCH_TEXT: "search/text",
   FS_TREE: "fs/tree",
   FS_READ: "fs/read",
   FS_READ_BYTES: "fs/readBytes",
@@ -400,10 +445,30 @@ export const METHODS = {
   PROJECT_RENAME: "project/rename",
   PROJECT_CHANGE_FOLDER: "project/changeFolder",
   PROJECT_SET_DISCOVERY: "project/setDiscovery",
+  PROJECT_SET_DEFAULT_TIER: "project/setDefaultTier",
   PROJECT_DELETE: "project/delete",
   WORKTREE_LIST: "worktree/list",
   WORKTREE_CREATE: "worktree/create",
   WORKTREE_BRANCHES: "worktree/branches",
+  SCHEDULE_LIST: "schedule/list",
+  SCHEDULE_SAVE: "schedule/save",
+  SCHEDULE_SET_PAUSED: "schedule/setPaused",
+  SCHEDULE_RUN_NOW: "schedule/runNow",
+  SCHEDULE_DELETE: "schedule/delete",
+  TARGET_BROWSER_LIST: "targetBrowser/list",
+  TARGET_BROWSER_PAIR: "targetBrowser/pair",
+  TARGET_BROWSER_UNPAIR: "targetBrowser/unpair",
+  TARGET_BROWSER_REVOKE: "targetBrowser/revoke",
+  TARGET_BROWSER_OPEN: "targetBrowser/open",
+  TARGET_BROWSER_TABS: "targetBrowser/tabs",
+  TARGET_BROWSER_USE: "targetBrowser/use",
+  TARGET_BROWSER_TAB: "targetBrowser/tab",
+  TARGET_BROWSER_SUGGEST: "targetBrowser/suggest",
+  TARGET_BROWSER_CAST: "targetBrowser/cast",
+  TARGET_BROWSER_UNCAST: "targetBrowser/uncast",
+  TARGET_BROWSER_FRAME_ACK: "targetBrowser/frameAck",
+  TARGET_BROWSER_INPUT: "targetBrowser/input",
+  TARGET_BROWSER_AGENT_CONTROL: "targetBrowser/agentControl",
   MESH_RELAY: "mesh/relay",
   MESH_DELIVER: "mesh/deliver",
   MESH_RECEIPT: "mesh/receipt",
@@ -423,6 +488,7 @@ export const METHODS = {
 /** Every notification method name. */
 export const NOTIFICATIONS = {
   PROVIDER_UPDATED: "provider/updated",
+  PROVIDER_INSTANCE_MAINTENANCE: "providerInstance/maintenance",
   THREAD_UPDATED: "thread/updated",
   THREAD_PATCHED: "thread/patched",
   THREAD_REMOVED: "thread/removed",
@@ -433,6 +499,12 @@ export const NOTIFICATIONS = {
   DIALOG_RESULT: "dialog/result",
   PROJECT_ICON_PROGRESS: "projectIcon/progress",
   PROJECT_UPDATED: "project/updated",
+  SCHEDULE_CHANGED: "schedule/changed",
+  TARGET_BROWSER_CHANGED: "targetBrowser/changed",
+  TARGET_BROWSER_TABS_CHANGED: "targetBrowser/tabsChanged",
+  TARGET_BROWSER_FRAME: "targetBrowser/frame",
+  TARGET_BROWSER_CAST_CLOSED: "targetBrowser/castClosed",
+  TARGET_BROWSER_CAST_STATE: "targetBrowser/castState",
   DISCOVERY_UPDATED: "discovery/updated",
   TERMINAL_DETACH: "terminal/detach",
   TERMINAL_EXITED: "terminal/exited",
@@ -470,6 +542,11 @@ export const FROZEN_CORE_METHODS = [
 /** Every error code this build knows. Codes are open: keep unknown ones. */
 export const ERROR_CODES = {
   PROTOCOL_UNSUPPORTED: "protocol_unsupported",
+  ENTRA_NOT_ELIGIBLE: "entra_not_eligible",
+  ENTRA_POLICY_BLOCKED: "entra_policy_blocked",
+  ENTRA_NEEDS_USER: "entra_needs_user",
+  ENTRA_AUTHORITY: "entra_authority",
+  ENTRA_CANCELLED: "entra_cancelled",
   PROVIDER_UNAVAILABLE: "provider_unavailable",
   STORE_CHANGE: "store_change",
   NEEDS_AUTH: "needs_auth",
@@ -539,6 +616,10 @@ export interface RequestMap {
   "providerInstance/list": { params: Empty; result: ProviderInstanceListResult };
   /**  */
   "providerInstance/setModelEnabled": { params: ProviderInstanceSetModelEnabledParams; result: Empty };
+  /** Run a harness's own sign-in, updater or daemon restart, on the user's click only */
+  "providerInstance/maintain": { params: ProviderInstanceMaintainParams; result: ProviderInstanceMaintainResult };
+  /** The code a sign-in page showed, for a sign-in that asked for one. */
+  "providerInstance/signInCode": { params: ProviderInstanceSignInCodeParams; result: Empty };
   /** Add a provider instance. */
   "providerInstance/add": { params: ProviderInstanceAddParams; result: ProviderInstanceResult };
   /** Change a provider instance (a patch). */
@@ -717,6 +798,14 @@ export interface RequestMap {
   "tunnel/open": { params: TunnelOpenParams; result: TunnelOpenResult };
   /** Discover preview servers owned by the target user. */
   "preview/ports": { params: Empty; result: PreviewPortsResult };
+  /** The candidate RDP servers this target reaches, each probed (docs/18-desktop.md). */
+  "desktop/endpoints": { params: Empty; result: DesktopEndpointsResult };
+  /** Ask an RDP server what it accepts, one method at a time, without signing in. */
+  "desktop/probe": { params: DesktopProbeParams; result: DesktopProbeResult };
+  /** Host the Entra sign-in page on the target. Secret, never journaled or retried. */
+  "desktop/entraSignIn": { params: DesktopEntraSignInParams; result: DesktopEntraSignInResult };
+  /** Idempotently remove the per-user SDK and leftover WebView profiles. */
+  "desktop/entraSignInRemove": { params: DesktopEntraSignInRemoveParams; result: Empty };
   /** Declare an upload; returns its id and data stream, or that the content exists. */
   "upload/begin": { params: UploadBeginParams; result: UploadBeginResult };
   /** All bytes sent: verify the hash. */
@@ -729,6 +818,8 @@ export interface RequestMap {
   "fs/list": { params: FsListParams; result: FsListResult };
   /** Find files under a working directory on the target. */
   "fs/search": { params: FsSearchParams; result: FsSearchResult };
+  /** Search what was said in this target's threads (`textSearch`, P631). */
+  "search/text": { params: TextSearchParams; result: TextSearchResult };
   /** List a worktree directory with its git marks. */
   "fs/tree": { params: FsTreeParams; result: FsTreeResult };
   /** Read a file inside a worktree. */
@@ -765,6 +856,8 @@ export interface RequestMap {
   "project/changeFolder": { params: ProjectChangeFolderParams; result: ProjectResult };
   /**  */
   "project/setDiscovery": { params: ProjectSetDiscoveryParams; result: ProjectResult };
+  /** Set the permission tier a project's new threads start in (P628, `projectDefaultTier`). */
+  "project/setDefaultTier": { params: ProjectSetDefaultTierParams; result: ProjectResult };
   /** Delete a project; its folder and threads are untouched. */
   "project/delete": { params: ProjectDeleteParams; result: Empty };
   /** The checkouts of a project's repository on the target. */
@@ -773,6 +866,44 @@ export interface RequestMap {
   "worktree/create": { params: WorktreeCreateParams; result: WorktreeCreateResult };
   /** The branches a new worktree can start from (P613, under `worktreeBase`). */
   "worktree/branches": { params: WorktreeBranchesParams; result: WorktreeBranchesResult };
+  /** Every schedule stored on the target. */
+  "schedule/list": { params: Empty; result: ScheduleListResult };
+  /** Save a new schedule or replace one's draft. Only from an attached client. */
+  "schedule/save": { params: ScheduleSaveParams; result: ScheduleResult };
+  /** **Pause** or **Resume** a schedule. */
+  "schedule/setPaused": { params: ScheduleSetPausedParams; result: ScheduleResult };
+  /** **Run now**: a run outside the *when* (still skipped while the previous one runs). */
+  "schedule/runNow": { params: ScheduleIdParams; result: ScheduleResult };
+  /** **Delete** a schedule. Its runs stay as ordinary threads. */
+  "schedule/delete": { params: ScheduleIdParams; result: Empty };
+  /** The target's browsers and profiles, with the extension's state in each. */
+  "targetBrowser/list": { params: Empty; result: TargetBrowserListResult };
+  /** Issue a one-time code for pairing a profile's extension. */
+  "targetBrowser/pair": { params: TargetBrowserPairParams; result: TargetBrowserPairResult };
+  /** Forget a pairing. */
+  "targetBrowser/unpair": { params: TargetBrowserUnpairParams; result: Empty };
+  /** Take back a thread's permission to use a paired profile (P680). */
+  "targetBrowser/revoke": { params: TargetBrowserRevokeParams; result: Empty };
+  /** Open a profile that is not running. */
+  "targetBrowser/open": { params: TargetBrowserOpenParams; result: Empty };
+  /** A thread's browser on the target: its profile and tabs. */
+  "targetBrowser/tabs": { params: TargetBrowserThreadParams; result: TargetBrowserThreadState };
+  /** Make a thread use a paired profile for its browser, or stop. */
+  "targetBrowser/use": { params: TargetBrowserUseParams; result: TargetBrowserThreadState };
+  /** The user opens, closes or navigates one of the thread's target tabs. */
+  "targetBrowser/tab": { params: TargetBrowserTabParams; result: TargetBrowserThreadState };
+  /** Start casting a tab to the calling client (the hub routes its frames to that client only). */
+  "targetBrowser/suggest": { params: TargetBrowserSuggestParams; result: TargetBrowserSuggestResult };
+  /**  */
+  "targetBrowser/cast": { params: TargetBrowserCastParams; result: Empty };
+  /** Stop a cast. */
+  "targetBrowser/uncast": { params: TargetBrowserCastRef; result: Empty };
+  /** The client drew a frame; the next may come. */
+  "targetBrowser/frameAck": { params: TargetBrowserFrameAckParams; result: Empty };
+  /** Timed input for a cast tab. */
+  "targetBrowser/input": { params: TargetBrowserInputParams; result: Empty };
+  /** The user takes a cast tab from its agent, or hands it back (P735). */
+  "targetBrowser/agentControl": { params: TargetBrowserAgentControlParams; result: Empty };
   /** Target → hub: carry a message to another target; answered once durably queued. */
   "mesh/relay": { params: MeshRelayParams; result: MeshReceiptResult };
   /** Hub → target: put a message into a recipient's mailbox; answered once on disk. */
@@ -807,6 +938,8 @@ export interface RequestMap {
 export interface NotificationMap {
   /** An instance's descriptor changed. */
   "provider/updated": ProviderUpdatedParams;
+  /** A sign-in the user started has ended (P633, *Proposed*). */
+  "providerInstance/maintenance": ProviderInstanceMaintenanceParams;
   /** A thread summary changed (including threads created outside HIRD). */
   "thread/updated": ThreadUpdatedParams;
   /** One summary changed, as the fields that differ (P619, client feature `indexPatches`). */
@@ -827,6 +960,18 @@ export interface NotificationMap {
   "projectIcon/progress": ProjectIconOperation;
   /** The project list changed (created, renamed, deleted); carries every project. */
   "project/updated": ProjectListResult;
+  /** A schedule was saved, ran, was paused or deleted (P627). The hub relays it. */
+  "schedule/changed": ScheduleChangedParams;
+  /** The target's browsers, profiles or pairings changed (P638); carries the whole list. */
+  "targetBrowser/changed": TargetBrowserListResult;
+  /** A thread's target tabs or profile changed. */
+  "targetBrowser/tabsChanged": TargetBrowserThreadState;
+  /** A cast frame, for the casting client only. */
+  "targetBrowser/frame": TargetBrowserFrame;
+  /** Hub → `hirdd`: the window that cast this has gone; stop the cast. */
+  "targetBrowser/castClosed": TargetBrowserCastRef;
+  /** A cast's page state, focus, stall or end, for the casting client only. */
+  "targetBrowser/castState": TargetBrowserCastState;
   /** The discovery caps changed. */
   "discovery/updated": DiscoveryCapsResult;
   /** Release one terminal attachment. */
@@ -900,6 +1045,8 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "provider/modelBestUse/set": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "providerInstance/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "providerInstance/setModelEnabled": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "providerInstance/maintain": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "providerInstance/signInCode": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "providerInstance/add": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "providerInstance/update": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "providerInstance/remove": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
@@ -989,12 +1136,17 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "browser/call": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "tunnel/open": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "preview/ports": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
+  "desktop/endpoints": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "desktop/probe": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "desktop/entraSignIn": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "desktop/entraSignInRemove": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "upload/begin": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "upload/end": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "upload/cancel": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "upload/read": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "fs/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "fs/search": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "search/text": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "fs/tree": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "fs/read": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "fs/readBytes": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
@@ -1013,10 +1165,30 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "project/rename": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/changeFolder": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/setDiscovery": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "project/setDefaultTier": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/delete": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "worktree/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "worktree/create": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "worktree/branches": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "schedule/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "schedule/save": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "schedule/setPaused": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "schedule/runNow": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "schedule/delete": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "targetBrowser/pair": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/unpair": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/revoke": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/open": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/tabs": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "targetBrowser/use": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/tab": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/suggest": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "targetBrowser/cast": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "targetBrowser/uncast": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "targetBrowser/frameAck": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "targetBrowser/input": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "targetBrowser/agentControl": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/relay": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/deliver": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/receipt": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
@@ -1042,6 +1214,7 @@ export interface NotificationInfo {
 /** Static facts about every notification. */
 export const NOTIFICATION_INFO: { readonly [N in keyof NotificationMap]: NotificationInfo } = {
   "provider/updated": { direction: "daemonToHost", class: "control" },
+  "providerInstance/maintenance": { direction: "daemonToHost", class: "control" },
   "thread/updated": { direction: "daemonToHost", class: "control" },
   "thread/patched": { direction: "daemonToHost", class: "control" },
   "thread/removed": { direction: "daemonToHost", class: "control" },
@@ -1052,6 +1225,12 @@ export const NOTIFICATION_INFO: { readonly [N in keyof NotificationMap]: Notific
   "dialog/result": { direction: "daemonToChannel", class: "control" },
   "projectIcon/progress": { direction: "daemonToHost", class: "control" },
   "project/updated": { direction: "daemonToHost", class: "control" },
+  "schedule/changed": { direction: "daemonToHost", class: "control" },
+  "targetBrowser/changed": { direction: "daemonToHost", class: "control" },
+  "targetBrowser/tabsChanged": { direction: "daemonToHost", class: "control" },
+  "targetBrowser/frame": { direction: "daemonToHost", class: "bulk" },
+  "targetBrowser/castClosed": { direction: "hostToDaemon", class: "control" },
+  "targetBrowser/castState": { direction: "daemonToHost", class: "control" },
   "discovery/updated": { direction: "daemonToHost", class: "control" },
   "terminal/detach": { direction: "hostToDaemon", class: "control" },
   "terminal/exited": { direction: "daemonToHost", class: "control" },

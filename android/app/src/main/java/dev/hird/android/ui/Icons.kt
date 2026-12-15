@@ -39,6 +39,10 @@ import java.util.concurrent.ConcurrentHashMap
  */
 enum class YIcon(val path: String, val filled: Boolean = false, val glyph: String? = null) {
     Back("M19 12H5 M12 19l-7-7 7-7", glyph = "back"),
+    /** The short layout's thread-list drawer (P626). */
+    Menu("M4 6h16 M4 12h16 M4 18h16"),
+    /** The composer's folded controls (P626). */
+    Controls("M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6"),
     Search("M11 3a8 8 0 1 0 0 16a8 8 0 1 0 0-16z M21 21l-4.3-4.3", glyph = "search"),
     Sort("M21 16l-4 4-4-4 M17 20V4 M3 8l4-4 4 4 M7 4v16", glyph = "order"),
     Plus("M5 12h14 M12 5v14", glyph = "add"),

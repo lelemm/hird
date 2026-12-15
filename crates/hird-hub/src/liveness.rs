@@ -7,19 +7,19 @@
 //!
 //! So the client watches its own link, but only while it is waiting for something: after it
 //! sent a message or data and nothing at all has arrived for [`PROBE_AFTER`], it sends one
-//! `hub/ping`; if still nothing arrives for [`DEAD_AFTER`] more, the connection is closed, and
+//! `hub/ping`. If still nothing arrives for [`DEAD_AFTER`] more (longer on a cellular VPN
+//! or during a network change), the connection is closed and
 //! the window's ordinary reattach takes over. Any byte from the hub (an answer, an event, a
 //! credit grant, the ping's reply, or an older hub's refusal of `hub/ping`) proves the link.
 //! An idle link costs nothing: no timer runs and no byte is sent (the watchdog thread is
 //! parked until something is sent).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
-use hird_protocol::attach;
+use hird_protocol::attach::{self, DiagnosticEvent, DiagnosticKind};
 use hird_protocol::rpc::{Message, RpcId};
 
 /// Silence after something was sent, before a probe goes out.
@@ -36,11 +36,6 @@ pub const DEAD_AFTER_NETWORK_CHANGE: Duration = Duration::from_secs(12);
 /// network changed (then any link is probed: the path it used may be gone).
 pub const QUIET_BEFORE_CHECK: Duration = Duration::from_secs(10);
 
-/// What [`Liveness::check_now`] asked for.
-const CHECK_NONE: u8 = 0;
-const CHECK_IF_QUIET: u8 = 1;
-const CHECK_ALWAYS: u8 = 2;
-
 /// The request ids of probes: a reply to one is consumed by the client, never delivered.
 pub(crate) const PROBE_ID_PREFIX: &str = "hird-liveness:";
 
@@ -49,138 +44,236 @@ pub(crate) fn is_probe_reply(message: &Message) -> bool {
     matches!(id, RpcId::String(s) if s.starts_with(PROBE_ID_PREFIX))
 }
 
-/// One attach link's activity.
+/// On 2026-12-12 the POCO's established cellular VPN path recovered from TCP
+/// stalls of 9–22 s at the same endpoint (docs/14-android.md, P700). Only
+/// established sessions get this grace, and the first byte cancels it.
+const MOBILE_VPN_GRACE: Duration = Duration::from_secs(22);
+
+#[derive(Debug, Default)]
+struct Activity {
+    last_rx: u64,
+    waiting: Option<u64>,
+    probe: Option<u64>,
+    reason: i64,
+    waking: bool,
+    mobile_vpn: bool,
+    closed: bool,
+    enabled: bool,
+    events: std::collections::VecDeque<DiagnosticEvent>,
+    outstanding: std::collections::VecDeque<(RpcId, u64)>,
+}
+
+enum Step {
+    Idle,
+    Sleep(u64),
+    Ping,
+    Close,
+}
+
+impl Activity {
+    fn record(&mut self, kind: DiagnosticKind, value: u64, detail: i64) {
+        if !self.enabled { return; }
+        if self.events.len() >= 32 { self.events.pop_front(); }
+        let at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| millis(d) as i64);
+        self.events.push_back(DiagnosticEvent { at_ms, kind, value: value as i64, detail });
+    }
+
+    fn received(&mut self, now: u64) {
+        if let Some(start) = self.probe.take() {
+            self.record(DiagnosticKind::Answered, now.saturating_sub(start), 0);
+        }
+        self.waking = false;
+        self.last_rx = now;
+        self.waiting = None;
+        self.reason = 0;
+    }
+
+    fn trigger(&self) -> i64 {
+        if self.waking && self.reason != 2 { 3 } else { self.reason }
+    }
+
+    fn step(&mut self, now: u64, t: Timing) -> Step {
+        let Some(sent) = self.waiting else { return Step::Idle };
+        if let Some(start) = self.probe {
+            let grace = if self.mobile_vpn { MOBILE_VPN_GRACE }
+                else if self.reason == 2 { t.network_dead.max(t.dead) } else { t.dead };
+            let elapsed = now.saturating_sub(start);
+            if elapsed < millis(grace) { return Step::Sleep(millis(grace) - elapsed); }
+            self.record(DiagnosticKind::Timeout, elapsed, self.trigger());
+            self.closed = true;
+            return Step::Close;
+        }
+        let elapsed = now.saturating_sub(sent);
+        if self.reason == 0 && elapsed < millis(t.probe) {
+            return Step::Sleep(millis(t.probe) - elapsed);
+        }
+        // Even if Android suspended the watchdog for longer than the whole
+        // budget, give a real probe its full chance before closing the link.
+        self.probe = Some(now);
+        self.record(DiagnosticKind::Probe, self.trigger() as u64, 0);
+        Step::Ping
+    }
+}
+
+/// All decisions for one link are serialized with incoming bytes. No socket
+/// I/O, controller callbacks or parking while holding the activity lock.
 #[derive(Debug)]
 pub(crate) struct Liveness {
     epoch: Instant,
-    /// Milliseconds since `epoch` of the last byte received.
-    last_rx: AtomicU64,
-    /// Milliseconds since `epoch` + 1 of the first send since the last byte received (0: none).
-    waiting_since: AtomicU64,
-    /// A check was asked for ([`Liveness::check_now`]): `CHECK_*`.
-    check: AtomicU8,
-    /// Milliseconds since `epoch` + 1 when the unanswered probe went out (0: none out).
-    probe_out: AtomicU64,
-    /// The network changed since the last byte received: a probe waits longer.
-    network_changed: AtomicBool,
-    closed: AtomicBool,
-    watchdog: Mutex<Option<Thread>>,
+    quiet: std::sync::OnceLock<Duration>,
+    activity: Mutex<Activity>,
+    watchdog: std::sync::OnceLock<Thread>,
 }
 
 impl Liveness {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             epoch: Instant::now(),
-            last_rx: AtomicU64::new(0),
-            waiting_since: AtomicU64::new(0),
-            check: AtomicU8::new(CHECK_NONE),
-            probe_out: AtomicU64::new(0),
-            network_changed: AtomicBool::new(false),
-            closed: AtomicBool::new(false),
-            watchdog: Mutex::new(None),
+            quiet: std::sync::OnceLock::new(),
+            activity: Mutex::default(),
+            watchdog: std::sync::OnceLock::new(),
         })
     }
 
-    fn now(&self) -> u64 {
-        u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
+    fn now(&self) -> u64 { millis(self.epoch.elapsed()) }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Activity> {
+        self.activity.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn wake(&self) {
-        if let Some(t) = self.watchdog.lock().ok().and_then(|w| w.clone()) {
-            t.unpark();
+        if let Some(t) = self.watchdog.get() { t.unpark(); }
+    }
+
+    pub(crate) fn relay_dispatch(&self, bytes: usize, elapsed: Duration) {
+        self.lock().record(DiagnosticKind::DesktopRelayDispatch, bytes as u64, i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX));
+    }
+
+    pub(crate) fn update(&self, mobile_vpn: bool, enabled: bool, events: &mut Vec<DiagnosticEvent>) {
+        let mut a = self.lock();
+        a.mobile_vpn = mobile_vpn;
+        a.enabled = enabled;
+        if enabled { events.extend(a.events.drain(..)); }
+        else { a.events.clear(); a.outstanding.clear(); }
+    }
+
+    /// Wake the controller on the first byte after a probe, even when the
+    /// frame containing that byte will take much longer to arrive.
+    pub(crate) fn received(&self) -> bool {
+        let mut a = self.lock();
+        let checking = a.probe.is_some();
+        if !a.closed { a.received(self.now()); }
+        checking && !a.closed
+    }
+
+    pub(crate) fn reply(&self, message: &Message) {
+        let (Message::Response { id, .. } | Message::Error { id: Some(id), .. }) = message else { return };
+        let mut a = self.lock();
+        if let Some(i) = a.outstanding.iter().position(|(key, _)| key == id)
+            && let Some((_, start)) = a.outstanding.remove(i)
+        {
+            a.record(DiagnosticKind::RoundTrip, self.now().saturating_sub(start), 0);
         }
     }
 
-    /// Bytes arrived from the hub.
-    pub(crate) fn received(&self) {
-        self.last_rx.store(self.now(), Ordering::Relaxed);
-        self.waiting_since.store(0, Ordering::Relaxed);
-        self.probe_out.store(0, Ordering::Relaxed);
-        self.network_changed.store(false, Ordering::Relaxed);
-    }
-
-    /// How long the probe now out has gone unanswered (`None`: no probe out, or the link is
-    /// over). The window says it is checking the connection while this lasts.
     pub(crate) fn unanswered_for(&self) -> Option<Duration> {
-        let out = self.probe_out.load(Ordering::Relaxed);
-        if out == 0 || self.closed.load(Ordering::Relaxed) { return None; }
-        Some(Duration::from_millis(self.now().saturating_sub(out - 1)))
+        let a = self.lock();
+        // A timeout is not progress. Keep the probe pending until the reader
+        // publishes disconnection, including the gap before shutdown wakes it.
+        Some(Duration::from_millis(self.now().saturating_sub(a.probe?)))
     }
 
-    /// Something was queued for the hub: from now on, silence counts.
     pub(crate) fn sent(&self) {
-        if self.waiting_since.compare_exchange(0, self.now() + 1, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        let mut a = self.lock();
+        if a.waiting.is_none() {
+            a.waiting = Some(self.now());
             self.wake();
         }
     }
 
-    /// Check the link now: one probe, then the same rule as after a send. Coming back into
-    /// view, only a link that has been quiet a while ([`QUIET_BEFORE_CHECK`]); after a network
-    /// change (`network_changed`), any link, since bytes received a moment ago came over a
-    /// path that may be gone — a reply streaming in when the phone changed network would
-    /// otherwise wait for TCP keepalive.
     pub(crate) fn check_now(&self, network_changed: bool) {
-        if network_changed {
-            self.network_changed.store(true, Ordering::Relaxed);
+        let mut a = self.lock();
+        let now = self.now();
+        if !network_changed && now.saturating_sub(a.last_rx) < millis(*self.quiet.get().unwrap_or(&QUIET_BEFORE_CHECK)) { return; }
+        a.waiting.get_or_insert(now);
+        a.reason = a.reason.max(if network_changed { 2 } else { 1 });
+        self.wake();
+    }
+
+    // Android's elapsedRealtime includes deep sleep. Instant on Android may
+    // not, so a screen wake after a long lock bypasses the quiet-time test.
+    pub(crate) fn screen_woke(&self) {
+        let mut a = self.lock();
+        if a.closed { return; }
+        a.waking = true;
+        a.waiting.get_or_insert(self.now());
+        a.reason = a.reason.max(1);
+        self.wake();
+    }
+
+    pub(crate) fn waking(&self) -> bool {
+        let a = self.lock();
+        a.waking && !a.closed
+    }
+
+    // Only one side can win. A byte on the old link invalidates the candidate
+    // even if it arrived between polling the candidate and this final check.
+    pub(crate) fn retire_for_wake(&self) -> Option<Duration> {
+        let mut a = self.lock();
+        if !a.waking || a.closed { return None; }
+        let elapsed = self.now().saturating_sub(a.probe?);
+        a.closed = true;
+        self.wake();
+        Some(Duration::from_millis(elapsed))
+    }
+
+    pub(crate) fn failed(&self, kind: DiagnosticKind) {
+        let mut a = self.lock();
+        if !a.closed {
+            let silence = self.now().saturating_sub(a.last_rx);
+            a.record(kind, silence, 0);
+            a.closed = true;
+            self.wake();
         }
-        self.check.fetch_max(if network_changed { CHECK_ALWAYS } else { CHECK_IF_QUIET }, Ordering::Relaxed);
-        self.wake();
     }
 
-    /// The link is over: the watchdog ends.
     pub(crate) fn shut(&self) {
-        self.closed.store(true, Ordering::Relaxed);
+        self.lock().closed = true;
         self.wake();
     }
 
-    /// Runs the watchdog on its own thread: `ping` queues a probe, `close` ends the link.
     pub(crate) fn watch(self: &Arc<Self>, ping: impl Fn(Message) -> bool + Send + 'static, close: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
         self.watch_timed(Timing::default(), ping, close)
     }
 
     fn watch_timed(self: &Arc<Self>, t: Timing, ping: impl Fn(Message) -> bool + Send + 'static, close: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+        let _ = self.quiet.set(t.quiet);
         let me = self.clone();
-        let handle = std::thread::Builder::new().name("hird-hub-client-liveness".into()).spawn(move || {
+        std::thread::Builder::new().name("hird-hub-client-liveness".into()).spawn(move || {
+            let _ = me.watchdog.set(std::thread::current());
             let mut probes = 0u64;
-            let mut probed_for = 0u64;
             loop {
-                if me.closed.load(Ordering::Relaxed) {
-                    return;
-                }
+                let mut a = me.lock();
+                if a.closed { return; }
                 let now = me.now();
-                let check = me.check.swap(CHECK_NONE, Ordering::Relaxed);
-                if check == CHECK_ALWAYS || (check == CHECK_IF_QUIET && now.saturating_sub(me.last_rx.load(Ordering::Relaxed)) >= millis(t.quiet)) {
-                    // Counts as a send: the reply (or the silence) decides.
-                    let _ = me.waiting_since.compare_exchange(0, now.saturating_sub(millis(t.probe)) + 1, Ordering::Relaxed, Ordering::Relaxed);
-                }
-                let since = me.waiting_since.load(Ordering::Relaxed);
-                if since == 0 {
-                    std::thread::park_timeout(Duration::from_secs(300));
-                    continue;
-                }
-                let silent = now.saturating_sub(since - 1);
-                let dead = if me.network_changed.load(Ordering::Relaxed) { t.dead.max(t.network_dead) } else { t.dead };
-                if silent >= millis(t.probe + dead) {
-                    me.closed.store(true, Ordering::Relaxed);
-                    close();
-                    return;
-                }
-                if silent >= millis(t.probe) && probed_for != since {
-                    probed_for = since;
-                    probes += 1;
-                    let id = RpcId::String(format!("{PROBE_ID_PREFIX}{probes}"));
-                    let _ = me.probe_out.compare_exchange(0, now + 1, Ordering::Relaxed, Ordering::Relaxed);
-                    if !ping(Message::request(id, attach::names::PING, serde_json::json!({}))) {
-                        return;
+                match a.step(now, t) {
+                    Step::Idle => { drop(a); std::thread::park(); }
+                    Step::Sleep(ms) => { drop(a); std::thread::park_timeout(Duration::from_millis(ms)); }
+                    Step::Close => { drop(a); close(); return; }
+                    Step::Ping => {
+                        probes += 1;
+                        let id = RpcId::String(format!("{PROBE_ID_PREFIX}{probes}"));
+                        if a.enabled {
+                            if a.outstanding.len() >= 32 { a.outstanding.pop_front(); }
+                            a.outstanding.push_back((id.clone(), now));
+                        }
+                        drop(a);
+                        if !ping(Message::request(id, attach::names::PING, serde_json::json!({}))) { return; }
                     }
                 }
-                let next = if silent < millis(t.probe) { millis(t.probe) - silent } else { millis(t.probe + dead) - silent };
-                std::thread::park_timeout(Duration::from_millis(next.max(10)));
             }
         })?;
-        if let Ok(mut w) = self.watchdog.lock() {
-            *w = Some(handle.thread().clone());
-        }
         Ok(())
     }
 }
@@ -209,6 +302,74 @@ mod tests {
     use std::sync::mpsc;
 
     const FAST: Timing = Timing { probe: Duration::from_millis(40), dead: Duration::from_millis(80), network_dead: Duration::from_millis(400), quiet: Duration::from_millis(30) };
+
+    #[test]
+    fn a_delayed_watchdog_never_gives_up_without_a_real_probe() {
+        let mut a = Activity { waiting: Some(0), enabled: true, ..Default::default() };
+        let t = Timing::default();
+        assert!(matches!(a.step(15_000, t), Step::Ping));
+        assert!(matches!(a.step(20_999, t), Step::Sleep(1)));
+        a.received(21_000);
+        assert!(matches!(a.step(21_000, t), Step::Idle));
+        assert_eq!(a.events[1].kind, DiagnosticKind::Answered);
+        assert_eq!(a.events[1].value, 6000);
+        // A second send in the same millisecond still gets a new probe.
+        a.waiting = Some(21_000);
+        assert!(matches!(a.step(23_500, t), Step::Ping));
+        assert!(matches!(a.step(29_500, t), Step::Close));
+    }
+
+    #[test]
+    fn mobile_vpn_survives_a_radio_handoff_but_a_dead_link_still_closes() {
+        let mut a = Activity { waiting: Some(0), mobile_vpn: true, enabled: true, ..Default::default() };
+        let t = Timing::default();
+        assert!(matches!(a.step(2_500, t), Step::Ping));
+        assert!(matches!(a.step(16_000, t), Step::Sleep(_)));
+        a.received(19_500);
+        assert!(matches!(a.step(25_000, t), Step::Idle));
+        a.waiting = Some(25_000);
+        a.reason = 2;
+        assert!(matches!(a.step(25_000, t), Step::Ping));
+        assert!(matches!(a.step(47_000, t), Step::Close));
+        assert_eq!(a.events.back().unwrap().kind, DiagnosticKind::Timeout);
+        assert_eq!(a.events.back().unwrap().detail, 2);
+    }
+
+    #[test]
+    fn wake_race_stops_on_the_first_byte_and_cannot_retire_a_later_probe() {
+        let l = Liveness::new();
+        let t = Timing::default();
+        l.screen_woke();
+        assert!(matches!(l.lock().step(1, t), Step::Ping));
+        assert!(l.waking());
+        assert!(l.received());
+        assert!(!l.waking());
+        l.check_now(true);
+        assert!(matches!(l.lock().step(2, t), Step::Ping));
+        assert_eq!(l.retire_for_wake(), None);
+        l.screen_woke();
+        assert!(l.retire_for_wake().is_some());
+        assert_eq!(l.retire_for_wake(), None);
+        assert!(!l.waking());
+    }
+
+    #[test]
+    fn diagnostics_are_opt_in_and_disabling_discards_pending_samples() {
+        let l = Liveness::new();
+        let mut events = Vec::new();
+        l.lock().record(DiagnosticKind::Probe, 1, 0);
+        l.update(false, true, &mut events);
+        assert!(events.is_empty());
+        let id = RpcId::String("hird-liveness:1".into());
+        l.lock().outstanding.push_back((id.clone(), 0));
+        l.reply(&Message::Response { id, result: serde_json::Value::Null });
+        l.update(false, true, &mut events);
+        assert_eq!(events[0].kind, DiagnosticKind::RoundTrip);
+        l.failed(DiagnosticKind::Eof);
+        l.update(false, false, &mut events);
+        l.update(false, true, &mut events);
+        assert_eq!(events.len(), 1);
+    }
 
     fn watched() -> (Arc<Liveness>, mpsc::Receiver<Message>, mpsc::Receiver<()>) {
         let l = Liveness::new();

@@ -67,9 +67,14 @@ pub(crate) struct TextSel {
     /// Semantic index of inline links in the currently drawn transcript.
     link_index: usize,
     opened_link: Option<String>,
+    /// "Open in …" rows for an `http(s)` link in this transcript, set each frame (P747).
+    pub(crate) link_open: Vec<hird_core::link_open::LinkOpenRow>,
+    link_choice: Option<(String, hird_core::link_open::LinkOpenChoice)>,
     pub(crate) worktree_links: Option<crate::file_pane::FileLinkContext>,
     /// The parts of every unit as last drawn.
     texts: Texts,
+    /// Original and displayed positions of files moved under an open summary.
+    grouped_files: Vec<(Unit, Unit)>,
     /// Units drawn as one tinted block when they lie inside a selection (cards).
     pub whole: BTreeMap<Unit, Rect>,
     /// Double and triple clicks, counted at the press.
@@ -88,8 +93,29 @@ impl TextSel {
         self.frame_texts.clear();
         self.link_index = 0;
         self.opened_link = None;
+        self.link_choice = None;
         self.worktree_links = None;
         self.whole.clear();
+    }
+
+    /// A cached file must never contribute at both its activity and review positions.
+    /// Reconcile the displayed layout so this also handles Collapse all and turn folding.
+    pub(crate) fn group_files(&mut self, files: Vec<(Unit, Unit)>) {
+        if self.grouped_files == files {
+            return;
+        }
+        let previous: std::collections::BTreeSet<_> = self.grouped_files.iter().copied().collect();
+        let current = files.iter().copied().collect();
+        for &(source, review) in previous.symmetric_difference(&current) {
+            self.texts.remove(&source);
+            self.texts.remove(&review);
+            if self.drag.selection.is_some_and(|s| [s.anchor.unit, s.focus.unit].iter()
+                .any(|&unit| unit == source || unit == review))
+            {
+                self.drag.clear();
+            }
+        }
+        self.grouped_files = files;
     }
 
     pub(crate) fn selection(&self) -> Option<Selection> {
@@ -102,11 +128,22 @@ impl TextSel {
 
     /// The transcript items (positions) the selection and the texts kept for it refer to.
     pub(crate) fn item_indices(&self) -> std::collections::BTreeSet<usize> {
-        self.drag.items().chain(self.texts.keys().map(|unit| unit.item)).collect()
+        self.drag.items().chain(self.texts.keys().map(|unit| unit.item))
+            .chain(self.grouped_files.iter().flat_map(|(source, review)| [source.item, review.item])).collect()
     }
 
     pub(crate) fn remap_items(&mut self, index: impl Fn(usize) -> Option<usize>) {
         self.drag.remap_items(&index);
+        // Prepending history shifts both positions without changing their layout.
+        self.grouped_files.retain_mut(|(source, review)| {
+            let (Some(from), Some(to)) = (index(source.item), index(review.item)) else {
+                self.texts.remove(review);
+                return false;
+            };
+            source.item = from;
+            review.item = to;
+            true
+        });
         self.texts = std::mem::take(&mut self.texts).into_iter().filter_map(|(mut unit, text)| {
             unit.item = index(unit.item)?;
             Some((unit, text))
@@ -115,6 +152,11 @@ impl TextSel {
 
     pub(crate) fn take_opened_link(&mut self) -> Option<String> {
         self.opened_link.take()
+    }
+
+    /// The link and the place the user chose in its menu's "Open in …" rows (P747).
+    pub(crate) fn take_link_choice(&mut self) -> Option<(String, hird_core::link_open::LinkOpenChoice)> {
+        self.link_choice.take()
     }
 
     /// The text position nearest `p`, and the word or paragraph there when a drag goes by
@@ -392,6 +434,18 @@ impl SelCx<'_> {
                     if copy.clicked() {
                         ui.ctx().copy_text(url.to_owned());
                         ui.close();
+                    }
+                    if hird_core::link_open::openable(url) {
+                        for row in &self.ts.link_open {
+                            let item = ui.button(&row.label);
+                            anchors::record(ui.ctx(), format!("{anchor}.{}", row.id), Anchor {
+                                visual: item.rect, hit: Some(item.rect), text: None,
+                            });
+                            if item.clicked() {
+                                self.ts.link_choice = Some((url.to_owned(), row.choice.clone()));
+                                ui.close();
+                            }
+                        }
                     }
                 });
                 response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(url);

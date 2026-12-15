@@ -86,6 +86,8 @@ class CodexVoiceCall implements VoiceCall {
   readonly accepted: Promise<void>;
   private over = false;
   private realtimeLive = false;
+  private terminalError?: string;
+  private providerClosed = false;
   private answered = false;
   private ending = false;
   private conn: CodexConnection | null = null;
@@ -109,10 +111,10 @@ class CodexVoiceCall implements VoiceCall {
   private async open(): Promise<void> {
     const conn = await this.deps.connection();
     this.conn = conn;
-    this.offs.push(conn.notifications.on(({ method, params }) => this.onNotification(method, params)));
     this.offs.push(conn.closed.on(() => this.finish("Lost the connection to Codex during the call.")));
     await this.deps.prepare();
-    if (this.over) throw new Error("the call ended while it was starting");
+    if (this.over) throw new DictationRefused("provider_unavailable", this.terminalError ?? "The call ended during setup.");
+    this.offs.push(conn.notifications.on(({ method, params }) => this.onNotification(method, params)));
     this.deps.live(true);
     const initialItems = callInitialItems(this.opts);
     await conn.request("thread/realtime/start", {
@@ -120,13 +122,19 @@ class CodexVoiceCall implements VoiceCall {
       outputModality: "audio",
       transport: { type: "webrtc", sdp: this.offer },
       version: CALL_REALTIME_VERSION,
+      // Codex 0.172.0's default announces a conversation at provider startup,
+      // before WebRTC connects. Keep the backing agent's delegation guidance.
+      realtimeStartInstructions: "HIRD is setting up a voice session. This notice does not confirm an answer, connected audio or a conversation. Do not announce a connection based on setup. If call_user returns outcomeUnknown, report uncertainty and do not redial automatically. For voice delegations, you are the backing agent. The voice assistant may summarize your replies. Use the transcript to decide whether work is needed, account for speech recognition errors and missing punctuation, and keep replies concise and actionable.",
+      realtimeEndInstructions: "The HIRD voice session ended. This does not establish that audio ever connected or that the user hung up. Resume normal chat behavior and treat subsequent user messages as typed text.",
       ...(initialItems ? { initialItems } : {}),
       // `model` and `voice` unset: Codex picks them (invariant 3). Handoffs stay automatic,
       // so Codex's replies reach the realtime model, which speaks them.
     }, 20_000);
-    this.realtimeLive = true;
-    this.deps.log("Codex voice call started");
-    if (this.over) void this.stopRealtime();
+    // An early error still needs cleanup after acceptance. A closed session
+    // must never send a stop targeting a subsequent call in the same thread.
+    this.realtimeLive = !this.providerClosed;
+    if (this.over) throw new DictationRefused("provider_unavailable", this.terminalError ?? "The call ended during setup.");
+    this.deps.log("Codex accepted voice session setup");
   }
 
   async presence(connected: boolean): Promise<void> {
@@ -189,11 +197,15 @@ class CodexVoiceCall implements VoiceCall {
         void this.stopRealtime();
         return this.finish(callErrorText(typeof p.message === "string" ? p.message : "unknown error"));
       case "thread/realtime/closed": {
+        this.providerClosed = true;
         this.realtimeLive = false;
         const reason = typeof p.reason === "string" ? p.reason : "";
-        // A close we asked for ("requested"), or after our stop, is a normal end.
-        const normal = this.ending || reason === "requested" || reason === "";
-        return this.finish(normal ? undefined : `Codex ended the call: ${reason}`);
+        // Only our own hang-up is known to be intentional. Codex may omit
+        // the reason or report "requested" even if HIRD never sent stop.
+        if (this.ending) return this.finish();
+        return this.finish(reason && reason !== "requested"
+          ? `Codex ended the call: ${reason}`
+          : this.answered ? "Codex closed the voice session unexpectedly." : "Codex closed the voice session before sending an answer.");
       }
       default:
         // started, items, output audio deltas (none over WebRTC), …: nothing for the host.
@@ -204,6 +216,7 @@ class CodexVoiceCall implements VoiceCall {
   private finish(error?: string): void {
     if (this.over) return;
     this.over = true;
+    this.terminalError = error;
     for (const role of ["user", "assistant"] as const) {
       const rest = this.current[role];
       this.current[role] = "";

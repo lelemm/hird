@@ -34,6 +34,7 @@ import type {
   Timestamp,
   TokenUsage,
   TranscriptionOffer,
+  HarnessMaintenance,
   TurnId,
   TurnOrigin,
   TurnStatus,
@@ -42,6 +43,8 @@ import type {
   FormRequest,
   RequestId,
   MeshPermissionRequest,
+  ScheduleProposalRequest,
+  BrowserPermissionRequest,
 } from "../protocol/generated/types.js";
 import type { EventSource } from "../util/emitter.js";
 import type { RateLimitReport } from "./ratelimits.js";
@@ -161,6 +164,11 @@ export interface ProbeResult {
    */
   transcription?: TranscriptionOffer | null;
   imageGenerationBackend?: string;
+  /**
+   * What the user can do to the harness from Settings (P633, *Proposed*), with the
+   * `harnessSignIn` / `harnessUpdate` / `harnessDaemonRestart` capabilities that offer it.
+   */
+  maintenance?: HarnessMaintenance | null;
 }
 
 export interface StartThreadParams {
@@ -281,7 +289,10 @@ export interface MeshToolCall {
 }
 
 export interface MeshToolResult {
-  image?: { type: "image"; mimeType: "image/png"; data: string };
+  /** An image result; it replaces `text` for the harness. */
+  image?: { type: "image"; mimeType: "image/png" | "image/jpeg"; data: string };
+  /** Words sent with `image` (a picture's observation, P734). */
+  caption?: string;
   text: string;
   isError: boolean;
   /** Internal transport callbacks, never serialized as part of the tool result. */
@@ -366,7 +377,20 @@ export type RaisedRequest =
   | ({ requestKind: "question" } & QuestionRequest)
   | ({ requestKind: "form" } & FormRequest)
   /** Raised by hirdd itself (the agent mesh), never by a harness. */
-  | ({ requestKind: "meshPermission" } & MeshPermissionRequest);
+  | ({ requestKind: "meshPermission" } & MeshPermissionRequest)
+  /** Raised by hirdd itself when an agent asks to use a browser profile (P680). */
+  | ({ requestKind: "browserPermission" } & BrowserPermissionRequest)
+  /** Raised by hirdd itself for an agent's `propose_schedule` (P627), never by a harness. */
+  | ({ requestKind: "scheduleProposal" } & ScheduleProposalRequest);
+
+/**
+ * A request hirdd raises itself (`meshPermission`, `browserPermission`, `scheduleProposal`): no
+ * harness knows it, so the end of the turn that raised it neither expires nor cancels it, and
+ * only a client answers.
+ */
+export function hirdOwnedRequest(kind: string): boolean {
+  return kind === "meshPermission" || kind === "browserPermission" || kind === "scheduleProposal";
+}
 
 /**
  * Normalised events. Every event names the native conversation it belongs to.
@@ -395,6 +419,12 @@ export type ProviderEvent =
       error?: string | null;
       usage?: TokenUsage | null;
       at?: Timestamp;
+      /**
+       * The account's usage limit ended this turn (`limitReached`, P630), as the harness
+       * reported it distinctly from other failures. `resetsAt`: when the limit resets, as the
+       * harness reported it; absent when it did not say.
+       */
+      limit?: { resetsAt?: Timestamp | null };
       persisted?: (error?: unknown) => void;
     }
   | { type: "itemStarted"; thread: NativeId; item: Item }
@@ -474,6 +504,9 @@ export interface SideChatSession {
 }
 
 export interface HarnessProvider {
+  /** A bounded native page or a description of a whole-session read for the indexer process. */
+  readHistoryForIndex?(thread: NativeId, view: "summary" | "full", cursor: string | null, fallback: number):
+    Promise<import("../search/records.js").HistoryPage | import("../search/records.js").SessionRead>;
   /** Whether creating a side chat requires the source to be idle. */
   readonly sideChatRequiresIdle?: boolean;
   /** Resolve the last finalized native turn when the provider can verify it more reliably than the projection. */
@@ -487,6 +520,13 @@ export interface HarnessProvider {
   /** One private, tool-free text completion, kept outside the conversation index. */
   completeEphemeral?(model: string, input: string, options: { effort: string; instructions: string }, signal: AbortSignal): Promise<string | null>;
   explainCommand?(model: string, command: string, signal?: AbortSignal): Promise<string | null>;
+  /**
+   * The harness's own command for a maintenance action on this instance (P633), or null when
+   * it has none. Run by `hirdd` only on the user's click (`providerInstance/maintain`).
+   */
+  maintenanceCommand?: import("./maintenance.js").MaintenanceCommands;
+  /** A maintenance step finished well (an update may have moved the harness): look again. */
+  maintenanceDone?(): void;
   /** Install, sign-in, backend, models. Called at start, on `provider/refresh`, on `descriptorChanged`. */
   probe(): Promise<ProbeResult>;
   /** One page of the conversation listing, for the thread index (see `ScanRequest`). */

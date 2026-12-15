@@ -13,6 +13,8 @@ use hird_core::design::{control, icon, line, pane, radius, row, scroll, shell, s
 use egui::Ui;
 use hird_protocol::GitFileStatus;
 
+pub(crate) mod target;
+
 #[derive(Default)]
 pub(crate) struct Renderer {
     #[cfg(feature = "preview")]
@@ -32,9 +34,17 @@ pub(crate) struct Renderer {
     pub(crate) external_address: String,
     /// Demo screenshots: a drawn stand-in for pages the build cannot render.
     pub(crate) demo_page: bool,
+    /// Casts of the browser on the target (P638): textures, touches, what was drawn this pass.
+    pub(crate) target: target::TargetUi,
 }
 
 impl Renderer {
+    /// Keep the last target picture behind the ended-cast notice on the same hub.
+    #[cfg(feature = "hub")]
+    pub(crate) fn reattach(&mut self) {
+        *self = Self { target: std::mem::take(&mut self.target), ..Default::default() };
+    }
+
     /// Whether the page of tab `id` asks one of its own dialogs (alert, confirm, prompt).
     pub(crate) fn page_dialog(&self, id: u64) -> bool {
         #[cfg(feature = "preview")]
@@ -485,6 +495,7 @@ fn tab_info(app: &HirdApp, area: &crate::preview_controller::BrowserArea, tab: &
         TabKind::File(_) => TabGlyph::File,
         TabKind::Diff(path) => TabGlyph::Diff(git_status(&area.tree, path).unwrap_or(GitFileStatus::Modified)),
         TabKind::Terminal(_) => TabGlyph::Terminal,
+        TabKind::TargetBrowser(_) => TabGlyph::Browser,
     };
     TabView { id: Entry::Tab(tab.id), title, tooltip, glyph, agent: tab.agent.clone(), unseen: false, bell: false, renamable: false }
 }
@@ -577,7 +588,10 @@ pub(crate) fn pane_menu(ui: &mut egui::Ui, app: &mut HirdApp, key: Option<&Threa
         },
         _ => &[],
     };
-    let rows = pane_view::add_pane_rows(browser, files, terminal, host.as_ref(), shells);
+    let shells = shells.to_vec();
+    let target = key.and_then(|k| target_pane(app, k));
+    let shells = shells.as_slice();
+    let rows = pane_view::add_pane_rows(browser, files, terminal, host.as_ref(), shells, target.as_ref());
     let mut entries: Vec<_> = rows.iter().map(|row| match row {
         pane_view::AddPaneRow::Heading { id, label } => ux_side::Entry::Section { id: id.clone(), label: label.clone() },
         pane_view::AddPaneRow::Item { id, label, reason, .. } => ux_side::Entry::Item(ux_side::MenuRow {
@@ -590,12 +604,130 @@ pub(crate) fn pane_menu(ui: &mut egui::Ui, app: &mut HirdApp, key: Option<&Threa
     Some(choice.clone())
 }
 
+/// The browser on the thread's machine for the + menu, when its `hirdd` can reach it (P638).
+pub(crate) fn target_pane(app: &mut HirdApp, key: &ThreadKey) -> Option<pane_view::TargetPane> {
+    if !app.client.target_browser_supported(&key.target) {
+        return None;
+    }
+    app.client.target_browser_refresh(&key.target);
+    app.client.target_browser_thread(key);
+    target_menu(&app.client, key)
+}
+
+pub(crate) fn target_menu(client: &hird_core::client::Client, key: &ThreadKey) -> Option<pane_view::TargetPane> {
+    if !client.target_browser_supported(&key.target) { return None; }
+    let machine = client.state.target_name(&key.target);
+    let tb = &client.state.target_browser;
+    let thread = tb.threads.get(key);
+    Some(pane_view::TargetPane {
+        machine, profiles: tb.paired(&key.target),
+        using: thread.and_then(|s| s.pairing.clone()),
+        serves_agents: thread.is_some_and(|s| s.serves_agents == Some(true)),
+    })
+}
+
+/// The "Open in …" rows for a link in `key`'s transcript (P747). `default` when the device
+/// can hand a link to its default browser.
+pub(crate) fn link_open_rows(app: &mut HirdApp, key: &ThreadKey, url: &str, default: bool) -> Vec<hird_core::link_open::LinkOpenRow> {
+    if !hird_core::link_open::openable(url) {
+        return Vec::new();
+    }
+    let target = target_pane(app, key);
+    let here = app.browsers.reason(&app.client, Some(key)).is_none()
+        && app.client.browser_host(key).is_none_or(|h| h.here);
+    hird_core::link_open::link_open_rows(url, target.as_ref(), here, default)
+}
+
+/// Open a transcript link where the user chose (P747): the user's own action, so no agent grant
+/// (P680) is involved. A profile's tab opens as the thread's target tab, shown in its pane.
+pub(crate) fn open_link_in(app: &mut HirdApp, key: &ThreadKey, url: &str, choice: hird_core::link_open::LinkOpenChoice) {
+    use hird_core::link_open::LinkOpenChoice;
+    if !hird_core::link_open::openable(url) {
+        return;
+    }
+    app.client.browser_interaction(Some(key));
+    match choice {
+        LinkOpenChoice::Default => app.apply(vec![crate::app::Action::OpenUrl(url.to_owned())]),
+        LinkOpenChoice::Here => {
+            let opened = app.browsers.new_tab(&app.client, key).and_then(|id| {
+                app.browsers.navigate(&mut app.client, key, id, url).inspect_err(|_| app.browsers.close(key, id))
+            });
+            if let Err(e) = opened {
+                app.browsers.notice = Some(e);
+            }
+        }
+        LinkOpenChoice::Profile(pairing) => {
+            let Some(p) = app.client.state.target_browser.paired(&key.target).into_iter().find(|p| p.pairing == pairing) else {
+                app.browsers.notice = Some(target::NOT_CONNECTED.to_owned());
+                return;
+            };
+            if !p.connected && p.can_open {
+                app.client.target_browser_open_profile(&key.target, &p.browser, &p.dir);
+            }
+            if app.client.state.target_browser.threads.get(key).and_then(|s| s.pairing.as_deref()) != Some(pairing.as_str()) {
+                app.client.target_browser_use(key, Some(&pairing));
+            }
+            app.browsers.target_new_tab(key);
+            app.browsers.pending_links.retain(|l| &l.key != key);
+            app.browsers.pending_links.push(crate::preview_controller::PendingLink {
+                key: key.clone(), pairing, url: url.to_owned(), since: std::time::Instant::now(),
+            });
+            pump_links(app, std::time::Instant::now());
+        }
+    }
+}
+
+/// Send each waiting link once its thread uses the chosen profile and that profile is
+/// connected; drop it when the user chose another or after [`LINK_WAIT`](crate::preview_controller::LINK_WAIT).
+/// Returns when to look again.
+pub(crate) fn pump_links(app: &mut HirdApp, now: std::time::Instant) -> Option<std::time::Duration> {
+    let mut next = None;
+    for link in std::mem::take(&mut app.browsers.pending_links) {
+        let using = app.client.state.target_browser.threads.get(&link.key).and_then(|s| s.pairing.clone());
+        let connected = app.client.state.target_browser.paired(&link.key.target).iter().any(|p| p.pairing == link.pairing && p.connected);
+        if using.as_deref() == Some(link.pairing.as_str()) && connected {
+            app.client.target_tab_open(&link.key, &link.url);
+        } else if using.as_ref().is_some_and(|u| u != &link.pairing) {
+            // The user chose another profile meanwhile.
+        } else if now.duration_since(link.since) >= crate::preview_controller::LINK_WAIT {
+            app.browsers.notice = Some(target::NOT_CONNECTED.to_owned());
+        } else {
+            next = Some(std::time::Duration::from_millis(500));
+            app.browsers.pending_links.push(link);
+        }
+    }
+    next
+}
+
 /// Act on the + menu's choice for a thread.
 pub(crate) fn add_pane_tab(app: &mut HirdApp, key: &ThreadKey, choice: pane_view::PaneChoice) {
     use pane_view::PaneChoice;
     if let PaneChoice::Host(device) = choice {
         app.client.select_browser_host(key, device);
         return;
+    }
+    match &choice {
+        PaneChoice::TargetBrowser(pairing) => {
+            let profile = app.client.state.target_browser.paired(&key.target).into_iter().find(|p| &p.pairing == pairing);
+            if let Some(p) = profile.as_ref().filter(|p| !p.connected && p.can_open) {
+                app.client.target_browser_open_profile(&key.target, &p.browser, &p.dir);
+            }
+            if app.client.state.target_browser.threads.get(key).and_then(|s| s.pairing.as_deref()) != Some(pairing.as_str()) {
+                app.client.target_browser_use(key, Some(pairing));
+            }
+            app.preview_ui.focus_address = Some(app.browsers.target_new_tab(key));
+            return;
+        }
+        PaneChoice::TargetBrowserStop => {
+            app.client.target_browser_use(key, None);
+            return;
+        }
+        PaneChoice::TargetBrowserPair => {
+            app.ui.settings = true;
+            app.ui.settings_page = hird_core::settings::Page::Browsers;
+            return;
+        }
+        _ => {}
     }
     app.client.browser_interaction(Some(key));
     match choice {
@@ -608,7 +740,7 @@ pub(crate) fn add_pane_tab(app: &mut HirdApp, key: &ThreadKey, choice: pane_view
                 app.browsers.notice = Some(e);
             }
         }
-        PaneChoice::Host(_) => unreachable!(),
+        PaneChoice::Host(_) | PaneChoice::TargetBrowser(_) | PaneChoice::TargetBrowserStop | PaneChoice::TargetBrowserPair => unreachable!(),
     }
 }
 
@@ -1360,6 +1492,10 @@ fn draw(ui: &mut egui::Ui, app: &mut HirdApp, key: &ThreadKey) {
     };
     if let TabKind::Terminal(sid) = tab.kind {
         ui.push_id(id, |ui| crate::terminal_ui::tab(ui, app, sid));
+        return;
+    }
+    if let TabKind::TargetBrowser(name) = tab.kind.clone() {
+        ui.push_id(id, |ui| target::draw(ui, app, key, id, &name));
         return;
     }
     if let TabKind::Btw(id)=tab.kind.clone(){crate::btw::draw(ui,app,key,&id);return;}

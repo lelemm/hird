@@ -120,7 +120,7 @@ The mechanics that do not exist on a phone map to Android mechanics that do the 
 | Ctrl / Shift selection | A tap on the state mark; Select range and Select all |
 | Keyboard, Commander (P599) | **Ctrl+Space** on a hardware keyboard opens Commander. [Touch routes](design/android-parity.md#commander-and-touch-routes) use the thread list, menus, cards, composer and Settings. |
 | Back and forward | The system Back gesture; Forward and the history lists in ⋮ |
-| The tray | "Keep running in the background": a foreground service with the ongoing notification "HIRD · N need you" and **Quit** |
+| The tray | "Keep running in the background": a foreground service with the ongoing activity summary (P711) and **Quit** |
 | Sticky toasts | High-importance notifications with the same actions |
 | An integrator's dialog over the window (P418) | A dialog in a thread is its card, built from the layout tree (`DialogLayout`); one without a thread opens as a sheet from its row above the thread list or from its notification; Back or × closes it (a cancellation), **Later** hides it |
 | Side pane and divider | Tabs at compact width; the split at expanded width |
@@ -133,6 +133,11 @@ Back returns to the source thread and reopens its Related agents sheet.
 Medium and expanded widths (foldables, tablets) use the desktop's own narrow-window rules, and
 at expanded width the desktop layout as it is.
 
+**Proposed (P626).** A phone held sideways gets a layout of its own, chosen by height as well
+as width; see [form factors](design/android-screens.md#form-factors). It is built, apart from
+the cast browser tab (P622 is not built), checked on the phone and tablet emulators (what was
+and was not checked is listed there), and stays Proposed until the owner confirms it.
+
 ### Keep the screen on (P431)
 
 **Settings → Keep the screen on while HIRD is open** is below the page list with the other
@@ -140,6 +145,18 @@ phone settings. It defaults to off. Turning it on immediately keeps the screen f
 while the activity is resumed, which uses more battery. Turning it off or leaving the activity
 restores the normal screen timeout. The activity uses Android's window flag. One preference is
 stored on the phone and used across all hubs, including when switching between them.
+
+## Reviewing changed files
+
+On Android, **Changed N files**, the line counts and **Show all** sit together.
+Tapping the row brings the summary into view with the turn’s diffs directly below it
+in edit order. **Hide all** restores the usual conversation order and folding.
+
+## Search in the thread list
+
+Below the title and ID matches, **In conversations** shows the same [search results](07-ui.md#sidebar)
+as desktop. The controller splits snippets into highlighted and plain runs and supplies local
+times, machine status and **Load more**. Tapping a match opens the thread.
 
 ## Resource coordination in the thread list
 
@@ -222,7 +239,7 @@ hands the transcriber the PCM it asked for. The answer to a Send is written ahea
 events already queued for the phone, and a Send left as "may or may not have arrived" is
 settled after the reattach (`op/settle`): sent, or failed with Retry. A
 recorded chunk no longer rebuilds the controller's views. A link that stops carrying bytes
-while the phone waits for an answer is given up after about 8.5 s and attached again, and a
+while the phone waits for an answer is normally given up after about 8.5 s and attached again, and a
 network change (Android's default-network callback, `shell.network`: a new default network,
 or, under a VPN such as Tailscale, whose default network stays the same, a change of the
 transports it reports, Wi-Fi to mobile data or back) probes the link — even
@@ -230,8 +247,23 @@ one that was receiving a reply a moment ago, since the old path may be gone — 
 waiting reattach at once; so does coming back to the foreground. After a network change the
 link gets 12 s rather than 6 to answer (the tunnel is moving), an attach attempt in flight is
 restarted on the new network, and failed attempts in the next 30 s are retried within 1 s.
-While the link is being checked the phone says **Checking the connection to the hub…**
-instead of looking connected. A dictation keeps recording through a drop and is
+An **established cellular VPN** session gets 22 s from its probe (P700), including
+when the underlying radio switches without a callback. Any incoming byte cancels the
+probe, even part of a compressed frame. A delayed watchdog still queues a real probe
+before starting that budget. EOF and I/O failures end the connection immediately.
+For 30 s after a cellular VPN loss, retry delays are also capped at 1 s even without a callback.
+A truly silent path can thus take 24.5 s to give up after a send. Initial attempts keep
+their ordinary timeouts. Signal-strength changes alone do not trigger probes.
+
+While automatic recovery runs, only the composer hint says **Checking the connection
+to the hub…** or **Reconnecting to the hub…**. An established connection gets 30 s
+from loss to complete another hello before the Retry surface replaces the hint.
+A rejected hello or failed initial attach still offers recovery immediately. A fresh
+ordinary message queued while checking or reattaching waits in this controller
+(one per thread) for first dispatch on progress from the verified link or a new hello
+from the same hub. Send now, shell commands, compaction
+and edits of the target's queue wait for connectivity. An already dispatched message
+is never resent. A dictation keeps recording through a drop and is
 transcribed whole after the reattach. Measured with `crates/hird-app/tests/remote_latency.rs`
 (`--ignored`; same 75 ms / 1 Mbit/s proxy, a 120-turn thread open, the fake transcriber):
 
@@ -247,6 +279,42 @@ transcribed whole after the reattach. Measured with `crates/hird-app/tests/remot
 | Drop in the middle of a dictation | dictation lost | all words, 0.17 s after Stop |
 | A Send whose answer was lost | "may or may not have arrived", for good | settled after the reattach |
 
+**Field evidence (P700, 2026-12-12, São Paulo).** Sampling the POCO’s TCP socket
+once per second from 19:17:40 through 19:27:40 showed four replacements. Each
+followed data queued without acknowledgements for 9–13 s. Tailscale repeatedly
+reported relay then direct contact at the same carrier endpoint. A 22 s stall also
+recovered. The last TCP connection survived the move to the LAN at 19:22:45.
+The owner saw a fall from 5G to 3G+ during the trouble. These observations support
+a radio interruption but cannot establish why the tunnel lost traffic or which end
+closed each socket. With a surviving socket buffered dictation and stream bytes
+continue in order. A new socket restarts dictation from the retained recording
+and catches up the transcript from its journal position (P617–P618).
+
+**Emulator check (P700).** With 250–300 ms each way and the debug cellular VPN
+hint, a deterministic 16 s pause during dictation previously caused a second
+hello at 8.85 s and two starts competing for the same recording. The updated
+phone kept its connection and sent audio at 16.39 s. A 26 s pause instead
+produced a hello at 24.83 s and a successful replacement start at 26.33 s.
+The hub rejected the delayed start on the old socket. After a forced TCP close
+the first post-hello request took 0.82 s (previously 0.89 s). These are single
+observations on the shaped proxy, with random stalls disabled for the timed
+pauses. They do not measure a real radio switch.
+
+### Connection history (P702)
+
+In **Settings → Advanced → Hub**, enable **Diagnostic telemetry** to collect phone
+events for this hub. The setting is shared across its clients and defaults to off.
+Advanced shows the local history. The newest 128 events survive a restart, separately
+for each saved hub. The phone records probes and their first byte and ping round trip,
+transport failures, reconnect attempts, Android network capabilities and VPN owner
+when visible, power state and app/service lifecycle. A VPN flag says what Android saw.
+It cannot establish that the peer was reachable, and Android can hide VPN ownership.
+No periodic ping is added. After recovery the phone sends the ring to the same hub.
+A [fresh agent lookup](10-agent-mesh.md#connection-diagnostics) also requests it.
+The hub merges both clocks, so compare event order cautiously if device clocks differ.
+See [what agents can learn](threat-model.md#connection-diagnostics-p701-p702).
+
+
 ## In the background (P619, P620)
 
 When the app stops (`onStop`), and for every saved hub that is not the one shown, the hub
@@ -260,13 +328,15 @@ wakes the radio for seconds. So it gets only what changes something it shows out
 | --- | --- |
 | A request that needs the user, one answered elsewhere (its notification goes), a change of a request's text | At once, as a patch of the request list (`hub/notifications/requestsPatch`): the entries that changed, with the location, kind, short title, worker and the allow/deny ids the notification's buttons need |
 | The "N need you" count | At once: the index changes that can move it — a thread starts or stops needing the user, its writer changes, a new thread already needs the user — as patches |
+| Running threads, running workers and finished unread threads (P711) | A changed `hub/notifications/activity` snapshot at most once every 30 s, with no extra index rows |
 | An agent calling the user (`call_user`), the phone's own voice call | At once |
+| A thread the user asked about finished (P629, **Tell me when it finishes**): `hub/notifications/finished`, or its ring | At once; nothing about other finished threads |
 | A hub moving, the answer to a notification's Allow once / Deny | At once |
 | Everything else of the index (running, done, titles, previews, git), target telemetry, live events of open conversations, `hub/index/changed` | Not sent; the phone syncs from its token when it comes back |
 | The phone's own saved-page refreshes | Not made; they resume in front |
 
 The controller does not rebuild its views for a message that changes none of the above: in
-the background it builds a frame only when the request list, the count, an incoming call, the
+the background it builds a frame only when the request list, the counts, an incoming call, the
 voice call or the hub's own entry (name, connection, a move) changed, or when the app sent a
 command. The attach's TCP keepalive waits 5 minutes on the phone's end (10 on the hub's)
 instead of 30 s ([02](02-architecture.md#attaching-over-tailscale)): with Tailscale each probe
@@ -274,9 +344,20 @@ also restarted 45 s of its own 3-second heartbeat, so the 30 s probes kept the r
 A request still arrives at once on a live link; a hub machine that died silently is noticed
 within about 5 minutes, and a network change at once (P618).
 
-On `onStart` the controller syncs each target's index from the token it had and subscribes
-again to the open conversations that missed events; the views it last showed stay on screen
-meanwhile.
+On `onStart` the controller syncs each target's index from the token it had and
+requests the selected conversation's missing events in the same round trip.
+The last screen stays usable while this runs.
+
+The foreground service shows **HIRD** with “2 need you · 3 running · 8 workers running ·
+4 finished unread”. Zero parts disappear. With all four zero it says “Keeping your agents
+in reach”. The sidebar's running filter includes waiting and background processes.
+A worker has a spawning parent or is a native subagent. The unread count includes idle,
+done and failed rows marked unseen. The counts cover the unfiltered list and workers,
+excluding archived and dismissed threads. In front the controller uses its current sidebar.
+In the background it uses the hub's three counts and still updates “need you” immediately.
+Rust sums saved hubs for the collapsed notification and names each in the expanded text.
+Tapping opens HIRD and **Quit** stops it. Updates stay silent on the low-importance
+private channel and respect lock-screen redaction.
 
 Measured with `crates/hird-app/tests/link_traffic.rs` (`a_phone_in_the_background`,
 `--ignored`): the Android controller in the background over the lossy proxy (75 ms each way,
@@ -294,6 +375,16 @@ approval every 20 s answered on another client 6 s later. Before → after P620:
 | `call_user` → the phone rings | 143 ms | 131 ms |
 | Back in front: open thread / list current | 0.35–0.48 s / 0.22 s | 0.41–0.72 s / 0.03–0.23 s |
 
+Remeasured for P711 on top of #55 with the same ignored test and a fresh fake-provider
+bundle. With a gap over 2 s defining a wake-up, busy traffic went from 21,600 B in
+128 s (610 KB/h, 593 wakes/h) to 21,553 B in 126 s (614 KB/h, 655 wakes/h).
+The three activity messages used 75 B on the wire and started three bursts. The test's
+ten concurrent “workers” are started as ordinary threads, so P620 already sent their
+root transitions in both runs. The first idle minute went from zero to one trailing
+31 B snapshot of the final counts (1,860 B/h and 60 wakes/h if extrapolated). No
+timer repeats it. A 60 s interval would halve the upper bound on activity sends from
+120 to 60 per hour at the cost of another 30 s of lag.
+
 Not in those numbers (below the application): the TCP keepalive. Before, both ends probed every
 30 s, and each probe kept Tailscale's 3-second heartbeat going for 45 s, so the radio of an
 idle phone never rested; after, at most one probe every 5 minutes from the phone and every
@@ -302,6 +393,40 @@ idle phone never rested; after, at most one probe every 5 minutes from the phone
 A fresh phone's first index is packed by the hub (P619,
 [02](02-architecture.md#index-forwarding-and-background-windows-p619)): on a live hub of 833
 threads, 289 KB instead of 3.01 MB, with the rows' sidebar fields intact (measured before inactive rows kept their capped preview for the sidebar filter, which adds up to 200 characters per row before compression).
+
+### Screen off and unlock (P703)
+
+When HIRD was on screen at lock, the first screen-on signal after at least 10 s
+off sends `shell.wake` to the selected hub controller. The phone measures sleep
+with `elapsedRealtime`, which includes deep sleep. The normal Rust quiet clock
+can exclude suspend time. Android may send the screen-off broadcast just before
+or after `onStop`, so the receiver also accepts a stop within the previous 2 s.
+User-present and activity start are fallbacks for the same wake. Screen-on alone
+does not show content, mark anything read or switch the hub to foreground traffic.
+
+A waiting reconnect goes immediately. An established link gets a single
+`hub/ping`. After a second of silence, while the composer quietly indicates a
+check, try one new TCP path to that same address. It must answer a ping within
+3 s of connecting and beat the first incoming byte on the existing link.
+Failure leaves the original watchdog and its cellular VPN grace intact.
+On success the normal verified hello takes over. The phone never sends a
+second copy of an uncertain operation. No periodic application ping, wake lock
+or background alarm is added.
+
+At actual foregrounding, the phone includes the selected transcript position in
+`hub/client/visibility`. A complete replay from the hub ring saves a round trip
+even when the socket stayed healthy. An incomplete replay falls back to the
+existing subscribe/reset path. See [index forwarding](02-architecture.md#index-forwarding-and-background-windows-p619).
+
+**What the phone can show.** Compare screen off, Doze, network, screen on,
+probe, first byte, round trip and any retry/attach in [connection history](#connection-history-p702).
+A [foreground service and battery exemption](https://developer.android.com/training/monitoring-device-state/doze-standby)
+reduce Android restrictions. They do not pin the
+[mobile radio](https://developer.android.com/develop/connectivity/network-ops/network-access-optimization)
+in its active state. Android's [always-on VPN](https://developer.android.com/develop/connectivity/vpn#always-on)
+can keep the VPN service running. Tailscale still manages peer connectivity,
+including [relay fallback and path discovery](https://tailscale.com/docs/reference/derp-servers).
+A relay observation or a fresh handshake alone cannot identify why a packet was delayed.
 
 ## Startup
 
@@ -380,6 +505,59 @@ Interaction on the other device moves the host back. Loopback previews travel th
 connection. Public pages use Android's network. See [Web preview](11-preview.md#android-p380-and-p444)
 and [host selection](11-preview.md#host-selection-confirmed-p444).
 
+### Browser on the target (P622, P625, P638, P680, P681)
+
+In a thread’s **+** menu, **Browsers on ‹machine›** lists the paired profiles from the
+shared controller. Choose a profile and enter an address, or choose **Pair a browser profile…**
+to open **Settings → Browsers**. That page shows the extension and connection status,
+a one-time code with Copy and the time left, Open for stopped profiles that can be launched,
+Forget and each permitted thread with Revoke. **Use this device's browser instead** closes
+the thread’s tabs on the machine. Choosing a profile gives the agent no permission. Its
+request appears in **Needs you** and in the conversation with Allow and Deny. The composer
+stays available while the request waits. Answering a copy in a parent conversation gives
+the decision to the worker that asked.
+
+Pressing **Go** or Enter finishes editing the target address. The field then follows the
+page through redirects. The toolbar offers **Stop loading** while the page loads and
+**Reload** once it finishes. Each tab follows its own profile’s connection. After a
+cast ends, **Show again** starts a new one once that profile is connected.
+
+While the user types a target address, the shared controller suggests addresses from that
+profile (P737): its history when the paired extension offers it, else the addresses opened
+through HIRD and its open tabs. The rows lie over the cast, so the page keeps its size, and
+show the title above the address. A tap opens one. Leaving the field drops them. An older
+`hirdd` gives none. See [Address suggestions](11-preview.md#address-suggestions-p737).
+
+Only the visible target tab casts, on the desktop picture path (P748): the controller puts
+one whole tile picture at a time in a second native slot beside the desktop's and wakes the
+frame reader (`castTile`), which decodes it there; the cast pane composites it and
+acknowledges it after drawing (`browser.targetTileDrawn`). A picture it cannot decode, or a
+hub without the path, returns the cast to one JPEG at a time in a separate `castFrame` view,
+decoded off the UI thread and acknowledged after drawing.
+A page the browser on the target cannot draw at all, or an ended cast, shows a message over the
+last picture; a covered or minimized window keeps casting (P732). The page gets the
+pane's own pixels at scale 1, as a remote desktop does (owner, 2026-12-14): sharp, laid out as
+wide as the pane has pixels, so the page's text is small. The viewport is still mobile. Each pointer event chooses
+touch or mouse by tool type. Finger samples carry all remaining points, and scroll sends wheel
+deltas. Android batches input once per display frame with the original event times, including
+historical moves. The target replays the spacing. A band of the cast up to 200 dp tall (Android's limit per edge), around
+the last touch and at first in the middle, is kept from the system's side-edge Back gesture, so
+a drag that starts at the screen's edge reaches the page; the rest of the screen keeps the
+gesture.
+
+An editable page field opens the keyboard. **Keyboard** in the toolbar also opens it.
+The keyboard covers the picture without moving or resizing the viewport. Composing text,
+committed text and key events travel separately. See [Browser on the target](11-preview.md#browser-on-the-target).
+
+### Open in … on a link (Proposed, P747)
+
+A long press on a link in the transcript opens a menu: **Copy link**, then for an `http(s)`
+link the controller's "Open in …" rows (`browser.linkOpen`, `{id, label}`), the same rows as
+egui's ([07](07-ui.md)). A row is sent as `transcript.openLink {threadId, url, id}`; the
+controller opens it in the thread's browser on its machine or in the phone's own browser, and
+**Open in default browser** (`link.open.default`) is opened by the app itself. A tap still opens
+the link as before.
+
 ## Importing from the phone (Confirmed, P445)
 
 In Appearance, **Export theme…** beside each custom theme opens the Storage Access Framework
@@ -413,6 +591,39 @@ catalog's limits, so a larger one is refused with the desktop's message. The det
 (invariant 12). In an SSH sign-in on the phone, the key file is a path on the hub's computer,
 where the hub reads it, and the field says so.
 
+## Proposed additions (P627–P629)
+
+- **Schedules (P627).** The thread list has the same **Threads | Schedules** tabs as the
+  desktop sidebar. A schedule opens as the draft screen, and its hour uses the system time
+  picker ([07](07-ui.md#schedules-tab)). **Built (slice 3).** **Threads | Schedules** sit as text
+  tabs under the top bar (the chosen one bold, the other muted); in the Schedules tab the list
+  is the schedules grouped by project (the clock mark, the title, the next run; the *when* on
+  the second line), **+** starts a schedule, and a tap opens its draft screen: "Every
+  ‹weekday› at ‹08:00› ‹zone›," above the new-thread sentence, the hour through the system
+  time picker (`android.app.TimePickerDialog`, 12- or 24-hour as the phone is set), the days
+  from a sheet of the three sets and the seven days, then the run mode, the title, **Run now**
+  · **Pause** · **Delete** and **Runs**; **Save** is the composer's primary button. An agent's
+  proposal is a card like the desktop's (the whole prompt; **Save schedule**, **Edit…**,
+  **Dismiss**), and it leaves the composer free. The frames are `scheduleTabs`,
+  `schedulesTab` and `schedules` in the sidebar frame and `schedule` in a draft's composer
+  frame (`view_controller/schedules.rs`).
+- **Project defaults (P628).** **Defaults…** in Settings → Projects opens as a modal dialog
+  over Settings, as the icon actions do ([07](07-ui.md#projects)). *Built:* the dialog lists the
+  tiers as radio rows with their lines, from the same descriptor as the egui plate; the row's
+  status says *Starts in Auto*.
+- **Tell me when it finishes (P629).** Built. In a thread's menu (the action sheet shows
+  **Notify**, **Call me** and **Turn off** under it); the row shows a bell. Its notification
+  or ring reaches a phone in the background at once ([07](07-ui.md#tell-me-when-it-finishes)).
+  The notification ("‹title› finished", "Done · on ‹machine›") is on its own channel,
+  *Threads that finished*; on the lock screen it reads only "A thread finished". A tap opens
+  the thread. Nothing is shown for the thread on screen while the app is in front.
+  Measured with `link_traffic.rs` (`a_phone_in_the_background`, 2026-12-12, the load above):
+  with nothing watched the background link carries the same as before it (21.6 KB both ways
+  on the wire in 127 s, against 21.9 KB on the base; most of it the roots' busy/idle patches
+  of this rig, whose ten "workers" are roots); with `HIRD_LT_WATCH=3` (three workers watched,
+  57 turn ends) 57 notices arrive, 1.8 KB on the wire (about 32 B each), and the wake-ups an
+  hour stay as they were (598 against 593), since a notice rides the burst of the turn's end.
+
 ## Open points
 
 - Delivering notifications in the background: Android's limits on foreground services must be
@@ -445,8 +656,13 @@ the expanded target resource list in its footer, including every measured volume
 The compact rail identifies each platform by icon and shows CPU, memory and disk icons beside numeric percentages; disk shows I/O pressure (Windows busy-time estimate), with capacity separately in the detailed volume list.
 Segmented meters remain in the expanded resource footer.
 CPU pressure, Memory and Disk pressure readings are centered within their columns. A short chat folds hardware into the sheet and retains a small square
-for warnings. The overflow harness carries the hidden count at bottom right, an unread
-ring, and the attention mark centered on the glyph. Tapping it opens the first hidden agent.
+for warnings. The workers branch shows the total alive across the rail. The overflow harness
+turns an arc while any hidden agent runs and keeps its unread ring and centered attention
+mark. Its count shows the hidden agents alive (running, waiting or needing you) over all
+hidden agents, including read completions, as **8**/30. With none alive only the muted
+total remains. Touch and hold the branch or overflow for the controller's activity summary.
+When a short viewport folds the entire group into the harness, every live agent counts
+as hidden. Tapping it opens the first hidden agent.
 The bounded resource footer uses the full width for one target. For WSL with a related
 Windows host, tabs switch between readings. The project volume and a distinct Git worktree volume remain visible with right-aligned Project location and Worktree location labels. Extra volumes expand below these using text-only Show more / Show fewer volumes actions, without chevrons. Short sheets use Show / Hide target resources.
 The footer respects the navigation inset and scrolls independently of the agent list.
@@ -468,3 +684,167 @@ exact Telecom call ID; cancellation before promotion still completes the service
 without starting media. If the OS rejects CallStyle, use a conventional call notification
 with the same controls. Incoming rings without full-screen permission also use conventional
 Answer and Decline actions; a rejected notification must not crash the app.
+
+Answer from Telecom or the notification enters the same call activity, including over
+the lock screen. After the activity resumes with consent and microphone permission,
+the phone accepts the Telecom connection, sends `shell.answerAgentCall` for that
+invitation and starts the foreground service. This reserves setup time before ICE
+gathering. A tap on the notification body only opens the screen. The call stays on
+**Connecting…** until both ICE and the WebRTC event channel are ready. Only then
+does Android send `shell.voiceCallReady` with `connected: true`.
+
+Both directions send a fresh local `attemptId` on `shell.voiceCallStart` and use it
+for readiness, pause and end commands. The
+controller echoes it in `shell.voiceCall`, so the phone can ignore an earlier call’s
+answer or failure while still showing an identical refusal of the new call. A
+disconnect before media connects leaves an explanation visible. After minimizing,
+a failure appears across the app. Tap it for details and **Open chat** to return
+to the calling thread. A short loss of an active ICE path shows **Reconnecting…**
+on the call screen, banner and notification. Recovery uses the same peer. After
+20 seconds of loss or a definitive media failure the phone releases the peer and
+asks the hub to pause the call. When the hub offers a resume marker, tap the
+phone in that thread to resume. HIRD never redials automatically.
+
+## Desktops (P698)
+
+The third tab in the list opens [Desktops](18-desktop.md). The controller sends the
+same target groups, reachable methods, certificate, sign-in state and remembered user name
+as on egui. The password field lives only in the sign-in form and clears on submission.
+One tile at a time crosses JNI in a direct buffer. The Android frame reader
+decodes it off the UI thread. Drawing the changed rectangle triggers its acknowledgement.
+Leaving the desktop or backgrounding the window releases input and hides the stream.
+
+The desktop's sign-in options carry the Teams setting (P725, P728): **Off**,
+**Observe Teams media offer** or **Use this device for Teams calls
+(experimental)**, applied at the next connection. The projection gives
+`teamsMode`, `teamsCallsAvailable` (the hub can grant calls, this build has the
+engine, not Windows), `teamsHelp`, `teamsStatus`, `teamsLocalConsent`,
+`teamsAudioActive`, `teamsMuted`, `teamsCamera`, `teamsGeneration` (a decimal
+string) and, after an opening, `teamsTrace`. `desktop.teamsMode {id, mode}` and
+`desktop.teamsConsent {granted}` work before a session opens; the consent is kept
+on the phone, not on the hub. `desktop.teamsMute` and `desktop.teamsCamera` carry
+`stream` and `generation`; with no call running they only explain why. See
+[18](18-desktop.md#observe-teams-media-offer-p718p720-proposed).
+
+Pointer mode starts with a virtual arrow. Move a finger to move the arrow, tap to click,
+hold and drag to drag, tap with two fingers to right-click, drag two fingers to scroll
+and pinch for local zoom. A mouse uses absolute coordinates. A desktop offering real
+touch has a Touch mode switch. Keys opens the keyboard. Tap Ctrl, Alt or Win once for
+the next key, twice to hold it and again to release it. Fn shows the extended key row.
+
+On a portrait phone a docked thread uses the lower 40% initially. Drag the divider to
+resize it. Float turns the thread into a draggable bubble and opens it as a bottom sheet.
+On a short landscape phone the desktop starts in full screen. Its menu opens the keyboard,
+the list or the thread panel, which docks or floats at the right. Expanded windows keep the
+list beside the desktop outside full screen. The chat uses the existing thread screen.
+The keyboard covers the picture and the view follows the cursor. The controller requests
+a new remote size only for a change of desktop area or density that lasts 300 ms.
+
+Teams media settings are in the desktop's sign-in options and connected menu. Choosing
+**Use this device for Teams calls (experimental)** sets the desktop's mode. Turning on
+**Allow this device to answer Teams' media offer** can request microphone permission and grants local
+consent for this viewer. The active Teams bar is scoped to a call generation. Its camera starts off and only
+**Turn camera on** can request camera permission. Permission results are bound to the
+desktop stream, call generation and foreground viewer that requested them. Backgrounding
+or switching hubs hides an active local Teams viewer. The desktop menu copies the
+controller's sanitized Teams trace only when the user chooses to copy it.
+
+The Android media adapter uses system MediaCodec for Baseline H.264 Annex B and
+the pinned SlimCore Android audio and Camera2 provider. Capture additionally requires
+call-local consent and transient audio focus, and loss of focus invalidates the device
+lease. The current opening ends before device startup. The adapter's
+`teams-media` instrumentation mode exercises the AVC path with a generated I420
+image and checks that a host without a call grant refuses all device opens.
+
+Checked against Windows 11 on the phone and tablet emulators in both orientations. The
+server reported 1080 × 2090 on the portrait phone and 2268 × 1080 in landscape with the
+cutout inset. The tablet reported 1600 × 2360 in portrait and 1880 × 1400 beside the list
+in landscape. Windows drew a taskbar about 120 physical pixels tall on the phone and
+96 on the tablet, consistent with scaling for the two screen densities. The virtual
+pointer opened Start in all four layouts. A direct touch also opened Start on the tablet.
+
+### Viewer-local video test
+
+This developer build opens a synthetic scene in the real Compose desktop pane.
+Its separate app ID and manifest have no launcher and no connection to a hub.
+Use a test device with USB debugging, or `yaac-phone` on the Android emulator.
+Set `ANDROID_HOME`, `ANDROID_NDK_HOME` and `ANDROID_SERIAL` to the SDK, NDK
+and chosen adb device. Install the matching Rust Android target and cargo-ndk.
+From the repository root run the following for an x86-64 emulator.
+For a phone replace `x86_64` with `arm64-v8a` and use the aarch64-linux-android target.
+
+```sh
+export CARGO_BUILD_JOBS=2 CARGO_PROFILE_RELEASE_LTO=false
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+cargo ndk -t x86_64 -P 29 -o android/app/build/media-jni build --release --locked -p hird-android --features media-scene
+(cd android && ./gradlew --max-workers=2 -PmediaScene :app:assembleDebug)
+adb -s "$ANDROID_SERIAL" install -r android/app/build/outputs/apk/debug/app-debug.apk
+adb -s "$ANDROID_SERIAL" shell am start -S -n dev.hird.android.media/dev.hird.android.ui.MediaScene --ei seconds 60 --ei streams 4 --ez dock true
+```
+
+For the [emulator measurements](18-desktop.md#android-measurements-on-yaac-phone-rust-release-opt-level-2-lto-off-16-codegen-units-non-debuggable-apk),
+the API 36 AVD used host graphics (NVIDIA RTX 2060), two cores and 2048 MiB RAM.
+Gradle built the non-debuggable scene offline with `-x :app:lintVitalDebug` because
+the lint plugin was absent from the local cache. This flag only applies to the
+measurement build. For the small filter correctness tests run
+`cargo test --locked -p hird-core --lib desktop_media::reduce::tests`.
+
+The [scene gestures](design/android-screens.md#desktop-video-test-scenes-developer-build-only)
+exercise both placements. Use `--ez script true` for two seconds of normal video,
+two seconds of transposed frames in bursts of four, four seconds of silence
+(“Paused” after two), two seconds of resumed video, then removal. Add
+`--ez busy true` to keep changing the desktop. Two pre-encoded lossless 1280 × 720
+pictures alternate through the adaptive decoder, the same JNI tile buffer and
+`DesktopTile`, the view store and `DesktopView`. The worker waits for each real draw
+acknowledgement. No RDP server or network timing is involved.
+
+The benchmark passes `--ez diagnosticTelemetry true` for this isolated scene.
+By default there is no media telemetry. Only elapsed times, sizes and counts are
+reported, never pixels. Run on demand with the screen unlocked and the app in front.
+
+```sh
+python3 android/media-bench.py
+python3 android/media-bench.py --case 720 30 1 0 --seconds 1800
+adb -s "$ANDROID_SERIAL" uninstall dev.hird.android.media
+```
+
+Read the output on the host. The default matrix runs three seconds of warm-up
+and ten seconds of measurement per case. The four case arguments are video
+height, requested fps, stream count and busy desktop (0/1). A zero-stream
+case is the baseline for that desktop. All durations are p50/p95/p99 in ms.
+
+* `latency` measures Rust publication to display. The worker calibrates
+  `Instant` against `System.nanoTime` before starting, using the midpoint
+  of the shortest of eight calls. Match the draw inside the frame’s
+  `DrawStart..SyncQueued` interval in `dumpsys gfxinfo … framestats`.
+  Match its `GpuCompleted` timestamp exactly to the frame-ready fence in
+  `dumpsys SurfaceFlinger --latency` and use that row’s actual present time.
+  If absent, use a valid `DisplayPresentTime` from gfxinfo. A dash means
+  no matching timestamp. The emulator result ends at guest composition.
+  Screen scanout, source generation and decoding before publication are excluded.
+* `match` counts matched draws over committed draws. `n` spans first to last
+  committed sequence per slot. Gaps are `skipped`. `displayed` counts unique
+  sequences with matched timestamps, and `unknown` counts committed sequences
+  without a match. Compare with requested fps × streams × seconds to see
+  source pacing shortfalls too. After timing, PixelCopy checks the last stable
+  frame’s sequence and millisecond timestamp in every slot. A mismatch fails the run.
+* `frameCommitCallback` ends when Android delivers the frame-commit callback, which
+  can run late. `overlay` times placement and draw recording on the main thread.
+  `main` covers the whole window’s DrawStart to SyncQueued interval.
+  `desktop` is the rate of full pictures acknowledged after drawing.
+* `CPU` is process CPU as a percentage of one core, including the synthetic
+  generator and diagnostics. `PSS` gives median and maximum sampled proportional
+  memory in MiB (`dumpsys meminfo --local`, every two seconds, once a minute
+  for long runs). Subtract the matching zero-stream baseline. `GC` gives total
+  and blocking collections. Compare the first and last five minutes of the
+  soak as well as its memory series. Android versions and vendors vary in
+  which display timestamps are accessible to adb. Record the refresh rate,
+  display size, battery and thermal state when comparing phones.
+
+The desktop’s own Canvas keeps the video under the cursor. A worker copies
+each newest RGBA buffer to an Android bitmap and invalidates only on change.
+It can box-filter by two or four if both dimensions divide evenly and the
+previous mapped width fits that resolution. A zoom or resize changes the
+hint for the next frame. Rendering and clipping always use current geometry.
+A view holds at most one pending bitmap and one drawn bitmap per slot.
+RenderThread and the garbage collector can retain older allocations.

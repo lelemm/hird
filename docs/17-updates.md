@@ -83,6 +83,15 @@ A UI may have **several saved hubs**, on different builds. Every attach route is
      service too. Data is kept by default, and the uninstaller says that the Windows target
      stops being reachable.
 
+## Browser extension
+
+The optional `browser-extension` zip carries the GitHub release's build id. The release
+manifest (`manifest.json`) lists its size and SHA-256. The zip sits outside the UI, hub and
+daemon update sequence. Neither HIRD nor the browser updates an unpacked install. [Verify the new zip](install.md#browser-extension),
+replace the contents of the original folder and click **Reload** in each profile's extensions
+page. The manifest key keeps the id stable and the pairing stays in the profile. HIRD does
+not publish the extension to any store.
+
 ## Coordinator contract
 
 `hird_core::update` owns the build comparison and exact release lookup. The lookup returns the
@@ -187,6 +196,11 @@ with a `windowsInterop` target. Updating that user unit replaces only the Linux
 hub binary and never runs Windows Setup. A separately managed Windows daemon
 bundle remains the responsibility of its launcher or installer.
 A Windows hub sets `windows`.
+
+Linux stages executable files for both the desktop and hub with `/usr/bin/tee` (coreutils).
+The writer exits before HIRD checks the version or replaces the installed file. This keeps
+concurrent process launches from holding the file open for writing and blocking its first
+execution (`ETXTBSY`).
 
 ### On this computer, on Linux
 

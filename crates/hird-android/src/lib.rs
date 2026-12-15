@@ -44,6 +44,8 @@
 //! thread is safe: it finishes on the controller it already holds.
 
 mod bridge;
+#[cfg(all(target_os = "android", debug_assertions))]
+mod teams_media;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -212,8 +214,10 @@ pub fn stop(handle: i64) {
 /// The JNI symbols of `dev.hird.android.core.NativeController`. Each one converts its
 /// arguments, calls the safe function above inside `catch_unwind` (an unwinding panic must not
 /// cross into the JVM), and turns an error into a Java exception.
-#[allow(unsafe_code, reason = "`#[unsafe(no_mangle)]` is how the JVM finds a native method")]
+#[allow(unsafe_code, reason = "JNI entry points and the checked copy into a JVM-owned direct buffer")]
 pub mod exports {
+    #[cfg(feature = "media-scene")]
+    mod media;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use jni::JNIEnv;
@@ -246,6 +250,64 @@ pub mod exports {
     fn frame(env: &mut JNIEnv<'_>, frame: Option<String>) -> jstring {
         let Some(frame) = frame else { return std::ptr::null_mut() };
         env.new_string(frame).map_or(std::ptr::null_mut(), jni::objects::JString::into_raw)
+    }
+
+    #[cfg(all(target_os = "android", debug_assertions))]
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_hird_android_core_NativeController_teamsMediaSynthetic(
+        mut env: JNIEnv<'_>,
+        _this: JObject<'_>,
+        host: JObject<'_>,
+        codec: jni::objects::JClass<'_>,
+    ) {
+        guarded(&mut env, (), |env| {
+            if let Err(error) = super::teams_media::synthetic(env, &host, &codec) {
+                let _ = env.throw_new(ILLEGAL_STATE, error.to_string());
+            }
+        });
+    }
+
+    /// JVM-owned storage: no native address can outlive its allocation.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_hird_android_core_NativeController_desktopTile(
+        mut env: JNIEnv<'_>, _this: JObject<'_>, handle: jlong,
+    ) -> jni::sys::jobject {
+        guarded(&mut env, std::ptr::null_mut(), |env| {
+            let Some((header, pixels)) = super::get(handle).and_then(|c| c.desktop_tile()) else {
+                return std::ptr::null_mut();
+            };
+            tile_buffer(env, &header, &pixels)
+        })
+    }
+
+    /// The browser cast's tile picture (P748), as `desktopTile`.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_hird_android_core_NativeController_castTile(
+        mut env: JNIEnv<'_>, _this: JObject<'_>, handle: jlong,
+    ) -> jni::sys::jobject {
+        guarded(&mut env, std::ptr::null_mut(), |env| {
+            let Some((header, pixels)) = super::get(handle).and_then(|c| c.cast_tile()) else {
+                return std::ptr::null_mut();
+            };
+            tile_buffer(env, &header, &pixels)
+        })
+    }
+
+    fn tile_buffer(env: &mut JNIEnv<'_>, header: &[u8], pixels: &[u8]) -> jni::sys::jobject {
+        let len = header.len() + pixels.len();
+        let buffer = env.call_static_method("java/nio/ByteBuffer", "allocateDirect",
+            "(I)Ljava/nio/ByteBuffer;", &[jni::objects::JValue::Int(i32::try_from(len).expect("bounded tile"))])
+            .and_then(|v| v.l()).expect("direct buffer");
+        let buffer = jni::objects::JByteBuffer::from(buffer);
+        let ptr = env.get_direct_buffer_address(&buffer).expect("direct address");
+        assert_eq!(env.get_direct_buffer_capacity(&buffer).ok(), Some(len));
+        // SAFETY: fresh direct buffer, exclusively held by this local reference,
+        // with capacity checked above. No pointer is retained across JNI calls.
+        unsafe {
+            std::ptr::copy_nonoverlapping(header.as_ptr(), ptr, header.len());
+            std::ptr::copy_nonoverlapping(pixels.as_ptr(), ptr.add(header.len()), pixels.len());
+        }
+        buffer.into_raw()
     }
 
     #[unsafe(no_mangle)]
@@ -321,6 +383,18 @@ pub mod exports {
                     std::ptr::null_mut()
                 }
             }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_hird_android_core_NativeController_ongoing<'l>(
+        mut env: JNIEnv<'l>,
+        _this: JObject<'l>,
+        hubs: JString<'l>,
+    ) -> jstring {
+        guarded(&mut env, std::ptr::null_mut(), |env| {
+            let Some(hubs) = read(env, &hubs) else { return std::ptr::null_mut() };
+            frame(env, Some(hird_core::ongoing::notification(&hubs).to_string()))
         })
     }
 

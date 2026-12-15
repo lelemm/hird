@@ -41,10 +41,13 @@ jobs:
           cache: npm
           cache-dependency-path: daemon/package-lock.json
 
-      - name: Linux desktop audio dependency
+      - name: Linux desktop native build dependencies
         run: |
+          # Nothing is installed from packages.microsoft.com, and its signature or 403 errors
+          # have failed apt-get update on hosted runners: drop that source first.
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev
+          sudo apt-get install -y --no-install-recommends libasound2-dev cmake ninja-build
 
       - name: Rust toolchain
         id: rust
@@ -102,8 +105,11 @@ jobs:
       - name: Rust and the MinGW-w64 cross toolchain
         id: rust
         run: |
+          # Nothing is installed from packages.microsoft.com, and its signature or 403 errors
+          # have failed apt-get update on hosted runners: drop that source first.
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 cmake ninja-build
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add x86_64-pc-windows-gnu
@@ -165,8 +171,44 @@ jobs:
         working-directory: daemon
         run: npm test
 
+      # target-browser.test.ts also checks the packaged manifest key against hirdd's EXTENSION_ID.
+      - name: Check the browser extension zip is reproducible
+        env:
+          HIRD_BUILD_ID: "1005"
+        run: |
+          node scripts/build-extension.mjs --out dist/first
+          node scripts/build-extension.mjs --out dist/second
+          cmp dist/first/*.zip dist/second/*.zip
+
       - name: Manifest script tests
         run: node --test scripts/make-manifest.test.mjs
+
+  windows-daemon:
+    name: Native Windows daemon and ConPTY
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      # Stage with the same POSIX scripts and line endings as the Linux release build.
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: daemon/package-lock.json
+
+      - name: Bundle the daemon and stage the installer runtime
+        shell: bash
+        run: |
+          (cd daemon && npm ci && npm run build)
+          mkdir -p dist/stage
+          cp daemon/dist/hirdd.mjs daemon/dist/hirdd-mcp.mjs dist/stage/
+          sh scripts/stage-windows-runtime.sh dist/stage --runtime-only
+
+      - name: Test the native Windows daemon and staged ConPTY runtime
+        run: ./dist/stage/runtime/node.exe scripts/test-windows-local.mjs dist/stage/hirdd.mjs
 
   android:
     name: Android (unit tests, design metrics)

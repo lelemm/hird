@@ -980,6 +980,7 @@ impl Core {
                     pinned: Some(false),
                     muted: Some(false),
                     muted_until: Some(None),
+                    finish_notice: Some(None),
                     ..Default::default()
                 })
             })

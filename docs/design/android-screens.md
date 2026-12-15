@@ -44,6 +44,56 @@ The desktop already has rules for narrow windows: the strip below 1,000 points, 
 folding to the pill, composer buttons on their own row below 500 points. Android applies the
 same rules at these widths.
 
+**Proposed (P626).** The owner asked on 2026-12-11 whether Android should have a better
+landscape mode; this is the recommendation, not yet confirmed. The classes above look at width
+only. A 412 × 915 dp phone held sideways is 915 dp wide, so it gets the Expanded desktop
+layout in 412 dp of height; mockup A04 covers 800 × 412 dp (Medium) alone. Only the agents
+rail and the notices adapt to height. The composer still grows to five lines, the status bar
+stays, and with the keyboard open little is left for the conversation. The proposal is a
+height class beside the width classes:
+
+| Height class | Layout |
+| --- | --- |
+| **Short** (at least 600 dp wide and under `phone.shortHeight` tall: a phone in landscape. The bound is in the shared design metrics, 480 dp for now, Android's own compact-height bound; it is to be confirmed on real devices) | Wide and short is its own layout, not the tablet's. The thread header and the tab strip share one row. A full-screen side tab hides the system bars. A side tab and the chat sit side by side, with the thread list in a drawer. With the keyboard open the composer stays at one line and its controls fold behind one button. Over a cast browser tab ([P622](../11-preview.md#browser-on-the-target)) the keyboard covers the picture and does not resize the remote page. |
+
+**Built (still Proposed).** The Android client chooses the layout with `FormFactor`
+(`android/app/src/main/java/dev/hird/android/ui/FormFactor.kt`) from the window's width and
+height and the phone metrics the controller sends (`mediumWidth`, `expandedWidth`,
+`shortHeight`). In the short layout:
+
+- The thread takes the whole width. The thread list is a modal drawer at the expanded list
+  width, opened by ≡ where Back would be (also while a thread is still opening). A pick, Needs you, a tap outside, Back, or anything
+  else that opens another thread closes it. Back otherwise goes back through HIRD's history,
+  as at Medium width. The closed drawer is clipped, so it does not show in the side inset a
+  landscape cutout leaves.
+- When the thread has side tabs, the tab strip sits on the header row after the title, which
+  keeps to one line (its state mark and tag on a second line inside the same row). The
+  location line moves out of the way; the thread details sheet still shows it.
+- A side tab opens beside the chat with the expanded layout's split and divider. Full screen
+  hides the chat and, in this layout only, the status and navigation bars too; a swipe from
+  the edge shows them for a moment. Restore or leaving the tab brings them back.
+- With the keyboard open the editor keeps to one line, and +, Send (or Queue, Send now, Stop)
+  and one **Model and controls** button sit on its row. The control row (model, effort, Plan,
+  speed, mode, agents, Fork) folds into that button, which opens one sheet with the same
+  controls in the same order, named in words, each opening its own choices. Dictation, the
+  call button, Clear, history and the composer's hint come back when the keyboard closes.
+  While dictation runs the composer does not fold, so opening the keyboard never cancels it. The
+  header keeps only its own row: the budget, the link rows (Spawned by, related threads) and
+  the history status give way, since a 412 dp tall phone has about 120 dp left above the
+  keyboard.
+- The cast browser tab part waits on P622, which is not built.
+
+**Checked on an emulator (2026-12-12).** On the API 36 `yaac-phone` AVD (1080 × 2400 px at
+420 dpi: 411 × 914 dp) in the demo, landscape is Short: the drawer and each way of closing
+it, the tabs on the header row, Files and the phone's Browser beside the chat, full screen
+hiding both system bars (the window manager reports them not visible) and Restore bringing them back,
+the folded editor row with the keyboard open, and the controls sheet down to a choice (the
+mode changed). Portrait stays Compact and its composer does not fold. On `yaac-tablet`
+(2560 × 1600 px at 320 dpi: 1280 × 800 dp) landscape stays Expanded and portrait Medium. Not
+checked: a real phone, other heights near the 480 dp bound, a hardware keyboard, and a
+Terminal tab (the demo offers Files and Browser).
+
+
 ## How desktop mechanics map to touch
 
 | Desktop | Android |
@@ -619,3 +669,32 @@ touch. A second frame adds the side pane with a diff beside the chat.
   desktop reads them on the host.
 - **The renderer row** under Window: Android has one renderer, so the row shows only what is in
   use.
+
+## Desktop video test scenes (developer build only)
+
+The [offline scene](../14-android.md#viewer-local-video-test) uses the connected desktop
+layout with a synthetic picture and an optional offline thread panel. There is no launcher
+or control in the shipping UI. The same desktop View paints the picture, local video and
+then the pointer. The key row, chat and menus stay above the View. Showing the keyboard,
+opening the dock or turning the phone changes the available area.
+
+* With default placement the pattern fits a rectangle in remote pixels. Pinch to zoom
+  the desktop, then move its virtual cursor toward an edge to pan. The picture and video
+  move together. With `--ez clip true` the right quarter of the remote rectangle is
+  hidden. The remaining cells keep their original positions.
+* With `--ez floating true` drag anywhere inside the pattern to move it, or drag its
+  lower-right corner to resize it. These touches stay local. Touches outside the tile
+  still drive the desktop. The corner uses the shared phone touch metric. Positions
+  scale with the available pane and stay within its bounds.
+* Check `--ez dock true` in portrait (thread below) and landscape (thread at right),
+  then drag the divider. Float the thread and reopen it from the bubble. Repeat in
+  full screen. The test thread has static text and no connection.
+
+On the API 36 `yaac-phone` emulator (1080 × 2400, 420 dpi), four clipped videos
+in the docked scene each showed 364 × 273 px in portrait and 486 × 365 px in
+full-screen landscape. At 100% zoom in portrait without the dock, moving the
+virtual cursor to the right edge panned the desktop 200 px. The right video’s
+left edge moved from x = 672 to x = 472 with it. A floating tile moved from
+(540, 1525) to (127, 688), then grew from 508 × 285 to 765 × 431. The scripted
+scene switched to portrait frames, paused in the last bounds, resumed in
+landscape and cleared back to the picture.

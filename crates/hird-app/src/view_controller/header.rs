@@ -23,9 +23,9 @@ pub(super) fn fields(app: &HirdApp, map: &AttentionMap) -> Value {
                 let name = project.map_or("No project yet", |p| p.name.as_str());
                 Some(format!("{} · {name}", state.target_name(target)))
             });
-            ("New thread", location)
+            (draft.and_then(hird_core::schedules::draft_title).unwrap_or_else(|| "New thread".to_owned()), location)
         } else {
-            ("", None)
+            (String::new(), None)
         };
         let project = if app.ui.platform == hird_core::input::Platform::Android {
             match state.selection {

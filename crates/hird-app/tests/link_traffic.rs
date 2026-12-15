@@ -193,6 +193,7 @@ impl Rig {
             .with_env("HIRD_FAKE_PROVIDER", "1")
             .with_env("HIRD_CODEX_PROVIDER", "0")
             .with_env("HIRD_CLAUDE_PROVIDER", "0")
+            .with_env("HIRD_AGY_PROVIDER", "0")
             .with_env("HIRD_HOME", daemon_home.join(".hird"))
             .with_env("HIRD_SOCKET", dir.path().join("d.sock"))
             .with_env("HIRD_IDLE_TIMEOUT_MS", "3000")
@@ -691,6 +692,17 @@ fn a_phone_in_the_background() {
     f.until_transcript("the opened transcript", "VIEWEDOPENING", Duration::from_secs(60));
     f.drain_for(Duration::from_secs(3));
 
+    // `HIRD_LT_WATCH=n` (default 0): "Tell me when it finishes" (P629, Notify) on the first n
+    // workers, so each of their turn ends is told to the phone in the background.
+    let watched = std::env::var("HIRD_LT_WATCH").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(BG_WORKERS);
+    for w in &workers[..watched] {
+        rig.side.request_blocking("hub/view/set", json!({ "target": rig.target, "threadId": w, "finishNotice": "notify" }), Duration::from_secs(10)).unwrap();
+    }
+    if watched > 0 {
+        f.until("the bells", Duration::from_secs(30), |f| f.seen.iter().rev().take(5).any(|(_, _, v)|
+            v.pointer("/views/sidebar").is_some_and(|s| s.to_string().matches("\"finishNotice\":\"notify\"").count() >= watched)));
+    }
+
     // The app stops (Android's onStop).
     f.command("shell.visibleRequests", json!({ "cards": [] }));
     f.command("shell.visible", json!({ "shown": false, "hidden": true }));
@@ -769,6 +781,14 @@ fn a_phone_in_the_background() {
     wakeups("background busy", &busy_log, busy_span);
     println!("  view frames the controller wrote meanwhile: {} ({} KB)", f.seen.len() - frames_before,
         f.seen[frames_before..].iter().map(|(_, n, _)| n).sum::<usize>() / 1000);
+    if watched > 0 {
+        let told: std::collections::BTreeSet<String> = f.seen[frames_before..].iter()
+            .filter_map(|(_, _, v)| v.pointer("/views/shell/finished").and_then(Value::as_array).cloned())
+            .flatten().filter_map(|n| n["key"].as_str().map(str::to_owned)).collect();
+        let ends: usize = turns[..watched].iter().sum();
+        println!("  watched workers: {watched}; their turn ends {ends}; finished notices on the phone {}", told.len());
+        assert!(!told.is_empty(), "a watched worker's end reached the phone in the background");
+    }
 
     // Notification latency: the request in the hub's list → in the phone's frames.
     let mut shown = Vec::new();
@@ -794,6 +814,17 @@ fn a_phone_in_the_background() {
     let t1 = Instant::now();
     f.drain_for(idle);
     wakeups("background idle", &pt.log_since(t1), idle);
+
+    // Compare a hypothetical 30 s keepalive with the same idle minute. Only
+    // this ignored experiment sends repeated wake checks (P703).
+    if std::env::var_os("HIRD_LT_WAKE").is_some() {
+        let start = Instant::now();
+        for _ in 0..2 {
+            f.command("shell.wake", json!({}));
+            f.drain_for(Duration::from_secs(30));
+        }
+        wakeups("background idle with two probes", &pt.log_since(start), start.elapsed());
+    }
 
     // An agent calls the user (`call_user`) while the phone is in the background: how soon the
     // phone rings (its frames carry `shell.incomingAgentCall`).

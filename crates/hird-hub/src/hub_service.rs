@@ -349,14 +349,16 @@ impl LocalService {
         if std::fs::canonicalize(exe).ok() == std::fs::canonicalize(&target).ok() && target.is_file() {
             return Ok(());
         }
-        let tmp = bin.join(".hird.place.tmp");
-        std::fs::copy(exe, &tmp).map_err(|e| format!("cannot copy {} to {}: {e}", exe.display(), tmp.display()))?;
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-        }
-        std::fs::rename(&tmp, &target).map_err(|e| format!("cannot place {}: {e}", target.display()))
+        let place = std::fs::File::open(exe)
+            .and_then(|source| hird_executable::stage(&bin, source, 0o755))
+            .and_then(|staged| staged.replace(&target));
+        #[cfg(not(unix))]
+        let place = {
+            let tmp = bin.join(".hird.place.tmp");
+            std::fs::copy(exe, &tmp).and_then(|_| std::fs::rename(tmp, &target))
+        };
+        place.map_err(|e| format!("cannot copy {} to {}: {e}", exe.display(), target.display()))
     }
 
     /// Writes the checker, the unit and its rollback unit, reloads the manager, checks that
@@ -643,7 +645,7 @@ pub(crate) mod tests {
     /// A `systemctl` that logs its arguments and answers from files in its directory.
     pub(crate) fn fake_systemctl(dir: &Path, kill_mode: &str) -> PathBuf {
         let path = dir.join("systemctl");
-        std::fs::write(&path, format!(r#"#!/bin/sh
+        hird_executable::write_script(&path, format!(r#"#!/bin/sh
 echo "$*" >> "{log}"
 case "$*" in
   "--user show-environment") exit ${{FAIL_ENV:-0}} ;;
@@ -655,9 +657,7 @@ case "$*" in
   "--user disable hird-hub.service"|"--user disable --now hird-hub.service") rm -f "{dir}/enabled" ;;
 esac
 exit 0
-"#, log = dir.join("log").display(), dir = dir.display())).unwrap();
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+"#, log = dir.join("log").display(), dir = dir.display()), 0o755).unwrap();
         path
     }
 

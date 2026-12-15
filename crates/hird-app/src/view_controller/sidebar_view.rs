@@ -29,6 +29,10 @@ const MENU_ACTIONS: &[(MenuAction, &str)] = &[
     (MenuAction::KeepOrphan, "keepOrphan"),
     (MenuAction::UndoKeepOrphan, "undoKeepOrphan"),
     (MenuAction::CreatePr, "createPr"),
+    (MenuAction::FinishNotice, "finishNotice"),
+    (MenuAction::FinishNotify, "finishNotify"),
+    (MenuAction::FinishCall, "finishCall"),
+    (MenuAction::FinishOff, "finishOff"),
 ];
 
 pub(super) fn tone(mark: Mark) -> &'static str {
@@ -59,9 +63,20 @@ fn check(id: &str, label: &str, checked: bool) -> Value {
 pub(super) fn menu(app: &HirdApp, key: &ThreadKey) -> Vec<Value> {
     thread_menu::thread_menu(&app.client.state, key, app.now()).iter().map(|entry| {
         let Some(item) = entry.item() else { return action("", "", false) };
-        let id = MENU_ACTIONS.iter().find(|(a, _)| *a == item.action).map_or("", |(_, id)| *id);
-        json!({ "id": id, "label": item.label, "enabled": item.enabled, "detail": item.reason, "danger": item.danger })
+        menu_item(item)
     }).collect()
+}
+
+fn menu_item(item: &thread_menu::MenuItem) -> Value {
+    let id = MENU_ACTIONS.iter().find(|(a, _)| *a == item.action).map_or("", |(_, id)| *id);
+    let mut v = json!({ "id": id, "label": item.label, "enabled": item.enabled, "detail": item.reason, "danger": item.danger });
+    if let Some(on) = item.checked {
+        v["checked"] = json!(on);
+    }
+    if !item.children.is_empty() {
+        v["children"] = json!(item.children.iter().map(menu_item).collect::<Vec<_>>());
+    }
+    v
 }
 
 /// The New button's menu (P607): **Thread**, then **Project** with a child per target.
@@ -83,11 +98,15 @@ fn new_menu(app: &HirdApp, stale: bool) -> Vec<Value> {
 }
 
 fn sections(app: &HirdApp, map: &AttentionMap) -> Vec<Section> {
+    if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops {
+        // The desktop search box filters desktops. The chat picker has its own query.
+        return crate::sidebar::sections_for_query(app, map, app.now(), "");
+    }
     crate::sidebar::window_sections(app, map, app.now())
 }
 
 fn search_enabled(app: &HirdApp) -> bool {
-    !hird_core::first_run::is_first_run(&app.client.state)
+    app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops || !hird_core::first_run::is_first_run(&app.client.state)
 }
 
 fn hub_find(app: &HirdApp) -> Option<&hird_core::state::FindState> {
@@ -96,14 +115,36 @@ fn hub_find(app: &HirdApp) -> Option<&hird_core::state::FindState> {
     })
 }
 
-pub(super) fn upkeep_search(app: &mut HirdApp) {
-    if search_enabled(app) && app.uses_hub_search() {
+pub(crate) mod conversations;
+
+/// Next/previous step through displayed threads once, even if a title also matched.
+pub(crate) fn search_order(app: &HirdApp) -> Option<Vec<ThreadKey>> {
+    let mut order = hub_find(app)?.results.clone();
+    if let Some(section) = conversations::section(app) {
+        let mut seen: std::collections::BTreeSet<_> = order.iter().cloned().collect();
+        order.extend(section.rows.into_iter().map(|row| row.key).filter(|key| seen.insert(key.clone())));
+    }
+    Some(order)
+}
+
+pub(crate) fn search_deadline(app: &HirdApp) -> Option<Instant> {
+    app.client.state.text_find.as_ref()?.deadline
+}
+
+pub(crate) fn upkeep_search(app: &mut HirdApp) {
+    if app.ui.sidebar_tab != hird_core::schedules::SidebarTab::Desktops && search_enabled(app) && app.uses_hub_search() {
         app.client.find(&app.ui.search);
+        app.client.find_text(&app.ui.search);
+        if app.demo.is_some() && (app.client.state.find.as_ref().is_some_and(|f| f.loading)
+            || app.client.state.text_find.as_ref().is_some_and(|s| s.targets.values().any(|t| t.loading()))) {
+            app.pump_demo();
+        }
         if app.client.state.find.is_some() {
             app.ui.list_sel.clear();
         }
     } else {
         app.client.state.find = None;
+        app.client.state.text_find = None;
     }
 }
 
@@ -119,6 +160,7 @@ fn search_rows(app: &HirdApp, map: &AttentionMap, find: &hird_core::state::FindS
             "detail": detail(state, key, &display), "actions": menu(app, key),
             "copyId": hird_core::thread_menu::copy_id(state, key),
             "badge": pull_requests::badge(state, key),
+            "schedule": hird_core::schedules::run_of(state, key),
         }))
     }).collect()
 }
@@ -441,7 +483,7 @@ fn collapsed_groups_keep_header_actions_and_start_drafts_in_their_checkout() {
     upkeep_search(&mut app);
     let snapshot = view(&app, &AttentionMap::compute(&app.client.state), 0);
     assert_eq!(snapshot["search"], title);
-    assert_eq!(snapshot["searchResults"], false);
+    assert_eq!(snapshot["searchResults"], true);
     let rail = snapshot["railSections"].as_array().unwrap().iter().find(|s| s["id"] == group).unwrap();
     assert_eq!(rail["collapsed"], true);
     let sections = sections(&app, &AttentionMap::compute(&app.client.state));
@@ -847,6 +889,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                     "provider": l.kind, "logo": logo.map(|(logo, _)| crate::logos::source(logo).0), "logoColor": color,
                     "branch": l.branch, "location": sidebar::history_location(state, &r.key, s), "added": l.added, "modified": l.modified,
                     "deleted": l.deleted, "ahead": l.ahead, "behind": l.behind, "workers": l.workers,
+                    "schedule": hird_core::schedules::run_of(state, &r.key),
                 })
             });
             let display = r.display;
@@ -865,9 +908,12 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                 "tone": tone(display.mark), "detail": detail(state, &r.key, &display),
                 "selected": r.selected, "unseen": display.unseen, "readOnly": display.read_only,
                 "muted": r.muted, "settled": state.is_settled(&r.key), "fast": display.fast, "ultrafast": display.ultrafast,
+                "finishNotice": state.finish_notice(&r.key).map(|n| n.as_str()),
                 "draggable": !stale && moving::can_drag(grouping) && moving::blocked(state, &r.key).is_none(),
                 "actions": (!stale).then(|| menu(app, &r.key)), "line2": line2, "badge": badge,
                 "providerName": provider.map(|p| &p.display_name),
+                // A schedule's run (P627), with or without a git line.
+                "schedule": hird_core::schedules::run_of(state, &r.key),
                 "logo": logo.map(|(logo, _)| crate::logos::source(logo).0), "logoColor": color,
             })
         }).collect();
@@ -939,17 +985,17 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
     let unread = hird_core::sidebar::unseen_count(state);
     let mut mark_all_read = action("markAllRead", hird_core::sidebar::MARK_ALL_READ, !stale && unread > 0);
     mark_all_read["count"] = json!(unread);
-    json!({
+    let mut view = json!({
         "search": app.ui.search, "searchEnabled": search_enabled(app), "sections": groups, "selectionReset": selection_epoch.to_string(),
         "railSections": rail_groups,
         // Pinned always visible (P610): the first section is drawn as a band above the list.
         "pinnedSticky": ordering.pinned_visible && find.is_none() && sections.first().is_some_and(|s| s.kind == SectionKind::Pinned),
+        "conversations": conversations::section(app),
         "searchResults": find.is_some(), "searchRows": find.map(|f| search_rows(app, map, f)),
         "searchStatus": find.map(|f| {
-            if f.loading && f.results.is_empty() { "Searching…".to_owned() } else { format!("{} found", f.total) }
+            if f.loading && f.results.is_empty() { "Searching…".to_owned() } else { format!("Title or ID · {}", f.total) }
         }),
         "searchError": find.and_then(|f| f.error.as_deref()),
-        "searchEmpty": find.is_some_and(|f| f.results.is_empty() && !f.loading && f.error.is_none()),
         "searchMore": find.filter(|f| f.cursor.is_some() && !f.loading).map(|_| action("search.more", "More results", true)),
         "newThread": new_button,
         "markAllRead": mark_all_read,
@@ -974,7 +1020,11 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
         "notice": app.client.move_notice.as_ref().map(|n| json!({
             "label": n.text, "actions": [action("move.undo", "Undo", true), action("move.dismiss", "Dismiss", true)],
         })),
-    })
+    });
+    // Threads | Schedules (P627).
+    super::schedules::sidebar(app, &mut view);
+    super::desktops::sidebar(app, map, &mut view);
+    view
 }
 
 fn selection(app: &HirdApp, p: &Value) -> Vec<ThreadKey> {
@@ -1017,6 +1067,12 @@ pub(super) fn command(
             }
             return Ok(());
         }
+        "sidebar.conversationsMore" => {
+            if hub_find(app).is_some() && app.ui.search == string(p, "query") {
+                app.client.find_text_more();
+            }
+            return Ok(());
+        }
         "sidebar.searchMore" => {
             if hub_find(app).is_some_and(|f| !f.loading && f.query == string(p, "query").trim()) {
                 app.client.find_more();
@@ -1044,6 +1100,10 @@ pub(super) fn command(
             return Ok(());
         }
         _ => {}
+    }
+    if let Some(action) = super::schedules::sidebar_action(string(p, "action")) {
+        app.apply(vec![action]);
+        return Ok(());
     }
     let offered = string(p, "action");
     let id = offered.split_once('@').map(|(id, _)| id)
@@ -1144,7 +1204,7 @@ pub(super) fn command(
             if let Some(k) = key
                 && thread_menu::thread_menu(&app.client.state, &k, app.now())
                     .iter()
-                    .filter_map(|entry| entry.item())
+                    .flat_map(|entry| entry.choices())
                     .any(|item| item.action == op && item.enabled)
             {
                 let mut actions = Vec::new();

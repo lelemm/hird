@@ -23,6 +23,8 @@ mod discovery;
 
 /// Opt-in footer comparisons and native interaction proofs.
 const OPT_IN_SCREENS: &[(&str, &str)] = &[
+    ("conversation-search", "conversation-search"),
+    ("conversation-search-partial", "conversation-search-partial"),
     ("project-icons-sidebar", "project-icons-sidebar"),
     ("project-icons-strip", "project-icons-strip"),
     ("project-icons-settings", "project-icons-settings"),
@@ -33,6 +35,19 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("project-icons-strip@2x", "project-icons-strip-2x"),
     ("project-icons-settings@2x", "project-icons-settings-2x"),
     ("project-icons-settings-narrow@2x", "project-icons-settings-narrow-2x"),
+    ("script-group", "script-group"),
+    ("todo-list", "todo-list"),
+    ("todo-list-full", "todo-list-full"),
+    ("target-browser-suggest", "target-browser-suggest"),
+    ("schedules-list", "schedules-list"),
+    ("schedules-draft", "schedules-draft"),
+    ("schedule-proposal", "schedule-proposal"),
+    ("schedule-run", "schedule-run"),
+    ("schedules-strip", "schedules-strip"),
+    ("target-browser-tab", "target-browser-tab"),
+    ("target-browser-agent", "target-browser-agent"),
+    ("target-browser-settings", "target-browser-settings"),
+    ("browser-permission", "browser-permission"),
     ("wake-active", "wake-active"),
     ("wake-ended", "wake-ended"),
     ("wake-divider", "wake-divider"),
@@ -1132,7 +1147,7 @@ fn wake_fixture(app: &mut HirdApp, scene: &str) {
     }
     summary.wake = active.then(|| hird_protocol::ThreadWake {
         id: "fixture".into(), remaining: if scene == "wake-divider" { 2 } else { 3 }, total: 3,
-        queued: false, next_fire_at: (scene != "wake-divider").then(|| timestamp(due)),
+        queued: false, next_fire_at: (scene != "wake-divider").then(|| timestamp(due)), reason: None,
     });
     let item = |id, turn, body: serde_json::Value| {
         let mut item = serde_json::json!({
@@ -1218,6 +1233,85 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         if matches!(scene,"settings-browser"|"settings-dialog"){crate::settings::projects::demo_icon_dialog(app,scene=="settings-browser");}
         return;
     }
+    if id == "schedule-run" {
+        setup(app, "03");
+        schedules_fixture(app, false);
+        app.ui.sidebar_tab = hird_core::schedules::SidebarTab::Threads;
+        // A listed thread; its machine keeps the same schedules, so its row names one.
+        let k = threads::ci();
+        if let Some(list) = app.client.state.schedules.values().next().cloned() {
+            app.client.state.schedules.insert(k.target.clone(), list);
+        }
+        if let Some(h) = app.demo.clone() {
+            h.schedule_run(&k, "sch-1", "Started by schedule · Weekdays 08:00");
+            h.drain();
+        }
+        app.pump_demo();
+        if let Some(r) = app.client.state.threads.get_mut(&k) {
+            r.summary.schedule = Some(hird_protocol::ScheduleId::new("sch-1"));
+        }
+        app.open(&k, None);
+        app.ui.scroll_end = true;
+        return;
+    }
+    if id == "schedules-strip" {
+        setup(app, "03");
+        schedules_fixture(app, false);
+        app.ui.sidebar.collapsed = true;
+        return;
+    }
+    if id == "schedule-proposal" {
+        setup(app, "03");
+        proposal_fixture(app);
+        return;
+    }
+    if matches!(id, "schedules-list" | "schedules-draft") {
+        setup(app, "03");
+        schedules_fixture(app, id == "schedules-draft");
+        return;
+    }
+    if id == "target-browser-agent" {
+        setup(app, "03");
+        target_browser_fixture(app, false, "http://localhost:3000/customers?agent=1");
+        // Show the cast itself: the agent band and the cursor the client draws (P735).
+        let key = app.client.state.selected_thread().expect("a thread").clone();
+        let tab = app.browsers.areas.get(&key).and_then(|a| a.tabs.iter().rev().find(|t| matches!(t.kind, crate::file_pane::TabKind::TargetBrowser(_))).map(|t| t.id));
+        if let (Some(area), Some(tab)) = (app.browsers.areas.get_mut(&key), tab) {
+            area.active = tab;
+            area.chat = false;
+        }
+        app.browsers.fit_window(&key, true, crate::preview_controller::ViewFocus::Pane);
+        return;
+    }
+    if matches!(id, "target-browser-tab" | "target-browser-settings") {
+        setup(app, "03");
+        target_browser_fixture(app, id == "target-browser-settings", "http://localhost:3000/customers");
+        return;
+    }
+    if id == "target-browser-suggest" {
+        // P737: the user typed "dev" in a new target tab's address field.
+        setup(app, "03");
+        target_browser_fixture(app, false, "http://localhost:3000/customers");
+        let key = app.client.state.selected_thread().expect("a thread").clone();
+        let tab = app.browsers.target_new_tab(&key);
+        app.preview_ui.focus_address = Some(tab);
+        app.preview_ui.target.type_address(tab, "dev");
+        let now = std::time::Instant::now();
+        app.client.target_suggest_edit(&key, "", "dev", now);
+        app.client.target_suggest_poll(now + std::time::Duration::from_secs(1));
+        for _ in 0..3 {
+            if let Some(h) = &app.demo { h.drain(); }
+            app.pump_demo();
+        }
+        return;
+    }
+    if id == "browser-permission" {
+        setup(app, "03");
+        browser_permission_fixture(app);
+        app.ui.scroll_to = Some("request:bp-demo".into());
+        app.ui.scroll_end = false;
+        return;
+    }
     if matches!(id, "wake-active" | "wake-ended" | "wake-divider" | "wake-divider-ended" | "wake-divider-static") {
         setup(app, if id == "wake-active" { "143@process" } else { "03" });
         wake_fixture(app, id);
@@ -1237,8 +1331,9 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
                 terminal: false,
                 budget_time_limit: false,
                 project_clone: false,
-                worktrees: false,
-                worktree_base: false,
+                worktrees: false, target_browser: false, target_browser_suggest: false,
+                worktree_base: false, schedules: false, schedule_forge_events: false,
+            remote_desktop: false,
                 terminal_unavailable_reason: None,
             });
         }
@@ -1655,7 +1750,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
             if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == local) {
                 let d = t.entry.state.daemon.get_or_insert_with(|| hird_protocol::attach::DaemonSummary {
                     build: "demo".into(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false,
-                    file_bytes: false, terminal: false, budget_time_limit: false, project_clone: false, worktrees: true, worktree_base: true, terminal_unavailable_reason: None,
+                    file_bytes: false, terminal: false, budget_time_limit: false, project_clone: false, worktrees: true, target_browser: false, target_browser_suggest: false, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, terminal_unavailable_reason: None,
                 });
                 d.worktrees = true;
                 d.worktree_base = true;
@@ -1930,6 +2025,21 @@ fn setup_scene(app: &mut HirdApp, id: &str) {
     }
     let docked = matches!(id, "02" | "02h" | "03" | "04" | "20" | "21" | "23" | "24" | "44" | "48" | "50" | "60" | "61" | "62" | "95");
     app.ui.panel = if docked { PanelMode::Docked } else { PanelMode::Pill };
+    if matches!(id, "conversation-search" | "conversation-search-partial") {
+        app.open(&threads::users(), None);
+        app.ui.search = "auth".into();
+        crate::view_controller::sidebar_view::upkeep_search(app);
+        if id == "conversation-search" {
+            app.client.find_text_more();
+            app.pump_demo();
+            if let Some(search) = &mut app.client.state.text_find {
+                search.deadline = None;
+                search.targets.retain(|_, t| t.skipped.is_none());
+                for t in search.targets.values_mut() { t.backfill = None; }
+            }
+        }
+        return;
+    }
     if let Some(scene) = id.strip_prefix("notice-") {
         use hird_core::client::ClientError;
         use hird_protocol::attach::ConnectionStatus;
@@ -2325,6 +2435,45 @@ git diff --check
             }
             app.ui.scroll_to = Some(id);
             app.ui.scroll_end = false;
+        }
+        "todo-list" | "todo-list-full" => {
+            // todo-beside-composer: the Todo list beside the composer; a full-width composer narrows for it, and
+            // three columns of steps scroll sideways.
+            use hird_protocol::{Item, ItemBody, ItemStatus, PlanItem, PlanStep, PlanStepState::*};
+            let k = threads::parser();
+            app.open(&k, None);
+            let full = id == "todo-list-full";
+            let texts = ["Create worktree from origin/main", "Add group span helper in hird-core", "Implement sticky headers in the egui thread view",
+                "Implement sticky headers in the Android transcript", "Add tests and update docs", "Run test suites and verify",
+                "Check the narrow window", "Record the decision", "Open the pull request", "Answer the review", "Merge and clean up the worktree"];
+            let n = if full { 11 } else { 6 };
+            let steps = texts[..n].iter().enumerate().map(|(i, t)| PlanStep {
+                text: (*t).into(),
+                state: if i < 2 { Completed } else if i == 2 { InProgress } else { Pending },
+            }).collect();
+            if let Some(t) = app.client.state.transcripts.get_mut(&k) {
+                let mut items = t.items().to_vec();
+                let turn = items.last().map(|i| i.turn_id.clone()).unwrap_or_else(|| "p-t1".into());
+                items.push(Item { id: "todo-plan".into(), turn_id: turn, status: ItemStatus::Completed,
+                    body: ItemBody::Plan(PlanItem { steps, explanation: None }), started_at: None, completed_at: None });
+                t.replace_all(items, 99);
+            }
+            if full {
+                app.ui.chat_width = hird_core::shell_layout::ChatWidth::Full;
+            }
+        }
+        "script-group" => {
+            // P752: the turn's shell commands folded into one line, one of them failed.
+            let k = threads::parser();
+            app.open(&k, None);
+            if let Some(t) = app.client.state.transcripts.get_mut(&k) {
+                let mut items = t.items().to_vec();
+                if let Some(item) = items.iter_mut().find(|item| item.id.as_str() == "parser-6") {
+                    item.status = hird_protocol::ItemStatus::Failed;
+                }
+                t.replace_all(items, 99);
+            }
+            app.ui.worked.toggle(&k, &"p-t1".into());
         }
         "85" => {
             // A Codex turn whose hidden reasoning (empty summaries) sat between the commands:
@@ -3573,8 +3722,9 @@ pub(crate) fn pane(app: &mut HirdApp, scene: &str) {
             terminal: false,
             budget_time_limit: false,
             project_clone: false,
-            worktrees: false,
-            worktree_base: false,
+            worktrees: false, target_browser: false, target_browser_suggest: false,
+            worktree_base: false, schedules: false, schedule_forge_events: false,
+            remote_desktop: false,
             terminal_unavailable_reason: None,
         });
     }
@@ -3701,8 +3851,9 @@ pub(crate) fn terminal(app: &mut HirdApp, scene: &str) {
             terminal: true,
             budget_time_limit: false,
             project_clone: false,
-            worktrees: false,
-            worktree_base: false,
+            worktrees: false, target_browser: false, target_browser_suggest: false,
+            worktree_base: false, schedules: false, schedule_forge_events: false,
+            remote_desktop: false,
             terminal_unavailable_reason: None,
         });
     }
@@ -3805,7 +3956,7 @@ pub(crate) fn terminal(app: &mut HirdApp, scene: &str) {
     app.ui.focus_composer = false;
 }
 
-fn write_png(path: &std::path::Path, img: &ColorImage) -> Result<(), String> {
+pub(crate) fn write_png(path: &std::path::Path, img: &ColorImage) -> Result<(), String> {
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let w = std::io::BufWriter::new(file);
     let [width, height] = img.size;
@@ -3815,4 +3966,131 @@ fn write_png(path: &std::path::Path, img: &ColorImage) -> Result<(), String> {
     let mut writer = enc.write_header().map_err(|e| e.to_string())?;
     let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
     writer.write_image_data(&bytes).map_err(|e| e.to_string())
+}
+
+/// The Schedules tab (P627): two schedules on the first connected target's first project, one
+/// paused, and (for the draft) the first one open.
+fn schedules_fixture(app: &mut HirdApp, open: bool) {
+    use hird_protocol::{Schedule, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunMode, ScheduleRunOutcome, ScheduleWhen, WeeklyWhen};
+    let Some(target) = app.client.state.targets.iter().find(|t| t.connected()).map(|t| t.entry.id.clone()) else { return };
+    if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == target)
+        && let Some(d) = t.entry.state.daemon.as_mut()
+    {
+        d.schedules = true;
+    }
+    if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == target) && t.entry.state.daemon.is_none() {
+        t.entry.state.daemon = serde_json::from_value(serde_json::json!({ "build": "demo", "older": false, "schemaHashMatches": true, "schedules": true })).ok();
+    }
+    app.client.state.hub.effective_time_zone = Some("America/Sao_Paulo".into());
+    let Some(project) = app.client.state.projects.iter().find(|p| p.target == target).cloned() else { return };
+    let Some(instance) = app.client.state.target(&target).and_then(|t| t.providers.first()).map(|p| p.instance.clone()) else { return };
+    let at = |secs: i64| hird_core::time::timestamp(STORY_NOW + secs);
+    let make = |id: &str, title: &str, days: Vec<u8>, hour: u8, prompt: &str, paused: bool, runs: Vec<ScheduleRun>| Schedule {
+        id: ScheduleId::new(id),
+        draft: ScheduleDraft {
+            title: title.into(),
+            when: ScheduleWhen::Weekly(WeeklyWhen { days, hour, minute: 0, time_zone: "America/Sao_Paulo".into() }),
+            instance: instance.clone(),
+            project: Some(hird_protocol::ProjectId::new(project.wire_id.clone())),
+            cwd: hird_protocol::TargetPath::new(&project.folder),
+            model: None, effort: None, mode: None,
+            prompt: prompt.into(),
+            run_mode: ScheduleRunMode::NewThread,
+        },
+        paused,
+        next_run_at: (!paused).then(|| at(3 * 3600)),
+        thread_id: None,
+        runs,
+        created_at: at(-86_400 * 7),
+        proposal: None,
+    };
+    let skipped = ScheduleRun { at: at(-3600), outcome: ScheduleRunOutcome::Skipped, thread_id: None,
+        message: Some("The previous run was still running.".into()), manual: false };
+    app.client.state.schedules.insert(target.clone(), vec![
+        make("sch-1", "Morning triage", vec![1, 2, 3, 4, 5], 8, "Look at the checks that failed on main overnight and open a fix for each.", false, vec![skipped]),
+        make("sch-2", "Weekly dependency bump", vec![1], 9, "Update the dependencies and open a pull request.", true, vec![]),
+    ]);
+    app.ui.sidebar_tab = hird_core::schedules::SidebarTab::Schedules;
+    if open {
+        let key = hird_core::schedules::ScheduleKey { target, id: ScheduleId::new("sch-1") };
+        if let Some(id) = app.client.open_schedule(&key) {
+            app.ui.settings = false;
+            app.ui.history.visit(hird_core::history::Place::Draft(id), None);
+        }
+    }
+}
+
+/// An agent's schedule proposal (P627) in the billing thread, pending.
+fn proposal_fixture(app: &mut HirdApp) {
+    use hird_protocol::{ScheduleDraft, ScheduleRunMode, ScheduleWhen, WeeklyWhen};
+    let k = threads::billing();
+    let Some(project) = app.client.state.projects.iter().find(|p| p.target == k.target).cloned() else { return };
+    let Some(instance) = app.client.state.target(&k.target).and_then(|t| t.providers.first()).map(|p| p.instance.clone()) else { return };
+    let draft = ScheduleDraft {
+        title: "Nightly flaky-test sweep".into(),
+        when: ScheduleWhen::Weekly(WeeklyWhen { days: vec![1, 2, 3, 4, 5], hour: 7, minute: 30, time_zone: "America/Sao_Paulo".into() }),
+        instance, project: Some(hird_protocol::ProjectId::new(project.wire_id.clone())), cwd: hird_protocol::TargetPath::new(&project.folder),
+        model: None, effort: None, mode: None,
+        prompt: "Re-run the tests that failed last night.\nQuarantine the ones that still fail, open one pull request with the changes, and list them in its description.".into(),
+        run_mode: ScheduleRunMode::NewThread,
+    };
+    if let Some(h) = app.demo.clone() {
+        h.propose_schedule(&k, draft);
+        h.drain();
+    }
+    app.pump_demo();
+    app.open(&k, None);
+    app.ui.scroll_end = true;
+}
+
+/// The browser on the target (P638) against the demo hub: the open thread uses the paired "Work"
+/// profile of Edge on its machine and has one tab there, cast with the demo page; or Settings →
+/// Browsers for that machine.
+fn target_browser_fixture(app: &mut HirdApp, settings: bool, url: &str) {
+    let key = app.client.state.selected_thread().expect("a thread").clone();
+    if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target) {
+        let mut d = t.entry.state.daemon.clone().unwrap_or_else(|| serde_json::from_value(serde_json::json!({
+            "build": "demo", "older": false, "schemaHashMatches": true })).expect("summary"));
+        d.target_browser = true;
+        d.target_browser_suggest = true;
+        t.entry.state.daemon = Some(d);
+    }
+    app.client.target_browser_refresh(&key.target);
+    if settings {
+        app.ui.settings = true;
+        app.ui.settings_page = Page::Browsers;
+        app.client.target_browser_pair(&key.target);
+        return;
+    }
+    app.client.target_browser_use(&key, Some("p-demo-work"));
+    app.client.target_tab_open(&key, url);
+    app.browsers.target_new_tab(&key);
+    // The offscreen renderer does not run `logic()`, where the window mirrors the thread's tabs.
+    for _ in 0..3 {
+        if let Some(h) = &app.demo { h.drain(); }
+        app.pump_demo();
+    }
+    let state = app.client.state.target_browser.threads.get(&key).cloned();
+    app.browsers.sync_target(&key, state.as_ref());
+}
+
+/// P680: an agent asks to use a paired browser profile on the thread's machine.
+pub(crate) fn browser_permission_fixture(app: &mut HirdApp) -> hird_protocol::RequestId {
+    use hird_protocol::{BrowserPermissionRequest, Item, ItemBody, ItemId, ItemStatus, RequestBody, RequestId, RequestItem, RequestState};
+    let key = app.client.state.selected_thread().expect("a thread").clone();
+    let t = app.client.state.transcripts.get_mut(&key).expect("its transcript");
+    let turn = t.items().last().map(|i| i.turn_id.clone()).expect("a turn");
+    let request_id = RequestId::new("bp-demo");
+    t.upsert(Item {
+        id: ItemId::new("request:bp-demo"), turn_id: turn, status: ItemStatus::InProgress, started_at: None, completed_at: None,
+        body: ItemBody::Request(RequestItem {
+            dismiss_stops_turn: None, dismissible: None, request_id: request_id.clone(), blocking: false,
+            state: RequestState::Pending, resolution: None,
+            body: RequestBody::BrowserPermission(BrowserPermissionRequest {
+                pairing: "p-demo-work".into(), browser: "Microsoft Edge".into(), profile: "Work".into(),
+                summary: "Open https://crm.contoso.example/customers in a new window".into(),
+            }),
+        }),
+    }, u64::MAX / 2);
+    request_id
 }

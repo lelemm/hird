@@ -63,6 +63,7 @@ fn a_turn_on_the_real_daemon_survives_a_dropped_connection() {
         // Never let this test probe or start the user's real harnesses.
         .with_env("HIRD_CODEX_PROVIDER", "0")
         .with_env("HIRD_CLAUDE_PROVIDER", "0")
+        .with_env("HIRD_AGY_PROVIDER", "0")
         .with_env("HIRD_HOME", daemon_home.join(".hird"))
         .with_env("HIRD_SOCKET", home.dir.path().join("d.sock"))
         .with_env("HIRD_IDLE_TIMEOUT_MS", "3000")
@@ -157,6 +158,7 @@ fn manual_family_archive_restore_and_delete_survive_the_confirming_window_closin
         .with_env("HIRD_FAKE_PROVIDER", "1")
         .with_env("HIRD_CODEX_PROVIDER", "0")
         .with_env("HIRD_CLAUDE_PROVIDER", "0")
+        .with_env("HIRD_AGY_PROVIDER", "0")
         .with_env("HIRD_HOME", target_home.join(".hird"))
         .with_env("HIRD_SOCKET", home.dir.path().join("d.sock"))
         .with_env("HIRD_IDLE_TIMEOUT_MS", "3000")

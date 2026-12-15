@@ -350,7 +350,7 @@ mod tests {
         let ctl = service.program.clone();
         // A `systemctl` whose user manager does not answer.
         let text = std::fs::read_to_string(&ctl).unwrap().replace("exit ${FAIL_ENV:-0}", "exit 1");
-        std::fs::write(&ctl, text).unwrap();
+        hird_executable::write_script(&ctl, text, 0o755).unwrap();
         let a = Autostart::new(root.path().join("autostart"), "/y").with_service(Some(service.clone()));
         install_autostart(&a).unwrap();
         assert!(xdg_entry_installed(&a) && !service.installed());

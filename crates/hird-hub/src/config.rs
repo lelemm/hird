@@ -44,7 +44,7 @@ pub struct WslDefaults {
     pub bundle: Option<DaemonBundle>,
     /// Variables stage 0 exports on the target before the daemon starts (`HIRD_` names only).
     pub env: Vec<(String, String)>,
-    /// Where a distro with no runtime gets one (`None`: it needs a Node.js 22+ of its own).
+    /// Where a distro with no runtime gets one (`None`: it needs a Node.js 22.16+ of its own).
     pub runtime: Option<RuntimeSource>,
 }
 

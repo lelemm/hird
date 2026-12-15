@@ -14,11 +14,11 @@ use hird_protocol::attach::{
     PreviewCloseParams, PreviewKind, PreviewListResult, PreviewListener, PreviewOpenParams, PreviewOpenResult,
     PreviewProxyParams, PreviewProxyResult,
 };
-use hird_protocol::methods::{StreamCredit, TunnelClose, TunnelOpen};
+use hird_protocol::methods::{StreamCredit, TunnelClose};
 use hird_protocol::schedule::ReceiveWindow;
-use hird_protocol::{Capability, StreamCreditParams, StreamId, TargetId, TunnelCloseParams, TunnelOpenParams};
+use hird_protocol::{Capability, StreamCreditParams, StreamId, TargetId, TunnelCloseParams, TunnelOpenParams, TunnelOpenResult};
 
-use super::{Conn, Core, CoreEvent, ErrorCode, ErrorObject, Pending, Target, Value, err, json, to_value};
+use super::{Conn, Core, CoreEvent, ErrorCode, ErrorObject, Pending, Target, TunnelOwner, Value, err, json, to_value};
 
 const WINDOW: u64 = 64 * 1024;
 const MAX_CONNECTIONS: usize = 256;
@@ -378,19 +378,20 @@ impl Core {
         let opening = self.targets.get(&target).and_then(|t| t.conn.as_ref()).map_or(0, |c| {
             c.pending
                 .values()
-                .filter(|p| matches!(p, Pending::PreviewOpen { .. }))
+                .filter(|p| matches!(p, Pending::TunnelOpen { owner: TunnelOwner::Preview { .. }, .. }))
                 .count()
         });
         if opening < MAX_CONNECTIONS
             && self.preview_check(&target).is_ok()
-            && self.send::<TunnelOpen>(
+            && self.open_tunnel(
                 &target,
                 &TunnelOpenParams {
                     host: destination.host,
                     port: destination.port,
                     initial_credit: WINDOW,
+                    opaque: false,
                 },
-                Pending::PreviewOpen { socket },
+                TunnelOwner::Preview { socket },
             )
         {
             self.flush(&target);
@@ -407,8 +408,7 @@ impl Core {
             .is_some_and(|reply| reply.send(status).is_ok())
     }
 
-    pub(super) fn preview_opened(&mut self, target: &TargetId, socket: u64, outcome: Result<Value, ErrorObject>) {
-        let opened = outcome.and_then(|wire| self.decode_typed::<TunnelOpen>(target, wire));
+    pub(super) fn preview_opened(&mut self, target: &TargetId, socket: u64, opened: Result<TunnelOpenResult, ErrorObject>) {
         let result = match opened {
             Ok(result) => result,
             Err(error) => {
@@ -423,13 +423,6 @@ impl Core {
             }
         };
         let stream = result.stream;
-        let Some(conn) = self.targets.get_mut(target).and_then(Target::ready_conn) else {
-            return;
-        };
-        if conn.session.open_stream(stream, result.initial_credit).is_err() {
-            self.preview_reply(socket, FAILURE);
-            return;
-        }
         if self.preview_reply(socket, SUCCESS)
             && let Some(s) = self.previews.sockets.get_mut(&socket)
         {
@@ -512,7 +505,7 @@ impl Core {
         };
         if let Some(conn) = self.targets.get_mut(target).and_then(Target::ready_conn) {
             conn.preview_streams.remove(&stream);
-            conn.session.cancel_stream(stream);
+            conn.cancel_tunnel(stream);
         }
         if let Some(s) = self.previews.sockets.get_mut(&socket) {
             s.receive = None;
@@ -540,7 +533,7 @@ impl Core {
 
 fn close_stream(conn: &mut Conn, stream: StreamId) {
     conn.preview_streams.remove(&stream);
-    conn.session.cancel_stream(stream);
+    conn.cancel_tunnel(stream);
     let _ = conn
         .session
         .notify::<TunnelClose>(&TunnelCloseParams { stream, reason: None });

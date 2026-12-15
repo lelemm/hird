@@ -82,7 +82,7 @@ class TranscriptStates {
     fun of(thread: String, row: String) = map.getOrPut("$thread\u0000$row") { RowState() }
 }
 
-private val CardKinds = setOf("workflow", "artifact", "approval", "permission", "question", "form", "budget", "dialog")
+private val CardKinds = setOf("workflow", "artifact", "approval", "permission", "scheduleProposal", "question", "form", "budget", "dialog")
 
 internal fun isTranscriptCard(kind: String) = kind in CardKinds
 private val ProseKinds = setOf("agent", "task", "notice", "file", "mesh")
@@ -369,7 +369,10 @@ private fun ActivityRow(row: JsonObject, state: RowState, submit: (ActionItem, B
                 horizontalArrangement = Arrangement.spacedBy(m.xs), verticalAlignment = Alignment.CenterVertically,
             ) {
                 row["icon"].text?.let { ActivityIcon(it, row["tone"].text) }
-                BasicText(title, Modifier.weight(1f), style = type.ui.copy(color = c.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                BasicText(title, Modifier.weight(1f, fill = row["kind"].str != "changes" && row["failures"].text == null), style = type.ui.copy(color = c.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // A script group's failures (P752), in the failed colour; never cut.
+                row["failures"].text?.let { T("·", type.ui, c.muted); T(it, type.ui, c.failure) }
+                if (row["failures"].text != null) Spacer(Modifier.weight(1f))
                 row["added"].text?.let { T(it, type.small, c.gitAdded) }
                 row["removed"].text?.let { T(it, type.small, c.gitDeleted) }
                 (stepLabel ?: row["tail"].text?.takeIf { isGroup }?.let { "· $it" })?.let { label ->

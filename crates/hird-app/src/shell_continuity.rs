@@ -1687,6 +1687,7 @@ fn narrow_native_scale_and_user_zoom_keep_the_caption_inside_the_client() {
     for native_scale in [1.0, 1.25, 1.5, 2.0] {
         for zoom in [1.0, 1.25, 2.0] {
             let ctx = egui::Context::default();
+            crate::titlebar::set_compositor_managed(&ctx, false);
             let mut app = app(&ctx);
             crate::screenshot::setup(&mut app, "narrow-720-update");
             app.ui.layout_size = None;

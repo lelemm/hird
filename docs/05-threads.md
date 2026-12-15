@@ -270,6 +270,11 @@ sent to every window in `hub/view/changed`, read back by `hub/view/get` after a 
 window clears it (`hub/view/set { unseen: false }`) when the thread is opened or is on screen
 when the mark arrives. A thread gone from its target loses it. It is not *Needs you*.
 
+**Tell me when it finishes** (P629, *Proposed*) is another view preference of the same kind
+(`finishNotice`: `notify` or `call`), set from the thread's menu and kept until the user turns
+it off; the hub, not the window, tells the user when the thread and everything it started have
+stopped ([07](07-ui.md#tell-me-when-it-finishes)).
+
 ### Archive and delete follow the family
 
 P498 is **Confirmed (owner, 2026-12-03)**. Archive, Restore and Delete review
@@ -641,6 +646,41 @@ Two consequences, both accepted by the owner:
   use" holds where the harness can report it (Claude Code lists its live sessions) and not
   where it cannot (Codex).
 
+
+### A Codex daemon that restarts mid-turn (P712)
+
+*Proposed (P712).* Codex's managed daemon updates and restarts itself. When it does, a turn
+HIRD started ends *interrupted*, and the new daemon at once starts a turn of its own that
+continues the work (`daemon_recovery`; `Turn.rootTurnId` names the interrupted turn). On
+2026-12-12 HIRD read those turns as "another Codex client" — although nothing but HIRD drives
+those threads — and held its workers' mail behind them for over an hour.
+
+- **A turn whose `rootTurnId` is a turn HIRD drove is HIRD's own.** That is positive evidence
+  that no other client is involved (P111, D72). The thread stays writable. It shows the running
+  turn with the interrupted turn's origin. Messages for it are handled as for any running turn
+  of HIRD's (steered in, or queued until it ends). HIRD records the interrupted turn's ending
+  first, then adopts the continuation, whether it sees the continuation start, finds it running
+  when it reconnects, or finds it already ended (then its items and ending are journaled); if
+  Codex restarted more than once meanwhile, every continuation is adopted in order. If Codex
+  restarted while `hirdd` was down, the start-up check keeps the open turn, then records its
+  interrupted ending and adopts the continuation the same way, or journals it if it already ended. What
+  it wrote before HIRD rejoined is read from Codex's history. The turn's origin is saved with its
+  ownership, so a continuation after a `hirdd` restart keeps it (a mesh task stays the parent's).
+- **The continuation has no HIRD tools.** It runs on the thread's saved configuration, without
+  the per-thread `hird` and `hird_questions` MCP servers. The transcript gets a warning notice
+  saying so. A worker's parent gets a notice that its worker lost its HIRD tools and cannot
+  report until that turn ends; its last answer still reaches the parent as a result.
+- **HIRD attaches them again when the turn ends, without the user.** A resume of a loaded
+  thread does not apply new configuration, so HIRD unsubscribes and lets Codex unload the
+  thread. Its next resume waits for the unload (`thread/closed`; codex-cli 0.177.4 unloads a thread about 60 s after its last subscriber leaves; HIRD waits at most 90 s) and starts
+  the MCP servers again with the thread's ticket.
+- The marker that a turn runs without the tools is saved with the turn's ownership
+  (`codex-state.json`) until Codex has unloaded the thread, so a `hirdd` restart in between, or
+  during the unload wait, still reattaches them. If Codex refuses the release, the obligation
+  stays saved and the next resume releases the thread again. If the turn ended
+  while `hirdd` was away, its first resume lets Codex unload the thread and resumes it again.
+- A running turn whose root HIRD never drove is still another client's (unchanged).
+
 ### Watching it
 
 How live the view is depends on what the harness offers (`FollowExternal`):
@@ -802,6 +842,114 @@ then reads **Resume thread discovery for this project**, which turns discovery b
   listed in it, so it can be turned on again there. Deleting the project lets its
   conversations fall to wherever the matching rule puts them now.
 
+<a id="full-text-search-proposed-p631"></a>
+### Full-text search (P631)
+
+**Built** (owner, 2026-12-13: "real implementation, not the spike"; P631, P664–P667).
+`hirdd` answers `search/text` when it announces `textSearch`. The target stores the
+index beside its journals and returns bounded pages. The hub fans a search out to the
+targets (`hub/threads/findText`), the sidebar shows the answers under **In conversations**
+([07](07-ui.md#sidebar)), and agents search with the `search_threads` mesh tool
+([10](10-agent-mesh.md)). The indexer is a child process of `hirdd` at nice 19; queries run on
+a normal-priority worker thread with a read-only connection, never on the main thread.
+
+A query is at most 256 UTF-8 bytes. Only words count, quoted separately and joined
+with AND. Punctuation, quotes and operators have no special meaning. A page stops at
+20 threads, 5,000 matching items, the caller's deadline or its snippet allowance
+(default 16 KiB, maximum 32 KiB). Each snippet is about 200 bytes with UTF-8 byte
+ranges. A partial page carries an opaque cursor tied to the query and prefix flag.
+The next page continues below the last examined item. Keep the first appearance of
+each thread across pages, since an older item can match on another page.
+
+The optional `backfill` counts fully indexed threads and all known threads. The
+indexer reads changed journals and plan ledgers, including after a restart. It
+reconciles mesh records with native prompt echoes to retain sender attribution.
+When no turn is running, it reads one native page at a time, with a pause between
+pages. Codex summaries for available threads precede full pages on the same provider
+connection. The child reads Claude sessions through the Agent SDK. When session
+messages lack timestamps, native-only items use their order ending at the thread's
+last activity. Journal timestamps take precedence. The indexer commits each page
+and its resume cursor together. A store that is unavailable for now (the harness offline,
+the store away, the instance disabled or its harness not installed) is retried a minute later
+and its thread stays incomplete meanwhile. A
+thread whose provider keeps no native history, or whose instance was removed, is complete
+once its journal is read. A complete thread is read again when discovery finds the harness's own
+history newer than the newest indexed item by more than 10 s. That catches messages added
+while `hirdd` was stopped, or in an external conversation it does not follow. HIRD's own
+turns are indexed live and stay within that slack.
+
+- **What is indexed:** what was said. That is user messages, agent messages, agent-to-agent
+  messages, proposed plans, and titles. **Tool output is not indexed.** Commands and file paths of tool calls
+  are an opt-in filter (*Proposed detail*). Answers to secret questions are never indexed.
+- **Why that can be fast.** Measured on a live target on 2026-12-11: 536 threads, 269 MB of
+  journal. Tool calls were 81% of the bytes and agent message text about 1%. Reading and
+  parsing all 269 MB in sequence took 1.7 s. The text worth searching is megabytes.
+- **Where:** on the target, beside the journal. The index is derived and can be rebuilt. It
+  grows as items complete. The journal is compacted, so older history is read from the
+  harness, a thread at a time, while the target is idle. The text is not copied to the hub to
+  be searched.
+- **The journal alone is not enough** (spike, 2026-12-12). 295 of 544 journals were
+  incomplete and held only 277 user messages. The harness stores held 6.7 MB of said text:
+  2.1 MB in 1.3 GB of Codex history, 4.6 MB in 488 MB of Claude Code sessions. So the harness
+  read is needed. Each item is indexed as it is journaled, so that read happens once per
+  thread, as a backfill (P666).
+- **A query** uses `hub/threads/findText { query, prefix?, target?, cursor? }`. The sidebar
+  can show title matches immediately from the cache. For **In conversations**, the hub
+  asks one target or all of them and returns one merged page after the answers or the
+  one-second deadline. Each target contributes up to 20 threads and 16 KiB of snippets.
+  Each hit includes the target, cached thread summary, item id when present, kind, time,
+  snippet and UTF-8 byte ranges. If a hit precedes its cache row, the summary keeps the
+  thread id, uses empty title, instance and directory, unknown state, control and origin,
+  and the match time for both dates. The reply includes `backfill` progress by target
+  and `notSearched` with target ids and reasons (offline, unsupported, late or failed).
+  A single-use cursor is bound to the caller and query options for up to five minutes.
+  The hub resumes only targets with more pages and suppresses repeat threads.
+- **Order: newest first, one row per thread** (P665). The row shows the thread's
+  newest matching item. Results are not ranked by relevance: at 5,000 threads, ranking or
+  grouping every match had a cold p95 of 0.4–3.7 s. Walking matches newest first had a cold
+  p95 of 18 ms, and 137–159 ms for a prefix. The user's words are never read as query syntax.
+- **Type-ahead is debounced** (owner's decision, 2026-12-12). Every keystroke searches whole
+  words, which stays inside the budget at a cold p95 ≤ 18 ms. The last word is expanded as a
+  prefix only after **300 ms** without typing, and only if it has at least 4 letters. There
+  is no prefix index. A 3-letter prefix costs 6× more at the cold median, and the prefix
+  query (cold p95 137–159 ms) runs once per pause instead of once per letter. Answers to an
+  older query are dropped. The window calls `hub/threads/findText` separately for each
+  target, tracks the latest request ID per machine and pages only machines with a cursor.
+- **Agents** get the same search as a mesh tool, bounded like the other listings
+  ([10](10-agent-mesh.md)): a query is required, results are snippets, a page is small.
+- **Measured in the spike** ([research](research/full-text-search-spike.md), 2026-12-12),
+  each against a stated budget, at 5,000 synthetic threads with the real shape:
+  - **Engine:** SQLite FTS5 through `node:sqlite`, with no new dependency (P664).
+    FTS5 is in Node.js 22.16 and later, including the pinned 22.22.3. Since the owner's
+    decision of 2026-12-13 (P667), HIRD runs `hirdd` only on Node.js 22.16 or newer, and
+    installs its pinned runtime where the machine's own Node.js is older. Search is still a
+    capability that a target announces only when an FTS5 table actually opens (a distribution's
+    Node.js may link a SQLite built without FTS5). A target without it is named as not
+    searched. Rejected: MiniSearch (541 MB
+    resident, 4.4 GB peak while filling) and a linear scan (≈100 ms per query and growing
+    linearly).
+  - **Index:** 220 MB for 101 MB of text (2.2×), just inside the 250 MB budget. It fills in
+    12 s of CPU.
+  - **Query on the target:** p95 ≤ 5 ms warm and ≤ 18 ms cold. Each snippet sits on a real
+    match, by the tokenizer's rules, and agreed with FTS5's `highlight()` in every one of
+    25,357 checks. A prefix query is the slowest: 45–62 ms warm and 137–159 ms cold, at or
+    over the 150 ms budget. The owner chose debouncing (above)
+    over a prefix index (64 ms, but 303 MB) or accepting the time.
+  - **CPU and memory:** the index runs in a child process at nice 19 (P666). Under load the
+    main loop's p99 delay stayed under 2.5 ms, with a maximum of 30 ms, and `hirdd` itself
+    did not grow. Indexing on the main thread raised the p99 to 37 ms, with stalls of
+    78–191 ms. A niced worker thread kept the p99 low, but stalled the main loop for up to
+    136 ms, probably through priority inversion.
+  - **Incremental:** 0.06 ms per completed item at p50 and 0.26 ms at p95. Row ids must be
+    bound as BigInt: node:sqlite binds a Number as REAL, and FTS5 then ignores a
+    `rowid = ?` constraint.
+  - **Old history, everything on this machine:** Codex took 11.6 s with `itemsView: full`
+    (6.6 s of it in the Codex daemon, which `hirdd` may not nice, so the read is paced) and
+    0.7 s with `summary`, which returns only the first and last message of each turn. Claude
+    Code took 2.8 s, and its parse must stay out of `hirdd`'s process.
+  - **Not verified:** macOS, musl and arm runtimes, and the effect of a full read on a turn
+    running in the same Codex daemon.
+
 ## Sidebar grouping
 
 Three levels — machine (origin), project, worktree — each independently switchable at any
@@ -826,7 +974,10 @@ api · main
 | on | off | off | One sticky section per machine |
 | off | off | off | No group headers: one list, newest first |
 
-Within any group, threads sort by last activity. Threads needing attention float to the top of
+Within any group, threads sort by last activity, which is also the age shown on the row. Last
+activity is a turn starting or ending, a rename, and — so a long turn does not show the age of
+its start — items starting or completing inside a running turn, recorded at most every 30
+seconds (`ThreadSummary.updatedAt`). Threads needing attention float to the top of
 their group. Grouping is a view over the same rows, so toggling is instant and needs no
 round-trip.
 
@@ -1414,7 +1565,9 @@ cache" does not touch them, and a cache schema change does not drop them.
 
 A settled thread is retained in the discovery index and carries a hub-owned persistent
 view flag. Settlement neither archives nor changes the native conversation. It may be
-reversed with Unsettle and does not change the thread’s activity or ownership. An agent can
+reversed with Unsettle and does not change the thread’s activity or ownership. The hub also
+clears the flag when the target accepts a user message, including a queued message, a steer
+or a shell command. Rejected sends, agent messages and scheduled wakes leave it alone. An agent can
 request settlement of its own thread via `settle_thread` only after the entire conversation's
 outstanding objective has been delivered and verified, or explicitly closed by the user
 (or the direct parent for a delegated task). Intermediate results, failures, blockers and

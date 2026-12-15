@@ -10,6 +10,8 @@
 
 pub(crate) mod build;
 mod terminal;
+mod target_browser;
+mod text_find;
 pub mod voice;
 mod diffs;
 mod sidepane;
@@ -96,11 +98,13 @@ pub enum Scene {
     /// The side panes on users-service: its worktree with every git mark, files, diffs, a
     /// terminal; in the transcript a screenshot from a tool, a diagram and published files.
     SidePanes,
+    /// The agent asks for access to a paired browser profile.
+    BrowserPermission,
 }
 
 impl Scene {
     /// Every scene, for the demo menu.
-    pub const ALL: [Scene; 17] = [
+    pub const ALL: [Scene; 18] = [
         Scene::RequestStates,
         Scene::Permission,
         Scene::Notices,
@@ -118,6 +122,7 @@ impl Scene {
         Scene::ManyAgents,
         Scene::ModeChange,
         Scene::SidePanes,
+        Scene::BrowserPermission,
     ];
 
     /// Menu label.
@@ -139,6 +144,7 @@ impl Scene {
             Scene::HarnessSubagents => "Claude Code's own subagents under search-service",
             Scene::QueueWhileRunning => "billing-service is working; two messages wait in its queue",
             Scene::ModeChange => "Permission modes across running workers",
+            Scene::BrowserPermission => "Browser permission and a paired profile (users-service)",
             Scene::SidePanes => "Side panes: files, diffs, a terminal, images (users-service)",
             Scene::ManyAgents => "An orchestrator with 30 agents, most of them finished",
         }
@@ -187,6 +193,7 @@ struct Inner {
     catalog_fixture: Option<Vec<hird_protocol::CatalogSkill>>,
     hello_fixture: Option<attach::HelloResult>,
     always: bool,
+    target_browser: target_browser::DemoTargetBrowser,
     auto_settle_on_pr_merge: bool,
     notifications: hird_protocol::attach::NotificationSettings,
     /// The request feed (`hub/notifications/subscribe`), once a client asked for it, and the
@@ -268,13 +275,18 @@ impl HubLink for DemoHub {
 }
 
 impl DemoHub {
+    /// The browser-on-target requests the window sent (method, params), oldest first.
+    pub fn target_browser_seen(&self) -> Vec<(String, Value)> {
+        self.inner.borrow().target_browser.seen.clone()
+    }
+
     /// A hub for a scenario; `now` is the story's present (seconds since the epoch).
     pub fn new(scenario: Scenario, now: i64) -> Self {
         let fleet = match scenario {
             Scenario::Fleet => Fleet::standard(now),
             Scenario::Fresh => Fleet::fresh(now),
         };
-        Self { inner: Rc::new(RefCell::new(Inner { explanations: Default::default(), catalog_fixture: None, hello_fixture: None, always: true, auto_settle_on_pr_merge: false, notifications: Default::default(), feed: None, feed_seen: Default::default(), tunnels: Default::default(), next_tunnel: 10_000, fleet, ready: VecDeque::new(), scheduled: VecDeque::new(), counter: 0, drafts: Default::default(), blobs: Default::default(), created: Vec::new(), distros: Ok(demo_distros()), older_pages: VecDeque::new(), log: VecDeque::new(), lose_next: false, terminals: terminal::Terminals::default(), voices: voice::Voices::default() })) }
+        Self { inner: Rc::new(RefCell::new(Inner { explanations: Default::default(), catalog_fixture: None, hello_fixture: None, always: true, auto_settle_on_pr_merge: false, notifications: Default::default(), feed: None, feed_seen: Default::default(), tunnels: Default::default(), next_tunnel: 10_000, fleet, ready: VecDeque::new(), scheduled: VecDeque::new(), counter: 0, drafts: Default::default(), blobs: Default::default(), created: Vec::new(), distros: Ok(demo_distros()), older_pages: VecDeque::new(), log: VecDeque::new(), lose_next: false, terminals: terminal::Terminals::default(), voices: voice::Voices::default(), target_browser: Default::default() })) }
     }
 
     /// Seed the editable catalogue used by Settings review scenes.
@@ -292,9 +304,12 @@ impl DemoHub {
             client_id: None,
             moved_from: Vec::new(),
             hub_kind: None,
+            desktop_time_zone: None,
             thread_family_retention: None,
             thread_family_delete: None,
             thread_wake: None,
+            finish_notice: Some(true),
+            tailnet_machines: None,
             message_source: None,
             latest_family_retention: None,
             compression: None,
@@ -373,6 +388,37 @@ impl DemoHub {
         let body = approval(&format!("r-{turn}"), "cargo publish --dry-run", "/home/dev/billing", vec![]);
         inner.emit_now(key, ThreadEvent::ItemStarted(ItemEvent { item: item(&format!("{turn}-ask"), turn.as_str(), ItemStatus::InProgress, body) }));
         inner.set_state_now(key, ThreadState::NeedsAttention);
+    }
+
+    /// A schedule's run opens `key`'s newest turn (P627): the divider `hirdd` journals before
+    /// the prompt, and the summary names the schedule.
+    pub fn schedule_run(&self, key: &ThreadKey, schedule: &str, text: &str) {
+        let mut inner = self.inner.borrow_mut();
+        let turn = inner.fleet.threads.get(key).and_then(|t| t.items.last().map(|i| i.turn_id.clone())).unwrap_or_else(|| "run-turn".into());
+        let notice = ItemBody::Notice(hird_protocol::NoticeItem {
+            notice_kind: hird_protocol::NoticeKind::Info, text: text.to_owned(), body: None, about: None,
+            details: Some(json!({ "type": "scheduleRun", "scheduleId": schedule, "manual": false })),
+        });
+        inner.emit_now(key, ThreadEvent::ItemCompleted(ItemEvent { item: done("schedule-run", turn.as_str(), notice) }));
+        if let Some(t) = inner.fleet.threads.get_mut(key) {
+            t.summary.schedule = Some(hird_protocol::ScheduleId::new(schedule));
+        }
+    }
+
+    /// The agent of `key` proposes a schedule (`propose_schedule`, P627): a pending
+    /// `scheduleProposal` request, as `hirdd` raises it. Returns its request id.
+    pub fn propose_schedule(&self, key: &ThreadKey, draft: hird_protocol::ScheduleDraft) -> String {
+        let mut inner = self.inner.borrow_mut();
+        let turn = inner.fleet.threads.get(key).and_then(|t| t.active_turn.clone()).unwrap_or_else(|| "proposal-turn".into());
+        let id = "sp-demo".to_owned();
+        let body = ItemBody::Request(hird_protocol::RequestItem {
+            dismiss_stops_turn: None, dismissible: None, request_id: id.as_str().into(), blocking: false,
+            state: RequestState::Pending, resolution: None,
+            body: hird_protocol::RequestBody::ScheduleProposal(hird_protocol::ScheduleProposalRequest { draft }),
+        });
+        inner.emit_now(key, ThreadEvent::ItemStarted(ItemEvent { item: item("proposal", turn.as_str(), ItemStatus::InProgress, body) }));
+        inner.set_state_now(key, ThreadState::NeedsAttention);
+        id
     }
 
     /// A test question whose daemon can dismiss it, with or without an active turn.
@@ -728,7 +774,7 @@ impl Inner {
                         json!({
                             "target": k.target, "threadId": k.thread, "pinned": v.pinned, "settled": v.settled, "muted": v.muted,
                             "mutedUntil": v.muted_until.map(crate::time::format_rfc3339), "dismissed": v.dismissed,
-                            "unseen": v.unseen,
+                            "unseen": v.unseen, "finishNotice": v.finish_notice,
                         })
                     })
                     .collect();
@@ -745,6 +791,8 @@ impl Inner {
                 self.ready.push_back(result(id, json!({ "views": [] })));
             }
             "hub/notifications/visible" | crate::client::hub_names::VIEW_SHOWING => self.ready.push_back(result(id, json!({}))),
+            // The demo sends every event to every client, so nothing is missed in the background.
+            attach::names::CLIENT_VISIBILITY => self.ready.push_back(result(id, json!(attach::ClientVisibilityResult::default()))),
             attach::names::PREVIEW_TUNNEL => {
                 // The demo's one server: a dev server on port 5173 of every machine.
                 if params.get("port").and_then(Value::as_u64) == Some(sidepane::DEV_PORT) {
@@ -769,6 +817,7 @@ impl Inner {
             }
             attach::names::NOTIFICATIONS_RESPOND => self.feed_respond(id, &params),
             crate::client::hub_names::THREADS_FIND => self.find(id, &params),
+            crate::client::hub_names::THREADS_FIND_TEXT => self.find_text(id, &params),
             crate::client::hub_names::SETTINGS_GET | crate::client::hub_names::SETTINGS_UPDATE => {
                 if let Some(e) = params.get("explanations").and_then(|v| serde_json::from_value(v.clone()).ok()) { self.explanations = e; }
                 if let Some(n) = params.get("notifications").and_then(|v| serde_json::from_value(v.clone()).ok()) { self.notifications = n; }
@@ -910,6 +959,9 @@ impl Inner {
             if let Some(u) = params.get("mutedUntil") {
                 v.muted_until = u.as_str().and_then(crate::time::parse_rfc3339);
             }
+            if let Some(n) = params.get("finishNotice") {
+                v.finish_notice = n.as_str().map(hird_protocol::attach::FinishNotice::from);
+            }
         }
     }
 
@@ -1004,6 +1056,9 @@ impl Inner {
 
     fn routed_request(&mut self, id: RpcId, target: &TargetId, method: &str, p: &Value) {
         let thread = |p: &Value, field: &str| p.get(field).and_then(Value::as_str).map(|t| ThreadKey::new(target.clone(), t));
+        if method.starts_with("targetBrowser/") {
+            return self.target_browser_request(id, target, method, p);
+        }
         match method {
             m::PROVIDER_LIST => {
                 let providers = self.fleet.providers.get(target).cloned().unwrap_or_default();
@@ -1270,6 +1325,9 @@ impl Inner {
                                 if self.fleet.trust_off.get(target).is_some_and(|off| off.iter().any(|i| i == x.instance.as_str())) {
                                     v["trustFolders"] = json!(false);
                                 }
+                                if self.fleet.resume_at_limit.get(target).is_some_and(|on| on.iter().any(|i| i == x.instance.as_str())) {
+                                    v["onLimit"] = json!("resumeAtReset");
+                                }
                                 if let Some((_, h)) = self.fleet.homes.get(target).and_then(|hs| hs.iter().find(|(i, _)| i == x.instance.as_str())) {
                                     v["home"] = json!(h);
                                 }
@@ -1311,6 +1369,13 @@ impl Inner {
                 let iid = p.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
                 if let (Some(e), Some(x)) = (p.get("enabled").and_then(Value::as_bool), self.fleet.providers.get_mut(target).and_then(|ps| ps.iter_mut().find(|x| x.instance.as_str() == iid))) {
                     x.status = if e { hird_protocol::ProviderStatus::Ready } else { hird_protocol::ProviderStatus::Disabled };
+                }
+                if let Some(action) = p.get("onLimit").and_then(Value::as_str) {
+                    let on = self.fleet.resume_at_limit.entry(target.clone()).or_default();
+                    on.retain(|i| i != &iid);
+                    if action == "resumeAtReset" {
+                        on.push(iid.clone());
+                    }
                 }
                 if let Some(on) = p.get("trustFolders").and_then(Value::as_bool) {
                     let off = self.fleet.trust_off.entry(target.clone()).or_default();
@@ -1446,6 +1511,10 @@ impl Inner {
                 }
                 self.ready.push_back(result(id, json!({ "branches": branches })));
             }
+            // Schedules (P627): kept in memory; a run is recorded, not started.
+            m::SCHEDULE_LIST | m::SCHEDULE_SAVE | m::SCHEDULE_SET_PAUSED | m::SCHEDULE_RUN_NOW | m::SCHEDULE_DELETE => {
+                self.schedule_call(id, target, method, &p);
+            }
             // A project's checkouts (P609): its folder on `main`, then what was created here.
             m::WORKTREE_LIST | m::WORKTREE_CREATE => {
                 let pid = p.get("projectId").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -1496,6 +1565,21 @@ impl Inner {
                 let value = if on { hird_protocol::ProjectDiscovery::Enabled } else { hird_protocol::ProjectDiscovery::Disabled };
                 if let Some(list) = self.fleet.projects.get_mut(target) {
                     list.iter_mut().filter(|x| x.id.as_str() == pid).for_each(|x| x.discovery = Some(value.clone()));
+                }
+                let project = self.fleet.projects.get(target).and_then(|l| l.iter().find(|x| x.id.as_str() == pid)).cloned();
+                self.ready.push_back(result(id, json!({ "project": project })));
+                self.projects_changed(target);
+            }
+            m::PROJECT_SET_DEFAULT_TIER => {
+                let pid = p.get("projectId").and_then(Value::as_str).unwrap_or("").to_owned();
+                // As hirdd: only the harness default, Ask or Auto (P628).
+                let Some(tier) = p.get("tier").cloned().and_then(|t| serde_json::from_value::<hird_protocol::ProjectDefaultTier>(t).ok())
+                    .filter(|t| !matches!(t, hird_protocol::ProjectDefaultTier::Other(_))) else {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "tier must be harnessDefault, ask or auto"));
+                    return;
+                };
+                if let Some(list) = self.fleet.projects.get_mut(target) {
+                    list.iter_mut().filter(|x| x.id.as_str() == pid).for_each(|x| x.default_tier = Some(tier.clone()));
                 }
                 let project = self.fleet.projects.get(target).and_then(|l| l.iter().find(|x| x.id.as_str() == pid)).cloned();
                 self.ready.push_back(result(id, json!({ "project": project })));
@@ -1810,7 +1894,7 @@ impl Inner {
     /// Whether a non-question request prevents sending into this turn.
     fn awaiting_user(&self, key: &ThreadKey) -> bool {
         self.fleet.threads.get(key).is_some_and(|t| t.items.iter().any(|i| matches!(&i.body, ItemBody::Request(r) if crate::hints::request_is_open(&r.state)
-            && !crate::hints::RequestKindWord::of(&r.body).is_question_or_form())))
+            && !crate::hints::RequestKindWord::of(&r.body).leaves_composer_free())))
     }
 
     /// `turn/start` while a turn runs, as `hirdd` answers it (D166): refused without
@@ -2019,6 +2103,26 @@ impl Inner {
             at: Some(crate::time::timestamp(base)),
             automatic: None,
         };
+        // A schedule proposal saved: `hirdd` saves the schedule (the user's edit, or as
+        // proposed) with its origin, and records which in the answer.
+        let mut response = response;
+        if let (RequestResponse::ScheduleProposal(answer), ItemBody::Request(req)) = (&mut response, &item_v.body)
+            && let hird_protocol::RequestBody::ScheduleProposal(proposed) = &req.body
+            && answer.decision == hird_protocol::ScheduleProposalDecision::Save
+        {
+            self.counter += 1;
+            let schedule = hird_protocol::Schedule {
+                id: hird_protocol::ScheduleId::new(format!("sch-{}", self.counter)),
+                draft: answer.draft.clone().unwrap_or_else(|| proposed.draft.clone()),
+                paused: false, next_run_at: Some(crate::time::timestamp(self.fleet.base + 3600)), thread_id: None, runs: vec![],
+                created_at: crate::time::timestamp(self.fleet.base),
+                proposal: Some(hird_protocol::ScheduleProposalOrigin { thread_id: key.thread.clone(), request_id: request_id.as_str().into() }),
+            };
+            answer.schedule_id = Some(schedule.id.clone());
+            self.fleet.schedules.entry(target.clone()).or_default().push(schedule.clone());
+            self.ready.push_back(routed(target, m::SCHEDULE_CHANGED, json!({ "schedule": schedule })));
+        }
+        let resolution = RequestResolution { answer: Some(response.clone()), ..resolution };
         let denied = matches!(&response, RequestResponse::Approval(a) if a.decision.starts_with("deny"));
         let k2 = key.clone();
         self.schedule(3, Pending::Event(k2.clone(), ThreadEvent::RequestChanged(RequestChangedEvent {
@@ -2036,7 +2140,9 @@ impl Inner {
         }
         self.schedule(0, Pending::State(k2.clone(), ThreadState::Running));
         let turn = item_v.turn_id.clone();
-        let text = if denied { "Understood · I will not run it. Tell me how you would like to proceed." } else { "Done. The command finished without errors." };
+        let text = if let RequestResponse::BrowserPermission(answer) = &response {
+            if answer.allow { "Browser permission granted." } else { "Browser permission denied." }
+        } else if denied { "Understood · I will not run it. Tell me how you would like to proceed." } else { "Done. The command finished without errors." };
         self.schedule(6, Pending::Event(k2.clone(), ThreadEvent::ItemCompleted(ItemEvent { item: done(&format!("{}-after", item_v.id), turn.as_str(), agent(text)) })));
         self.schedule(1, Pending::Event(k2.clone(), ThreadEvent::TurnCompleted(TurnCompletedEvent { turn_id: turn, status: TurnStatus::Completed, usage: None, error: None, at: None })));
         self.schedule(0, Pending::State(k2, ThreadState::Idle));
@@ -2147,6 +2253,71 @@ impl Inner {
     }
 
     /// `project/updated`, and every summary on the target again (their projects moved).
+    /// The demo's `schedule/*` (P627), as `hirdd` answers them: a never-ask mode is refused.
+    fn schedule_call(&mut self, id: RpcId, target: &TargetId, method: &str, p: &Value) {
+        use hird_protocol::{Schedule, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunOutcome};
+        let now = crate::time::timestamp(self.fleet.base);
+        let sid = p.get("id").and_then(Value::as_str).map(ScheduleId::new);
+        let list = self.fleet.schedules.entry(target.clone()).or_default();
+        let changed = |s: &Schedule| routed(target, m::SCHEDULE_CHANGED, json!({ "schedule": s }));
+        match method {
+            m::SCHEDULE_LIST => self.ready.push_back(result(id, json!({ "schedules": list }))),
+            m::SCHEDULE_SAVE => {
+                let Ok(draft) = serde_json::from_value::<ScheduleDraft>(p["draft"].clone()) else {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "draft is invalid"));
+                    return;
+                };
+                let never = draft.mode.as_ref().is_some_and(|mode| self.fleet.providers.get(target).into_iter().flatten()
+                    .filter(|d| d.instance == draft.instance).flat_map(|d| &d.modes).any(|x| &x.id == mode && x.never_asks()));
+                if never {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "A never-ask mode cannot be saved in a schedule (N37)."));
+                    return;
+                }
+                let list = self.fleet.schedules.entry(target.clone()).or_default();
+                // An event has no next run (P627).
+                let next = matches!(draft.when, hird_protocol::ScheduleWhen::Weekly(_)).then(|| crate::time::timestamp(self.fleet.base + 3600));
+                let s = match sid.and_then(|sid| list.iter_mut().find(|s| s.id == sid)) {
+                    Some(s) => {
+                        s.draft = draft;
+                        s.next_run_at = next;
+                        s.clone()
+                    }
+                    None => {
+                        self.counter += 1;
+                        let s = Schedule { id: ScheduleId::new(format!("sch-{}", self.counter)), draft, paused: false, next_run_at: next,
+                            thread_id: None, runs: vec![], created_at: now, proposal: None };
+                        list.push(s.clone());
+                        s
+                    }
+                };
+                self.ready.push_back(result(id, json!({ "schedule": s })));
+                self.ready.push_back(changed(&s));
+            }
+            _ => {
+                let Some(pos) = sid.and_then(|sid| list.iter().position(|s| s.id == sid)) else {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "no such schedule"));
+                    return;
+                };
+                if method == m::SCHEDULE_DELETE {
+                    let gone = list.remove(pos).id;
+                    self.ready.push_back(result(id, json!({})));
+                    self.ready.push_back(routed(target, m::SCHEDULE_CHANGED, json!({ "deleted": gone })));
+                    return;
+                }
+                let s = &mut list[pos];
+                if method == m::SCHEDULE_SET_PAUSED {
+                    s.paused = p.get("paused").and_then(Value::as_bool).unwrap_or(false);
+                    s.next_run_at = (!s.paused).then(|| crate::time::timestamp(self.fleet.base + 3600));
+                } else {
+                    s.runs.insert(0, ScheduleRun { at: now, outcome: ScheduleRunOutcome::Started, thread_id: None, message: None, manual: true });
+                }
+                let s = s.clone();
+                self.ready.push_back(result(id, json!({ "schedule": s })));
+                self.ready.push_back(changed(&s));
+            }
+        }
+    }
+
     fn projects_changed(&mut self, target: &TargetId) {
         let projects = self.fleet.projects.get(target).cloned().unwrap_or_default();
         self.ready.push_back(routed(target, m::PROJECT_UPDATED, json!({ "projects": projects })));
@@ -2233,7 +2404,7 @@ impl Inner {
         let users = k(USERS);
         for t in &mut self.fleet.targets {
             if t.id == users.target {
-                t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: true, file_view: true, file_bytes: true, terminal: true, budget_time_limit: false, worktrees: true, worktree_base: true, project_clone: false, terminal_unavailable_reason: None });
+                t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: true, file_view: true, file_bytes: true, terminal: true, budget_time_limit: false, worktrees: true, target_browser: true, target_browser_suggest: true, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, project_clone: false, terminal_unavailable_reason: None });
             }
         }
         self.targets_changed();
@@ -2305,7 +2476,7 @@ impl Inner {
         t.state = ConnectionState {
             status,
             detail: detail.map(str::to_owned),
-            daemon: older.map(|b| DaemonSummary { build: b.to_owned(), older: true, schema_hash_matches: true, can_update: true, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: false, worktree_base: false, project_clone: false, terminal_unavailable_reason: None }),
+            daemon: older.map(|b| DaemonSummary { build: b.to_owned(), older: true, schema_hash_matches: true, can_update: true, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: false, target_browser: false, target_browser_suggest: false, worktree_base: false, schedules: false, schedule_forge_events: false, remote_desktop: false, project_clone: false, terminal_unavailable_reason: None }),
             update: None,
         };
         if let Some(e) = enabled {
@@ -2319,6 +2490,20 @@ impl Inner {
         let base = self.fleet.base;
         match scene {
             Scene::SidePanes => self.play_side_panes(),
+            Scene::BrowserPermission => {
+                self.play_side_panes();
+                let users = k(USERS);
+                let body = ItemBody::Request(hird_protocol::RequestItem {
+                    dismiss_stops_turn: None, dismissible: None, request_id: "bp-demo".into(),
+                    blocking: false, state: RequestState::Pending, resolution: None,
+                    body: hird_protocol::RequestBody::BrowserPermission(hird_protocol::BrowserPermissionRequest {
+                        pairing: target_browser::PAIRING.into(), browser: "Microsoft Edge".into(), profile: "Work".into(),
+                        summary: "Open https://crm.contoso.example/customers in a new window".into(),
+                    }),
+                });
+                self.emit_now(&users, ThreadEvent::ItemStarted(ItemEvent { item: item("u-browser", "u-t2", ItemStatus::InProgress, body) }));
+                self.set_state_now(&users, ThreadState::NeedsAttention);
+            }
             Scene::ModeChange => {
                 let ci = k(CI);
                 if let Some(t) = self.fleet.threads.get_mut(&ci) {
@@ -2463,7 +2648,7 @@ impl Inner {
                 }
                 // This hirdd can change the time limit (Capability::BudgetTimeLimit).
                 if let Some(t) = self.fleet.targets.iter_mut().find(|t| Some(&t.id) == root.target().as_ref()) {
-                    t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: true, worktrees: true, worktree_base: true, project_clone: false, terminal_unavailable_reason: None });
+                    t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: true, worktrees: true, target_browser: false, target_browser_suggest: false, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, project_clone: false, terminal_unavailable_reason: None });
                 }
                 self.targets_changed();
                 // What the root's target says when its budget changes (D164).

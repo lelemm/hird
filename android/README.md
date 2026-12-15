@@ -58,8 +58,12 @@ as the PC's HIRD (see Releases and updates).
 
 ## Releases and updates
 
+The native viewer build requires Rust 1.95 or later for the locked egui
+controller. Install CMake and Ninja on the host. Set `ANDROID_NDK_HOME` to the installed NDK directory so bundled Opus
+uses the NDK's CMake toolchain. CI uses NDK 27.2.12479018.
+
 **Releases.** `.github/workflows/release.yml` builds the APK in its `android` job, after the
-build id is chosen: `cargo ndk -t arm64-v8a -t x86_64 build --release -p hird-android` with the
+build id is chosen: `cargo ndk -t arm64-v8a build --release -p hird-android` with the
 same `HIRD_BUILD_ID` as `hird.exe`, then `./gradlew assembleRelease`. The release carries it as
 `hird-android-<version>-build.<id>.apk` (asset names keep to GitHub's safe characters, as the
 installer's do; release 1048's hand-built `hird-android-0.1.0+1048.apk` is also recognised) and
@@ -153,7 +157,7 @@ The UI does not know which transport carries the frames (`core/Transport.kt`).
 | `ui/Hubs.kt` | The hub badge and its drop-down, and Settings → Hubs…. |
 | `ui/Connect.kt` | The connection screen (first launch, Add a hub) and the failed-connection screen. |
 | `ui/Strip.kt` | The strip at medium width (A04). |
-| `notify/Notifier.kt`, `notify/HirdService.kt` | A21: the foreground service ("Keep running in the background", `shell.trayOnClose`) with the ongoing "HIRD · N need you" and Quit; one sticky high-importance notification per thread that needs you, withdrawn when answered anywhere, summarised from two up. Every hub's controller is followed (P406): ids, groups and summaries are per hub, the hub's name is the subtext when there are several, Open and Allow once / Deny carry the hub and go to it (opening switches the window to it), and the ongoing notification sums the hubs with a line per hub. |
+| `notify/Notifier.kt`, `notify/HirdService.kt` | A21: the foreground service ("Keep running in the background", `shell.trayOnClose`) with the silent ongoing activity summary (P711) and Quit; one sticky high-importance notification per thread that needs you, withdrawn when answered anywhere, summarised from two up. Every hub's controller is followed (P406): ids, groups and summaries are per hub, the hub's name is the subtext when there are several, Open and Allow once / Deny carry the hub and go to it (opening switches the window to it), and the ongoing notification sums the hubs with a line per hub. |
 | `core/Updates.kt`, `core/UpdateCards.kt`, `core/AppUpdates.kt`, `ui/Updates.kt` | Releases and updates: build labels and APK selection, the update cards from the coordinator's offers (both unit-tested), the download and the installer, the cards and Settings → Check for updates. |
 | `core/PlatformBridge.kt` | A2's platform hooks (pickers, clipboard, URLs); `init` runs before the controller starts. |
 | `ui/SidePane.kt` | The side pane (A23, A24): its state (file documents in chunks, terminal screens, `filesChange`, paste confirmation, `terminalReadPaste`, notices), the tab strip (pinned Chat, icons, marks, overflow, full screen, Rename), the Files tree. |
@@ -245,8 +249,8 @@ takes its design metrics from the controller and uses named local values before 
 ## Testing on the emulator
 
 **Against a real hub on a phone-like link.** `crates/hird-app/tests/android_emulator.rs`
-(`#[ignore]`) runs a hub and the real `hirdd` on its fake provider (which also transcribes and
-takes voice calls) under `$HIRD_EMU_DIR` (default `/tmp/hird-emu`, nothing of the user's own
+(`#[ignore]`) runs a hub and the real `hirdd` on its fake provider (which transcribes and can ring
+a phone, but deliberately refuses media setup) under `$HIRD_EMU_DIR` (default `/tmp/hird-emu`, nothing of the user's own
 HIRD), behind the shaped, tapped proxy of `tests/support/link.rs` (75 ms ± 30 ms, 1 Mbit/s) on
 `127.0.0.1:$HIRD_EMU_PORT` (default 47391). The phone and the rig must be the same build:
 rebuild the x86_64 library after any change under `crates/`.
@@ -257,11 +261,19 @@ adb shell am start -n dev.hird.android/.MainActivity --es hubAddress 10.0.2.2:47
 echo help | socat - UNIX-CONNECT:/tmp/hird-emu/ctl   # one command per connection
 ```
 
-Its commands start turns, streams, approvals and an agent's call in its threads (`viewed`, a
-120-turn transcript; `w0`…`w5`), stall, drop or cut the link (`stall`, `drop`, `offline`,
+Its commands create a project at its folder (`project <name>`, for schedules), start turns, streams, approvals and an agent's call in its threads (`viewed`, a
+120-turn transcript; `w0`…`w5`), send any request to the target (`rpc <method> <json>`, e.g.
+`providerInstance/add` for a fake instance with other `FAKE_*` options, or
+`providerInstance/update` with `onLimit`; `turn w0 /fake limit 70` then ends a turn on the usage
+limit, P630), stall, drop or cut the link (`stall`, `drop`, `offline`,
 `lossy`), and report what crossed it per method since a `mark` (`snap`), with chosen messages
 kept whole (`kept`, `full`: the hello, compression, dictation, `op/settle`, visibility,
 requests). `quit` ends it; remove its directory before the next run.
+With `HIRD_EMU_HARNESS=1` the fake instance also gets a fake harness CLI on its `PATH` (P633):
+**Update to 2.0.0…** (CLI and daemon package), **daemon still on 1.0.0 · Restart**, and a second,
+signed-out instance with **Sign in…** and an update that never finishes (uncertain after 3 s);
+every command it is given is appended to `$HIRD_EMU_DIR/harness*/cli.log`. Never the user's real
+Codex or Claude Code.
 
 For an ICE smoke test with the actual Android WebRTC library (no hub or provider needed), build
 and install the debug and instrumentation APKs, grant the debug app microphone permission, and
@@ -277,6 +289,12 @@ adb shell am instrument -w dev.hird.android.test/dev.hird.android.core.CallIceIn
 ```
 
 The output reports only whether the SDP is valid and the candidate count, not addresses.
+For an incoming call on an isolated English-language emulator, grant
+`android.permission.POST_NOTIFICATIONS` as well and run
+`adb shell am instrument -w -e mode incoming-webrtc dev.hird.android.test/dev.hird.android.core.CallIceInstrumentation`.
+It exercises the Answer action, first-call consent, a local WebRTC audio peer, the
+readiness report, and a simulated interruption. It needs no external provider.
+
 The standalone screen and return banner can be exercised with the test APK's isolated UI
 fixture (no provider or microphone):
 
@@ -348,3 +366,25 @@ in brackets if the emulator is used for anything else:
 
 The fonts in `res/font` are copies of `crates/hird-app/assets/fonts` (Ubuntu Sans Nerd Font
 Propo, CaskaydiaCove Nerd Font Mono; licences beside the originals).
+
+
+### Teams media adapter
+
+`app/src/main/java/org/slimcore/media/MediaHost.kt` and `Video.kt` come from
+`crates/slimcore-android/kotlin` in SlimCore revision
+`2b2ae1421b18f6f87c2c8e26a7e4374ef4eafcd4`. The MIT license is included in
+`app/src/main/assets/licenses/slimcore-android.txt`. The HIRD changes gate opens
+on a foreground call lease, check current Android grants, and revoke device access
+on focus loss or close. `TeamsVideoCodec.kt` uses Android MediaCodec.
+
+With the debug app, its Rust library for the emulator ABI, and the instrumentation
+APK installed on a dedicated emulator, run the offline synthetic check:
+
+```sh
+adb -s "$ANDROID_SERIAL" shell am instrument -w -e mode teams-media \
+  dev.hird.android.test/dev.hird.android.core.CallIceInstrumentation
+```
+
+Run the same command with `-e mode teams-settings` on a fresh debug install to
+exercise the Teams settings with a synthetic view, a dismissed microphone
+permission dialog and an explicit sanitized trace copy.

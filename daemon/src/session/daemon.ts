@@ -1,5 +1,6 @@
 import { importArchive, assertImported, claimPredecessor } from "./yaac-import.js";
 import { monitorLoad } from "../util/load.js";
+import { entraSupport } from "./entra-windows.js";
 import { terminalUnavailableReason } from "./terminals.js";
 // `hirdd serve`: the persistent per-user daemon (docs/02-architecture.md#daemon-lifecycle).
 //
@@ -18,6 +19,7 @@ import type { ProviderFactory } from "../providers/types.js";
 import { fakeProviderFactory } from "../providers/fake/index.js";
 import { codexProviderFactory } from "../providers/codex/index.js";
 import { claudeProviderFactory } from "../providers/claude/index.js";
+import { agyProviderFactory } from "../providers/agy/index.js";
 import { ensureDir, syncDirectory, writeAtomic, writeJsonAtomic } from "../util/fsx.js";
 import { natural, recoveryBytes, RecoveryError, recoveryJson, recoveryObject } from "../util/recovery.js";
 import { Persistence } from "../util/persist.js";
@@ -39,6 +41,7 @@ import { Skills } from "./skills.js";
 import { RateLimits } from "./ratelimits.js";
 import { HubHost, type HubHostOptions } from "./hub-host.js";
 import { ResourceCoordinator } from "./resource-coordinator.js";
+import { Schedules, type ScheduleClock } from "./schedules.js";
 
 /** The on-disk state format. Separate from the protocol version and the build. */
 export const STATE_FORMAT = 2;
@@ -61,6 +64,8 @@ export interface DaemonConfig {
   socketPath?: string;
   /** Provider kinds besides the built-in fake. */
   factories?: ProviderFactory[];
+  /** How often a running turn's items refresh its last activity; tests shorten it. */
+  activityTouchMs?: number;
   coalesceMs?: number;
   coalesceBytes?: number;
   /** The in-use re-check period (P386); tests shorten it. */
@@ -79,11 +84,15 @@ export interface DaemonConfig {
   sealWaitMs?: number;
   /** Do not listen on a socket (in-process tests attach streams directly). */
   noSocket?: boolean;
+  /** In-process tests may opt into the bundled search processes. */
+  searchBundle?: string | false;
   /** The agent mesh's options (tests shorten its waits). */
   mesh?: Partial<Omit<MeshOptions, "log" | "socketPath" | "home" | "env">>;
   /** The forge's runners (tests stand in a fake `gh` / `az`). */
   forge?: Partial<Pick<ForgeOptions, "runner" | "http" | "now" | "minAskMs" | "debounceMs">>;
   hubHost?: HubHostOptions;
+  /** Schedules (P627): tests inject the clock. */
+  schedules?: { clock?: ScheduleClock };
 }
 
 interface StateFile {
@@ -332,6 +341,8 @@ export class Daemon implements FrozenCoreHost {
   /** Pull requests (D119–D121). */
   readonly forge: Forge;
   readonly rateLimits: RateLimits;
+  /** Schedules (P627): saved prompts that start threads by themselves. */
+  readonly schedules: Schedules;
   readonly socketPath: string;
   /** Extra request handlers by method name (for later packages, e.g. the mesh). */
   readonly extraMethods = new Map<string, MethodHandler>();
@@ -348,7 +359,8 @@ export class Daemon implements FrozenCoreHost {
   /** The connections that finished `initialize`: the hosts, which alone hold off an idle exit. */
   private hosts = new Set<ServerConnection>();
   /** When each connection was accepted (for the handshake grace). */
-  private acceptedAt = new WeakMap<ServerConnection, number>();
+  private handshakes = new Map<Duplex, number>();
+  private inHandshakeGrace = false;
   private connectionCount = 0;
   private idleTimer: NodeJS.Timeout | null = null;
   private handoverPending = false;
@@ -387,10 +399,11 @@ export class Daemon implements FrozenCoreHost {
       persistence,
       home: config.home,
       env: config.env,
-      factories: [fakeProviderFactory, codexProviderFactory, claudeProviderFactory, ...(config.factories ?? [])],
+      factories: [fakeProviderFactory, codexProviderFactory, claudeProviderFactory, agyProviderFactory, ...(config.factories ?? [])],
       log: (l) => this.log(l),
       coalesceMs: config.coalesceMs ?? 25,
       coalesceBytes: config.coalesceBytes ?? 8 * 1024,
+      ...(config.activityTouchMs !== undefined ? { activityTouchMs: config.activityTouchMs } : {}),
       journal: {
         ...DEFAULT_JOURNAL_OPTIONS, log: (l) => this.log(l), ...config.journal, persistence,
         // Windows does not expose directory fsync through Node. Fence the journal epoch
@@ -411,7 +424,6 @@ export class Daemon implements FrozenCoreHost {
     if (hubHostPlatform === "linux" || hubHostPlatform === "win32") {
       this.hubHost = new HubHost(config.env, () => this.core.uploads.allocateStream(), (l) => this.log(l), config.hubHost);
     }
-    this.core.activity.on(() => this.checkIdle());
     this.projectIconGeneration = new ProjectIconGeneration(config.home, this.core, persistence);
     for (const [method, handler] of this.projectIconGeneration.methods()) this.extraMethods.set(method, handler);
     // The agent mesh (WP7): its tools, mailbox, and the daemon side of the hub's relay.
@@ -437,6 +449,13 @@ export class Daemon implements FrozenCoreHost {
     for (const [method, handler] of this.rateLimits.methods()) this.extraMethods.set(method, handler);
     // Skills: what an instance offers for a folder.
     for (const [method, handler] of new Skills(this.core.registry).methods()) this.extraMethods.set(method, handler);
+    this.schedules = new Schedules(this.core, config.home, (l) => this.log(l), config.schedules?.clock);
+    for (const [method, handler] of this.schedules.methods()) this.extraMethods.set(method, handler);
+    // An agent's schedule proposal (P627): raised by the mesh's tool, answered only by a client.
+    this.mesh.schedules = this.schedules;
+    this.schedules.notice = (threadId, text) => this.mesh.hirdNotice(threadId, text);
+    this.schedules.forge = this.forge;
+    this.core.scheduleProposalAnswerer = (rt, rec, response, client) => this.schedules.answerProposal(rt, rec, response, client);
     this.load = monitorLoad((line) => this.log(line), (lines) => { void this.dumpLoad(lines); });
   }
 
@@ -455,7 +474,9 @@ export class Daemon implements FrozenCoreHost {
     const accept = (serving: Daemon, socket: net.Socket) => {
       serving.trackLocalLink(socket);
       void serving.ready.then(async () => {
+        serving.handshakes.set(socket, Date.now());
         const kind = await sniffConnection(socket);
+        if (kind !== "host" || serving.isStopping) serving.endHandshake(socket);
         if (serving.isStopping || !kind) {
           socket.destroy();
           return;
@@ -516,12 +537,14 @@ export class Daemon implements FrozenCoreHost {
       };
       daemon.reportSealing = listener?.reportSealing;
       if (server && process.platform !== "win32") daemon.socketId = fileId(socket);
+      const entra = entraSupport();
       await daemon.core.start();
       if (daemon.restoreFence && !daemon.restoreFence.appliedAt) {
         daemon.restoreFence.appliedAt = new Date().toISOString();
         await persistence.replace(stateFile, "state.json", JSON.stringify({ ...opening, restoreFence: daemon.restoreFence }));
       }
       await daemon.mesh.start();
+      await daemon.schedules.start();
       await daemon.resourceCoordinator?.restore();
       if (server) await daemon.startChannels();
       const startupError = startupErrorPath(config.home);
@@ -529,6 +552,15 @@ export class Daemon implements FrozenCoreHost {
         fs.unlinkSync(startupError);
         syncDirectory(runDir);
       }
+      daemon.entraAvailable = (await entra) === true;
+      if (config.searchBundle !== false && (!config.noSocket || config.searchBundle)) {
+        const { TextSearch } = await import("../search/service.js");
+        daemon.core.textSearch = new TextSearch(daemon.core, config.home, line => daemon!.log(line), config.searchBundle);
+        await daemon.core.textSearch.start();
+      }
+      // Mesh recovery emits activity before the capability probes finish. No
+      // host can initialize until ready, so only start counting idle time now.
+      daemon.core.activity.on(() => daemon!.checkIdle());
       daemon.markReady();
       daemon.resourceCoordinator?.start();
       void daemon.dumpLoad(daemon.load.lines());
@@ -546,6 +578,7 @@ export class Daemon implements FrozenCoreHost {
         daemon?.log(`could not record startup failure: ${(reportError as Error).message}`);
       }
       daemon?.log(`startup failed: ${message}`);
+      await daemon?.core.textSearch?.stop();
       daemon?.load.stop();
       daemon?.channelServer?.close();
       for (const socket of waiting) socket.destroy();
@@ -554,6 +587,7 @@ export class Daemon implements FrozenCoreHost {
       daemon?.core.stopAdmission();
       daemon?.resourceCoordinator?.stopAdmission();
       daemon?.mesh.stopDispatching();
+      daemon?.schedules.close();
       await daemon?.projectIconGeneration.close();
       daemon?.forge.close();
       daemon?.rateLimits.close();
@@ -617,6 +651,7 @@ export class Daemon implements FrozenCoreHost {
       this,
       (view) => {
         // `initialize` succeeded: from now on this connection is a host.
+        this.handshakes.delete(stream);
         if (!conn.isClosed) this.hosts.add(conn);
         setImmediate(() => this.checkIdle());
         return new ClientSession(this.core, view, n, {
@@ -631,7 +666,7 @@ export class Daemon implements FrozenCoreHost {
       (l) => this.log(`[conn ${n}] ${l}`),
     );
     this.connections.add(conn);
-    this.acceptedAt.set(conn, Date.now());
+    if (!this.handshakes.has(stream)) this.handshakes.set(stream, Date.now());
     conn.onClose(() => {
       this.connections.delete(conn);
       const pending = conn.waitForRequests();
@@ -641,6 +676,7 @@ export class Daemon implements FrozenCoreHost {
       if (wasHost) this.hadMigrationHost = true;
       // A connection that never initialized neither held the idle period nor ends it.
       if (wasHost) this.checkIdle();
+      else this.endHandshake(stream);
     });
     if (this.stopping) conn.close();
     return conn;
@@ -652,10 +688,13 @@ export class Daemon implements FrozenCoreHost {
     return { build: this.config.build, stateFormat: STATE_FORMAT };
   }
 
+  private entraAvailable = false;
+  entraSignInSupported() { return this.entraAvailable; }
   terminalSupport() { return { unavailableReason: terminalUnavailableReason }; }
 
   hubHostSupported() { return this.hubHost !== undefined; }
 
+  textSearchSupported() { return this.core.textSearch?.available === true; }
   channelsSupported() { return !this.config.noSocket; }
 
   targetFacts(): TargetFacts {
@@ -771,7 +810,7 @@ export class Daemon implements FrozenCoreHost {
     }
     // Registered channels and initialized hosts keep the daemon alive. A liveness probe
     // or connection that never finishes its handshake does not restart the idle period.
-    const idle = workIdle && !this.mesh.hasPendingWake && this.hosts.size === 0 && this.core.channels.connected === 0;
+    const idle = workIdle && !this.mesh.hasPendingWake && !this.schedules?.active && this.hosts.size === 0 && this.core.channels.connected === 0;
     if (idle && this.connections.size === 0 && this.hadMigrationHost && fs.existsSync(path.join(this.config.home, "yaac-predecessor.json"))) {
       void this.stop("migrated hub disconnected");
       return;
@@ -781,20 +820,34 @@ export class Daemon implements FrozenCoreHost {
     } else if (!idle && this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
+      this.inHandshakeGrace = false;
     }
+  }
+
+  // A probe that closes during grace must not buy another ten seconds.
+  private endHandshake(stream: Duplex): void {
+    this.handshakes.delete(stream);
+    if (!this.inHandshakeGrace || !this.idleTimer || this.stopping) return;
+    clearTimeout(this.idleTimer);
+    this.inHandshakeGrace = false;
+    this.armIdle(0);
   }
 
   private armIdle(ms: number): void {
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
+      this.inHandshakeGrace = false;
       if (this.stopping) return;
       const now = this.core.busy();
-      if (this.mesh.hasPendingWake || this.hosts.size > 0 || this.core.channels.connected > 0 || now.runningTurns > 0 || now.pendingRequests > 0 || now.runningCommands > 0 || this.hubHost?.launching) return;
+      if (this.mesh.hasPendingWake || this.schedules?.active || this.hosts.size > 0 || this.core.channels.connected > 0 || now.runningTurns > 0 || now.pendingRequests > 0 || now.runningCommands > 0 || this.hubHost?.launching) return;
       // A connection still within its handshake grace may be a host about to initialize: give it
       // the rest of its grace, never more.
-      const youngest = Math.max(0, ...[...this.connections].filter((c) => !this.hosts.has(c)).map((c) => this.acceptedAt.get(c) ?? 0));
+      const youngest = Math.max(0, ...this.handshakes.values());
       const left = youngest + HANDSHAKE_GRACE_MS - Date.now();
-      if (left > 0) return this.armIdle(left);
+      if (left > 0) {
+        this.inHandshakeGrace = true;
+        return this.armIdle(left);
+      }
       void this.stop("idle", false);
     }, ms);
     this.idleTimer.unref?.();
@@ -814,6 +867,7 @@ export class Daemon implements FrozenCoreHost {
       this.core.stopAdmission();
       this.resourceCoordinator?.stopAdmission();
       this.mesh.stopDispatching();
+      this.schedules.close();
       const connections = [...this.connections];
       let interrupted = true;
       if (this.idleTimer) clearTimeout(this.idleTimer);
@@ -851,6 +905,8 @@ export class Daemon implements FrozenCoreHost {
       await Promise.all(this.disconnecting);
       await this.hubHost?.waitForLaunch();
       phaseFinished("connection and request drain");
+      // A schedule's run already starting finishes starting (and is recorded) first.
+      await this.schedules.drain();
       await this.mesh.drainDispatches();
       await this.core.quiesce();
       phaseFinished("session save and provider quiescence");
@@ -894,7 +950,7 @@ export class Daemon implements FrozenCoreHost {
           removeOwner(path.join(this.config.home, "run"));
         }
       }
-    })().finally(() => this.load.stop()).finally(async () => {
+    })().finally(() => this.core.textSearch?.stop()).finally(() => this.load.stop()).finally(async () => {
       try {
         await this.persistence.close();
         await this.loadDumpPending;

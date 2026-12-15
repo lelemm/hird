@@ -331,6 +331,43 @@ pub struct FindThreadsQuery {
     pub cursor: Option<String>,
 }
 
+/// A bounded page of connection events, answered by the hub.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionDiagnosticsQuery {
+    /// Hub-local client number. Defaults to the most recent capable phone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<u32>,
+    /// Ask the connected phone for recent events before reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh: Option<bool>,
+    /// Page size (default 20, maximum 50).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// Continue toward older events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// `searchText`: search what was said in threads across every target that announces
+/// `textSearch` (P631). Answered by the hub, which asks each connected target with a deadline;
+/// the query's `target` is ignored. Pages are small: at most ten threads and 4 KiB of snippets.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchTextQuery {
+    /// Words to find (required; never read as query syntax).
+    pub query: String,
+    /// Treat the last word as a prefix (at least four letters).
+    #[serde(default)]
+    pub prefix: bool,
+    /// Only threads of this target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_target: Option<TargetId>,
+    /// The cursor of a previous page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
 /// `listTargets`: the targets of the mesh with counts. Answered by the hub; the query's
 /// `target` is ignored.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -389,8 +426,12 @@ open_union! {
         ThreadStates(ThreadStatesQuery) = "threadStates",
         /// `find_thread` across every target (answered by the hub).
         FindThreads(FindThreadsQuery) = "findThreads",
+        /// `search_threads`: what was said, across every target (answered by the hub, P631).
+        SearchText(SearchTextQuery) = "searchText",
         /// `list_targets` (answered by the hub).
         ListTargets(ListTargetsQuery) = "listTargets",
+        /// `connection_diagnostics` (answered by the hub).
+        ConnectionDiagnostics(ConnectionDiagnosticsQuery) = "connectionDiagnostics",
     }
 }
 
@@ -517,6 +558,92 @@ pub struct FindThreadsReply {
     pub unanswered_targets: Option<Vec<TargetName>>,
 }
 
+/// One `searchText` match: the newest matching item of one thread.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundTextInfo {
+    /// The thread.
+    pub thread: MeshThreadInfo,
+    /// What matched.
+    pub kind: super::TextHitKind,
+    /// When it was said.
+    pub at: super::Timestamp,
+    /// Text around the match.
+    pub snippet: String,
+}
+
+/// `searchText` reply: one page, newest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchTextReply {
+    /// This page.
+    pub results: Vec<FoundTextInfo>,
+    /// The next page, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// Targets that were not searched (offline, late, or without `textSearch`), with why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_searched: Option<Vec<NotSearched>>,
+}
+
+/// A target a search did not reach, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NotSearched {
+    /// The target's name.
+    pub target: TargetName,
+    /// `offline`, `late`, `unsupported` (no `textSearch`), or `failed`.
+    pub reason: String,
+}
+
+/// A client selectable without exposing its name or address.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticClient {
+    /// Hub-local number.
+    pub client: u32,
+    /// Currently attached.
+    pub online: bool,
+    /// Can supply phone events.
+    pub capable: bool,
+}
+
+/// A connection measurement with fixed codes and numeric payloads only.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionEvent {
+    /// Unix time in milliseconds.
+    pub at_ms: i64,
+    /// Phone or hub.
+    pub source: String,
+    /// Allowlisted event code.
+    pub kind: String,
+    /// Measurement or state code.
+    pub value: i64,
+    /// Secondary state code.
+    pub detail: i64,
+}
+
+/// The hub's merged timeline, including retained events while offline.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionDiagnosticsReply {
+    /// Selected client, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<u32>,
+    /// Outcome of the requested read or refresh.
+    pub status: String,
+    /// Whether collection is enabled.
+    pub enabled: bool,
+    /// Available client numbers and capabilities.
+    pub clients: Vec<DiagnosticClient>,
+    /// One page of events.
+    pub events: Vec<ConnectionEvent>,
+    /// Present when older events are available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
 /// One target in a `listTargets` reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -631,8 +758,12 @@ open_union! {
         ThreadStates(ThreadStatesReply) = "threadStates",
         /// `findThreads`.
         FindThreads(FindThreadsReply) = "findThreads",
+        /// `searchText`.
+        SearchText(SearchTextReply) = "searchText",
         /// `listTargets`.
         ListTargets(ListTargetsReply) = "listTargets",
+        /// `connection_diagnostics` (answered by the hub).
+        ConnectionDiagnostics(ConnectionDiagnosticsReply) = "connectionDiagnostics",
     }
 }
 

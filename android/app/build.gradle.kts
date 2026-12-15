@@ -60,7 +60,25 @@ android {
             // No R8: the JNI entry points and the serialized frames are reached by name, and the
             // app is small enough that shrinking buys little against that risk.
             isMinifyEnabled = false
+            proguardFiles("proguard-rules.pro")
             if (releaseSigned) signingConfig = signingConfigs.getByName("release")
+        }
+    }
+
+    // The on-demand offline scene has its own app ID, manifest and native
+    // build. Its manifest exposes no launcher and requests no hub access.
+    if (providers.gradleProperty("mediaScene").isPresent) {
+        buildTypes.getByName("debug") {
+            applicationIdSuffix = ".media"
+            isDebuggable = false
+        }
+        sourceSets.getByName("debug") {
+            kotlin.srcDir("src/media/java")
+            jniLibs.srcDir("build/media-jni")
+        }
+        sourceSets.getByName("main") {
+            manifest.srcFile("src/media/AndroidManifest.xml")
+            jniLibs.setSrcDirs(emptyList<String>())
         }
     }
 
@@ -75,10 +93,23 @@ android {
     }
 
     packaging {
-        jniLibs { useLegacyPackaging = false }
+        jniLibs {
+            useLegacyPackaging = false
+            // The SlimCore Android backend is linked into libhird_android via its Rust rlib.
+            // cargo-ndk also copies the upstream standalone cdylib, which the app never loads.
+            excludes += "**/libslimcore_android.so"
+        }
     }
 }
 
+
+// The scene replaces the main manifest for this invocation. Never package
+// that manifest under the production app ID.
+if (providers.gradleProperty("mediaScene").isPresent) {
+    androidComponents.beforeVariants(androidComponents.selector().withBuildType("release")) {
+        it.enable = false
+    }
+}
 
 composeCompiler {
     stabilityConfigurationFiles.add(project.layout.projectDirectory.file("compose-stability.conf"))

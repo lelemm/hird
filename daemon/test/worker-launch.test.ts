@@ -34,7 +34,7 @@ for (const accept of [true, false]) {
       `, receipt, String(accept)],
     });
     const daemon = await startDaemon(home, { env: {
-      HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0",
+      HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_AGY_PROVIDER: "0",
       HIRD_PRIVATE_FIXTURE: "synthetic-canary",
     } });
     const conn = await client(daemon);

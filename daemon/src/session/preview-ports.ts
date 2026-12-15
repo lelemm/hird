@@ -16,7 +16,8 @@ function previewAddress(host: string): boolean {
 function internal(command: string, args = ""): boolean {
   return /^(?:hird|hirdd|hird-hub)(?:\.exe)?$/i.test(command) ||
     /(?:^|[\\/\s])hirdd\.mjs(?:\s|$)/i.test(args) ||
-    (/^codex(?:\.exe)?$/i.test(command) && (!args || /\bapp-server\b/.test(args)));
+    (/^codex(?:\.exe)?$/i.test(command) && (!args || /\bapp-server\b/.test(args))) ||
+    (/^agy(?:\.exe)?$/i.test(command) && (!args || /\b(?:acp|--worker)\b/.test(args)));
 }
 
 /** Linux prints addresses as machine-endian 32-bit words (also for IPv6). */

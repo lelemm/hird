@@ -9,7 +9,7 @@
 import type { Readable, Writable } from "node:stream";
 import type { MeshToolCall, MeshToolResult } from "../providers/types.js";
 import type { ToolDef } from "./tools.js";
-import { readable } from "./link.js";
+import { readable, toolContent } from "./link.js";
 
 /** The MCP protocol revisions this server speaks; a client asking for another gets the newest. */
 export const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
@@ -97,7 +97,7 @@ export function serveStdioMcp(o: StdioMcpOptions): void {
             inflight.delete(id);
             // A cancelled request gets no response (MCP: the receiver should not answer it).
             if (abort.signal.aborted) return;
-            reply(id, { content: r.image ? [r.image] : [{ type: "text", text: r.text }], ...(r.isError ? { isError: true } : {}) },
+            reply(id, { content: toolContent(r), ...(r.isError ? { isError: true } : {}) },
               r.questionHandoff?.acknowledge);
           });
         return;

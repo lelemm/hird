@@ -180,5 +180,6 @@ fn choice_id(value: &StepValue) -> String {
         StepValue::Theme(t) => t.id().to_owned(),
         StepValue::Retry(t) | StepValue::TargetEnabled(t, _) | StepValue::Refresh(t) => part(t.as_str()),
         StepValue::Shell(path, _) => part(path),
+        StepValue::TargetBrowser(pairing) => part(pairing),
     }
 }

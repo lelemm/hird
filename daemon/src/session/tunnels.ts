@@ -1,4 +1,4 @@
-import { Socket, isIP } from "node:net";
+import { Socket, isIP, type TcpNetConnectOpts } from "node:net";
 import type { ConnectionView } from "../protocol/connection.js";
 import { NOTIFICATIONS } from "../protocol/generated/constants.js";
 import type { TunnelOpenResult } from "../protocol/generated/types.js";
@@ -27,6 +27,25 @@ export function destination(value: unknown): string | null {
   return host;
 }
 
+/**
+ * Connect options for `host:port`. `localhost` is pinned to loopback, both families, so an
+ * IPv6-only server is reached too. Shared with the desktop probe, which must reach what a
+ * tunnel reaches.
+ */
+export function connectTarget(host: string, port: number): TcpNetConnectOpts {
+  if (host !== "localhost") return { host, port };
+  return {
+    host,
+    port,
+    autoSelectFamily: true,
+    lookup: (_name, options, callback) => {
+      const addresses = [{ address: "127.0.0.1", family: 4 }, { address: "::1", family: 6 }];
+      if (options.all) callback(null, addresses);
+      else callback(null, "127.0.0.1", 4);
+    },
+  };
+}
+
 /** One connection's sockets, including those waiting for connect(). */
 export class Tunnels {
   private readonly tunnels = new Map<number, Tunnel>();
@@ -34,7 +53,8 @@ export class Tunnels {
   constructor(private readonly view: ConnectionView, private readonly allocate: () => number) {}
 
   async open(params: Record<string, unknown>): Promise<TunnelOpenResult> {
-    const { port, initialCredit } = params;
+    const { port, initialCredit, opaque = false } = params;
+    if (typeof opaque !== "boolean") throw new RpcError("invalid_params", "expected a boolean opaque flag");
     const host = destination(params.host);
     if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535 ||
         typeof initialCredit !== "number" || !Number.isSafeInteger(initialCredit) || initialCredit < 0 || host === null) {
@@ -57,17 +77,9 @@ export class Tunnels {
         t.eof = true;
         if (!t.sending) this.finish(stream);
       });
-      // Pin localhost lookup to loopback, including IPv6-only servers.
-      socket.connect({ host, port, ...(host === "localhost" ? {
-        autoSelectFamily: true,
-        lookup: (_name, options, callback) => {
-          const addresses = [{ address: "127.0.0.1", family: 4 }, { address: "::1", family: 6 }];
-          if (options.all) callback(null, addresses);
-          else callback(null, "127.0.0.1", 4);
-        },
-      } : {}) }, resolve);
+      socket.connect(connectTarget(host, port), resolve);
     });
-    this.view.openStream(stream, initialCredit);
+    this.view.openStream(stream, initialCredit, false, opaque);
     t.connected = true;
     // Let the control response announce the stream before a server banner can be sent.
     setImmediate(() => {

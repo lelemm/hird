@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use hird_protocol::frame::Frame;
 use hird_protocol::message_chunks;
@@ -134,8 +134,27 @@ pub(crate) async fn serve(listener: &Listener, core: mpsc::UnboundedSender<CoreE
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             continue;
         };
-        if !attach(reader, writer, &core, &writers, false, None, std::future::pending()) {
+        if !attach(reader, writer, &core, &writers, None, std::future::pending()) {
             return;
+        }
+    }
+}
+
+/// Only observed causes, never OS error strings. A TCP timeout can have
+/// several causes including exhausted keepalives.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Disconnect {
+    PeerClosed, ListenerStopped, ReadError, WriteError, DecodeError, EncodeError,
+    MemoryCap, Backpressure, SocketTimeout,
+}
+
+impl Disconnect {
+    fn io(error: &std::io::Error, fallback: Self) -> Self {
+        match error.kind() {
+            std::io::ErrorKind::TimedOut => Self::SocketTimeout,
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::WriteZero => Self::Backpressure,
+            std::io::ErrorKind::OutOfMemory => Self::MemoryCap,
+            _ => fallback,
         }
     }
 }
@@ -151,23 +170,27 @@ pub(crate) fn attach(
     writer: impl AsyncWrite + Send + Unpin + 'static,
     core: &mpsc::UnboundedSender<CoreEvent>,
     writers: &mpsc::UnboundedSender<JoinHandle<()>>,
-    remote: bool,
-    socket: Option<socket2::Socket>,
+    remote: Option<crate::tailnet::Remote>,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> bool {
     let client: ClientKey = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = crate::attach_writer::channel();
     let inbound = tx.inbound();
-    if core.send(CoreEvent::Attached { client, tx, remote, socket }).is_err() {
+    let pieces = tx.pieces();
+    let load = tx.load.clone();
+    if core.send(CoreEvent::Attached { client, tx, remote }).is_err() {
         return false;
     }
-    let _ = writers.send(tokio::spawn(write_loop(writer, rx)));
+    let (failed, failure) = oneshot::channel();
+    let _ = writers.send(tokio::spawn(write_loop(writer, rx, failed)));
     let core = core.clone();
     tokio::spawn(async move {
-        tokio::select! {
-            () = read_loop(client, reader, core.clone(), inbound) => {}
-            () = stop => { let _ = core.send(CoreEvent::Detached { client }); }
-        }
+        let reason = tokio::select! {
+            reason = read_loop(client, reader, &core, inbound, &load, pieces) => reason,
+            Ok(reason) = failure => reason,
+            () = stop => Disconnect::ListenerStopped,
+        };
+        let _ = core.send(CoreEvent::Detached { client, reason });
     });
     true
 }
@@ -177,17 +200,22 @@ pub(crate) fn attach(
 async fn read_loop(
     client: ClientKey,
     mut reader: impl AsyncRead + Unpin,
-    core: mpsc::UnboundedSender<CoreEvent>,
+    core: &mpsc::UnboundedSender<CoreEvent>,
     inbound: std::sync::Arc<std::sync::OnceLock<hird_protocol::compress::Algorithm>>,
-) {
+    load: &crate::load::WriterLoad,
+    mut pieces: crate::attach_writer::Pieces,
+) -> Disconnect {
+    let side_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(64));
     let mut decoder = message_chunks::Decoder::new(true);
     decoder.limit_compression_window(hird_protocol::compress::HUB_WINDOW_LOG_MAX);
     let mut buf = vec![0u8; 64 * 1024];
-    'outer: loop {
+    loop {
         let n = match reader.read(&mut buf).await {
-            Ok(0) | Err(_) => break,
+            Ok(0) => return Disconnect::PeerClosed,
+            Err(error) => return Disconnect::io(&error, Disconnect::ReadError),
             Ok(n) => n,
         };
+        load.received_bytes.fetch_add(n, Ordering::Relaxed);
         decoder.push(&buf[..n]);
         loop {
             if let Some(algorithm) = inbound.get() {
@@ -197,23 +225,34 @@ async fn read_loop(
                 Ok(Some(Frame::Message(payload))) => match Message::from_json(&payload) {
                     Ok(message) => {
                         if core.send(CoreEvent::FromClient { client, message, queued_at: std::time::Instant::now() }).is_err() {
-                            return;
+                            return Disconnect::ListenerStopped;
                         }
                     }
-                    Err(_) => break 'outer, // a window that sends garbage is dropped
+                    Err(_) => return Disconnect::DecodeError, // a window that sends garbage is dropped
                 },
                 Ok(Some(Frame::Data { stream, bytes })) => {
-                    if core.send(CoreEvent::ClientData { client, stream, bytes }).is_err() { return; }
+                    use hird_protocol::attach::{STREAM_MASK, MAX_REALTIME_FRAME};
+                    let (stream, bytes) = match pieces.receive(stream, bytes) {
+                        Ok(Some(frame)) => frame,
+                        Ok(None) => continue,
+                        Err(()) => return Disconnect::DecodeError,
+                    };
+                    let permit = if stream.0 & !STREAM_MASK == 0 { None } else {
+                        if bytes.len() > MAX_REALTIME_FRAME { return Disconnect::MemoryCap; }
+                        let Ok(slot) = side_slots.clone().try_acquire_owned() else { return Disconnect::Backpressure };
+                        Some(slot)
+                    };
+                    if core.send(CoreEvent::ClientData { client, stream, bytes: crate::core::ClientBytes(bytes), queued_at: std::time::Instant::now(), permit }).is_err() { return Disconnect::ListenerStopped; }
                 }
                 Ok(None) => break,
-                Err(_) => break 'outer,
+                Err(hird_protocol::frame::FrameError::Oversize { .. }) => return Disconnect::MemoryCap,
+                Err(_) => return Disconnect::DecodeError,
             }
         }
     }
-    let _ = core.send(CoreEvent::Detached { client });
 }
 
-async fn write_loop(mut writer: impl AsyncWrite + Unpin, mut rx: crate::attach_writer::Receiver) {
+async fn write_loop(mut writer: impl AsyncWrite + Unpin, mut rx: crate::attach_writer::Receiver, failed: oneshot::Sender<Disconnect>) {
     let mut compressor = crate::attach_writer::BatchWriter::new(hird_protocol::compress::HUB_TO_CLIENT);
     while let Some(first) = rx.recv().await {
         let mut batch = rx.batch(first, &mut compressor);
@@ -222,6 +261,7 @@ async fn write_loop(mut writer: impl AsyncWrite + Unpin, mut rx: crate::attach_w
             Ok(frame) => frame,
             Err(error) => {
                 crate::core::log(format!("cannot compress for a window, closing it: {error}"));
+                let _ = failed.send(Disconnect::EncodeError);
                 break;
             }
         };
@@ -231,9 +271,19 @@ async fn write_loop(mut writer: impl AsyncWrite + Unpin, mut rx: crate::attach_w
         use std::sync::atomic::Ordering::Relaxed;
         let started = std::time::Instant::now();
         rx.load.in_flight_bytes.store(frame.len(), Relaxed);
-        let failed = writer.write_all(&frame).await.is_err() || writer.flush().await.is_err();
+        let result = async {
+            writer.write_all(&frame).await?;
+            writer.flush().await
+        }.await;
+        let elapsed = started.elapsed();
+        if elapsed >= std::time::Duration::from_secs(1) {
+            rx.load.longest_write_ms.fetch_max(usize::try_from(elapsed.as_millis()).unwrap_or(usize::MAX), Relaxed);
+        }
         rx.load.in_flight_bytes.store(0, Relaxed);
-        if failed { break; }
+        if let Err(error) = result {
+            let _ = failed.send(Disconnect::io(&error, Disconnect::WriteError));
+            break;
+        }
         rx.load.written_bytes.fetch_add(frame.len(), Relaxed);
         // Per-kind figures are raw (uncompressed) bytes; `written_bytes` is what went on the wire.
         if let Ok(mut load_kinds) = rx.load.kinds.lock() {

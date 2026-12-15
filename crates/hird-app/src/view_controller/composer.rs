@@ -364,6 +364,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
             }
             v["planning"]=crate::planning::composer(app,&key);
             v["runningCommands"] = command_strip(app, &key);
+            v["todoList"] = todo_strip(app, &key);
             notices.extend(
                 app.client.errors.iter().filter(|e| e.key.as_ref() == Some(&key)).map(|e| {
                     let id = format!("error:{}", e.id);
@@ -423,7 +424,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
                         "Save"
                     } else if sending {
                         "Sending…"
-                    } else if running {
+                    } else if running || state.hub.recovering() {
                         "Queue"
                     } else {
                         "Send"
@@ -439,7 +440,9 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
                     } else {
                         &placeholder
                     });
-                    v["hint"] = json!(if editing {
+                    v["hint"] = json!(if let Some(progress) = state.hub.connection_hint() {
+                        Some(progress)
+                    } else if editing {
                         Some("Editing a queued message")
                     } else {
                         dimmed_hint.as_deref().or(blocked.as_deref()).or(question_hint.as_deref())
@@ -611,6 +614,8 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
                 }
                 v["note"] = json!(row.note);
             }
+            // A schedule draft (P627): its *when*, run mode, actions and runs; Save.
+            super::schedules::draft(app, id, &mut v);
         }
     }
     if btw.is_some() && let DraftRef::Thread(k)=&draft {
@@ -651,6 +656,21 @@ fn shell_view(state: &hird_core::state::AppState, key: &ThreadKey, mode: &header
     let mut history = hird_core::compose::shell_history(state, key);
     history.reverse();
     json!({ "prompt": mode.prompt, "cwd": mode.cwd, "history": history })
+}
+
+/// The **Todo list** over the phone's composer: `{ title, done, total, steps: [{ text, state }] }`,
+/// `state` `done` | `active` | `pending`; null when the thread has no open plan. Android keeps
+/// the folded state itself.
+fn todo_strip(app: &HirdApp, key: &ThreadKey) -> Value {
+    let Some(list) = app.client.state.transcripts.get(key).and_then(hird_core::todo_list::latest) else {
+        return Value::Null;
+    };
+    json!({
+        "title": list.heading(),
+        "done": list.done,
+        "total": list.steps.len(),
+        "steps": list.steps.iter().map(|s| json!({ "text": s.text, "state": hird_core::todo_list::mark(s) })).collect::<Vec<_>>(),
+    })
 }
 
 fn command_strip(app: &HirdApp, key: &ThreadKey) -> Value {
@@ -738,6 +758,9 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         DraftRef::New(id) => Some(*id),
         _ => None,
     };
+    if let Some(id) = new && let Some(outcome) = super::schedules::command(app, id, name, p) {
+        return outcome;
+    }
     let can_write = thread.as_ref().is_none_or(|k| app.client.state.may_act(k));
     #[cfg(feature = "desktop")]
     if let Some(key) = &thread {

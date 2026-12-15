@@ -25,7 +25,8 @@ export async function startDaemon(home: string, extra: Partial<DaemonConfig> = {
   return Daemon.start({
     home,
     build: "0.1.0+test",
-    env: { HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", ...(extra.env ?? {}) },
+    searchBundle: false, // Search tests opt in to the extra child and reader.
+    env: { HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_AGY_PROVIDER: "0", ...(extra.env ?? {}) },
     idleTimeoutMs: 0,
     tempDir: path.join(home, "tmp"),
     coalesceMs: 5,

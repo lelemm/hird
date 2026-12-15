@@ -10,14 +10,24 @@ use super::{selected_thread, string, write_frame};
 use super::files::{self, FilesPipe};
 use crate::{app::HirdApp, preview_controller};
 
+mod target;
+
 #[derive(Default)]
 pub(super) struct BrowserPipe {
     previous: Value,
+    target: target::TargetPipe,
     plan_markdown: super::markdown_view::MarkdownView,
     files: FilesPipe,
     terminals: [super::terminal::TerminalPipe; 2],
     /// The last `browserHost` state sent to an external host (Android).
     host_state: Value,
+}
+
+impl BrowserPipe {
+    /// Where the shown cast's tile pictures go for the embedder to draw (P748).
+    pub(super) fn cast_slot(&mut self, slot: crate::view_protocol::Picture) {
+        self.target.slot = Some(slot);
+    }
 }
 
 impl BrowserPipe {
@@ -36,6 +46,7 @@ impl BrowserPipe {
             _ => None,
         };
         let visible = thread.as_ref().filter(|_| shown);
+        let suggest_wake = self.target.update(app, visible, stdout)?;
         app.browsers.retain_tab_switch(visible);
         if let Some(key) = visible.filter(|key| crate::terminal::unavailable(&app.client,key).is_none()) {
             app.browsers.terms.shells(&mut app.client, &key.target);
@@ -49,10 +60,8 @@ impl BrowserPipe {
         }
         // Agent browser calls (docs/11-preview.md#agents), on the calling thread's tabs.
         let agent = app.browser_agent.step_view(&mut app.client, &mut app.browsers, Instant::now());
-        let mut next = match (next, agent) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        let links = crate::preview_ui::pump_links(app, Instant::now());
+        let mut next = [next, agent, suggest_wake, links].into_iter().flatten().min();
 
         self.files.prepare(
             thread
@@ -220,8 +229,23 @@ impl BrowserPipe {
                 _ => None,
             }
         }).unwrap_or_default();
+        let target = thread.and_then(|key| crate::preview_ui::target_menu(client, key));
+        if let Some(key) = thread && let Some(area) = area {
+            for (row, tab) in state["tabs"].as_array_mut().into_iter().flatten().zip(&area.tabs) {
+                if let crate::file_pane::TabKind::TargetBrowser(name) = &tab.kind {
+                    row["target"] = self.target.describe(client, key, name);
+                }
+            }
+        }
+        // "Open in …" on a transcript link (P747): the same rows for every `http(s)` link, by id.
+        // The device's default browser is the embedder's own (`link.open.default`).
+        if let Some(key) = thread {
+            let here = state["reason"].is_null() && client.browser_host(key).is_none_or(|h| h.here);
+            state["linkOpen"] = json!(hird_core::link_open::link_open_rows("https://", target.as_ref(), here, true)
+                .into_iter().map(|r| json!({ "id": r.id, "label": r.label })).collect::<Vec<_>>());
+        }
         let rows = pane_view::add_pane_rows(browser, state["filesReason"].as_str().map(str::to_owned),
-            state["terminalReason"].as_str().map(str::to_owned), host, shells);
+            state["terminalReason"].as_str().map(str::to_owned), host, shells, target.as_ref());
         state["addMenu"] = json!(rows.into_iter().map(|row| match row {
             AddPaneRow::Heading { id, label } => json!({ "id": id, "label": label, "type": "header" }),
             AddPaneRow::Item { id, label, choice, reason } => {
@@ -237,6 +261,12 @@ impl BrowserPipe {
                         item["choice"] = json!("host");
                         item["device"] = json!(device);
                     }
+                    PaneChoice::TargetBrowser(pairing) => {
+                        item["choice"] = json!("targetBrowser");
+                        item["pairing"] = json!(pairing);
+                    }
+                    PaneChoice::TargetBrowserStop => item["choice"] = json!("targetBrowserStop"),
+                    PaneChoice::TargetBrowserPair => item["choice"] = json!("targetBrowserPair"),
                 }
                 item
             }
@@ -273,6 +303,9 @@ impl BrowserPipe {
             return Ok(false);
         };
 
+        if command.starts_with("browser.target") {
+            return target::command(app, &thread, command, payload);
+        }
         if command.starts_with("terminal.") {
             let pipe = &mut self.terminals[usize::from(payload["panel"]==true)];
             return super::terminal::tabs::command(pipe,app,&thread,id,command,payload);

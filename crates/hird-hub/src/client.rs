@@ -29,10 +29,16 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use hird_protocol::StreamId;
+use hird_protocol::attach::{DiagnosticEvent, DiagnosticKind};
 use hird_protocol::compress::{self, Algorithm};
 use hird_protocol::frame::Frame;
 use hird_protocol::message_chunks;
 use hird_protocol::rpc::{ErrorCode, ErrorObject, Message, RpcId};
+
+mod desktop;
+mod realtime;
+pub use realtime::RealtimeListener;
+pub use crate::attach_writer::{RealtimeSender, RealtimeUnavailable};
 
 /// Sending failed: the connection to the hub is gone.
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +47,9 @@ pub struct Disconnected;
 
 /// A connection to a hub.
 pub struct HubClient {
+    observer: Mutex<Option<desktop::Route>>,
+    relay_wake: desktop::Wake,
+    routes: realtime::Routes,
     outgoing: crate::attach_writer::Sender,
     incoming: mpsc::Receiver<Message>,
     data: mpsc::Receiver<(StreamId, Vec<u8>)>,
@@ -154,10 +163,15 @@ impl HubClient {
         let connected = Arc::new(AtomicBool::new(true));
         let (out_tx, mut out_rx) = crate::attach_writer::channel();
         let (data_tx, data) = mpsc::channel();
+        let mut realtime = realtime::Reader::new(&out_tx);
+        let routes = realtime.routes.clone();
         let (in_tx, in_rx) = mpsc::channel::<Message>();
         let compression = Compression::default();
         let (reading, writing) = (compression.clone(), compression.clone());
         let close = Arc::new(tokio::sync::Notify::new());
+        let waker = Arc::new(Mutex::new(waker));
+        let relay_wake = Self::relay_waker(&waker);
+        let waker = move || if let Ok(w) = waker.lock() { w() };
         let (alive, closed) = (connected.clone(), close.clone());
         std::thread::Builder::new().name("hird-hub-client-pipe".into()).spawn(move || {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -172,7 +186,7 @@ impl HubClient {
                             Ok(n) => n,
                         };
                         decoder.push(&buf[..n]);
-                        if !deliver(&mut decoder, &in_tx, &data_tx, &waker, &reading) {
+                        if !deliver(&mut decoder, &in_tx, &data_tx, &mut realtime, &waker, &reading, None) {
                             break;
                         }
                     }
@@ -200,6 +214,9 @@ impl HubClient {
         })?;
         Ok(Self {
             outgoing: out_tx,
+            observer: Mutex::default(),
+            relay_wake,
+            routes,
             incoming: in_rx,
             data,
             held: Mutex::new(VecDeque::new()),
@@ -235,9 +252,8 @@ impl HubClient {
         // it says it is checking the connection while one is out a while.
         let waker = Arc::new(Mutex::new(waker));
         let probe_waker = waker.clone();
-        let wake = move || if let Ok(w) = waker.lock() { w() };
         let wake_probe = move || if let Ok(w) = probe_waker.lock() { w() };
-        let mut client = Self::start_watched(reader, stream, wake, Some(liveness.clone()))?;
+        let mut client = Self::start_watched(reader, stream, waker, Some(liveness.clone()))?;
         client.socket = Some(socket);
         client.closer = Some(Box::new(move || {
             let _ = closer.shutdown(std::net::Shutdown::Both);
@@ -284,40 +300,56 @@ impl HubClient {
         Ok(client)
     }
 
+    fn relay_waker(waker: &Arc<Mutex<impl Fn() + Send + 'static>>) -> desktop::Wake {
+        let waker = waker.clone();
+        Arc::new(move || if let Ok(w) = waker.lock() { w() })
+    }
+
     fn start(
         reader: impl Read + Send + 'static,
         writer: impl Write + Send + 'static,
         waker: impl Fn() + Send + 'static,
     ) -> std::io::Result<Self> {
-        Self::start_watched(reader, writer, waker, None)
+        Self::start_watched(reader, writer, Arc::new(Mutex::new(waker)), None)
     }
 
     fn start_watched(
         mut reader: impl Read + Send + 'static,
         mut writer: impl Write + Send + 'static,
-        waker: impl Fn() + Send + 'static,
+        waker: Arc<Mutex<impl Fn() + Send + 'static>>,
         liveness: Option<Arc<crate::liveness::Liveness>>,
     ) -> std::io::Result<Self> {
         let connected = Arc::new(AtomicBool::new(true));
         let (out_tx, mut out_rx) = crate::attach_writer::channel();
         let (data_tx, data) = mpsc::channel();
+        let mut realtime = realtime::Reader::new(&out_tx);
+        let routes = realtime.routes.clone();
         let (in_tx, in_rx) = mpsc::channel::<Message>();
         let compression = Compression::default();
         let (reading, writing) = (compression.clone(), compression.clone());
         let alive = connected.clone();
+        let writing_activity = liveness.clone();
+        let relay_wake = Self::relay_waker(&waker);
+        let on_write_failure = waker.clone();
+        let wake_writer = move || if let Ok(w) = on_write_failure.lock() { w() };
+        let waker = move || if let Ok(w) = waker.lock() { w() };
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         std::thread::Builder::new().name("hird-hub-client-write".into()).spawn(move || {
             let mut compressor = crate::attach_writer::BatchWriter::new(compress::CLIENT_TO_HUB);
             while let Some(first) = runtime.block_on(out_rx.recv()) {
                 let Some(frame) = next_write(&mut out_rx, first, &mut compressor, &writing) else {
+                    if let Some(l) = &writing_activity { l.failed(DiagnosticKind::EncodeError); }
                     alive.store(false, Ordering::SeqCst);
+                    wake_writer();
                     break;
                 };
                 if frame.is_empty() {
                     continue;
                 }
                 if writer.write_all(&frame).and_then(|()| writer.flush()).is_err() {
+                    if let Some(l) = &writing_activity { l.failed(DiagnosticKind::WriteError); }
                     alive.store(false, Ordering::SeqCst);
+                    wake_writer();
                     break;
                 }
             }
@@ -327,27 +359,29 @@ impl HubClient {
         std::thread::Builder::new().name("hird-hub-client-read".into()).spawn(move || {
             let mut decoder = message_chunks::Decoder::new(true);
             let mut buf = vec![0u8; 64 * 1024];
-            loop {
+            let cause = loop {
                 let n = match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => break DiagnosticKind::Eof,
+                    Err(_) => break DiagnosticKind::ReadError,
                     Ok(n) => n,
                 };
-                if let Some(l) = &activity {
-                    l.received();
+                if activity.as_ref().is_some_and(|l| l.received()) {
+                    waker();
                 }
                 decoder.push(&buf[..n]);
-                if !deliver(&mut decoder, &in_tx, &data_tx, &waker, &reading) {
-                    break;
+                if !deliver(&mut decoder, &in_tx, &data_tx, &mut realtime, &waker, &reading, activity.as_deref()) {
+                    break DiagnosticKind::DecodeError;
                 }
-            }
+            };
+            if let Some(l) = &activity { l.failed(cause); }
             alive.store(false, Ordering::SeqCst);
-            if let Some(l) = &activity {
-                l.shut();
-            }
             waker();
         })?;
         Ok(Self {
             outgoing: out_tx,
+            observer: Mutex::default(),
+            relay_wake,
+            routes,
             incoming: in_rx,
             data,
             held: Mutex::new(VecDeque::new()),
@@ -440,6 +474,21 @@ impl HubClient {
         }
     }
 
+    /// Start an immediate check of the existing TCP link after screen-off.
+    pub fn screen_woke(&self) {
+        if let Some(l) = &self.liveness { l.screen_woke(); }
+    }
+
+    /// True until the first incoming byte or connection failure.
+    pub fn waking(&self) -> bool {
+        self.liveness.as_ref().is_some_and(|l| l.waking())
+    }
+
+    /// Commit a replacement that answered first. Drop this client on success.
+    pub fn retire_for_wake(&self) -> Option<Duration> {
+        self.liveness.as_ref()?.retire_for_wake()
+    }
+
     /// The window went to the background or came back (P620): a TCP attach probes an idle link
     /// after [`crate::tailnet::BACKGROUND_KEEPALIVE_IDLE_CLIENT`] instead of 30 s, so neither
     /// its own probes nor the Tailscale heartbeats each probe restarts keep the radio awake.
@@ -458,6 +507,11 @@ impl HubClient {
     /// How long the link's probe has gone unanswered (P618): `None` when none is out.
     pub fn link_unanswered_for(&self) -> Option<Duration> {
         self.liveness.as_ref().and_then(|l| l.unanswered_for())
+    }
+
+    /// Adapt an established phone link to its path, and drain opt-in diagnostics.
+    pub fn phone_link(&self, mobile_vpn: bool, enabled: bool, events: &mut Vec<DiagnosticEvent>) {
+        if let Some(l) = &self.liveness { l.update(mobile_vpn, enabled, events); }
     }
 
     pub fn is_connected(&self) -> bool {
@@ -511,7 +565,7 @@ fn next_write(rx: &mut crate::attach_writer::Receiver, first: crate::attach_writ
 
 /// Hands every complete message in `decoder` to the reader side. False when the connection
 /// should end (garbage from the hub, or nobody listening any more).
-fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>, data_tx: &mpsc::Sender<(StreamId, Vec<u8>)>, waker: &impl Fn(), compression: &Compression) -> bool {
+fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>, data_tx: &mpsc::Sender<(StreamId, Vec<u8>)>, realtime: &mut realtime::Reader, waker: &impl Fn(), compression: &Compression, activity: Option<&crate::liveness::Liveness>) -> bool {
     loop {
         match decoder.next_frame() {
             Ok(Some(Frame::Message(payload))) => {
@@ -520,6 +574,7 @@ fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>,
                     continue;
                 }
                 if crate::liveness::is_probe_reply(&message) {
+                    if let Some(l) = activity { l.reply(&message); }
                     waker();
                     continue;
                 }
@@ -529,8 +584,14 @@ fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>,
                 waker();
             }
             Ok(Some(Frame::Data { stream, bytes })) => {
-                if data_tx.send((stream, bytes)).is_err() { return false; }
-                waker();
+                match realtime.receive(stream, bytes) {
+                    Ok(Some(frame)) => {
+                        if data_tx.send(frame).is_err() { return false; }
+                        waker();
+                    }
+                    Ok(None) => {}
+                    Err(()) => return false,
+                }
             }
             Ok(None) => return true,
             Err(_) => return false,
@@ -582,6 +643,7 @@ pub(crate) fn tcp_connect(addr: std::net::SocketAddr, local: Option<std::net::So
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusty_fork::rusty_fork_test;
 
     /// P620: in the background a TCP attach probes an idle link after 5 minutes, not 30 s.
     #[cfg(any(target_os = "android", target_os = "linux"))]
@@ -599,27 +661,31 @@ mod tests {
         assert_eq!(idle(), crate::tailnet::KEEPALIVE_IDLE);
     }
 
-    /// With nothing listening, a connect whose source is the destination's own address and
-    /// port reaches itself (TCP simultaneous open). The client refuses it and keeps nothing,
-    /// so the port is free for the hub at once.
-    #[test]
-    fn a_connection_to_itself_is_refused_and_closed() {
-        // Other tests and the runner use 127.0.0.1. Linux routes all of 127/8 to loopback,
-        // so a separate address avoids their ephemeral sockets while the probe binds its port.
-        #[cfg(target_os = "linux")]
-        let ip = [127, 0, 0, 42];
-        #[cfg(not(target_os = "linux"))]
-        let ip = [127, 0, 0, 1];
-        let addr = std::net::TcpListener::bind((std::net::Ipv4Addr::from(ip), 0))
-            .unwrap().local_addr().unwrap();
-        let err = tcp_connect(addr, Some(addr)).expect_err("a self-connect is never kept");
-        #[cfg(target_os = "linux")]
-        {
-            assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused, "{err}");
-            assert!(err.to_string().contains("nothing is listening"), "{err}");
+    // A parallel test spawning a process can pass the probe socket to its child until
+    // exec, even with CLOEXEC. Run alone so the immediate rebind tests our own close.
+    rusty_fork_test! {
+        /// With nothing listening, a connect whose source is the destination's own address and
+        /// port reaches itself (TCP simultaneous open). The client refuses it and keeps nothing,
+        /// so the port is free for the hub at once.
+        #[test]
+        fn a_connection_to_itself_is_refused_and_closed() {
+            // Other tests and the runner use 127.0.0.1. Linux routes all of 127/8 to loopback,
+            // so a separate address avoids their ephemeral sockets while the probe binds its port.
+            #[cfg(target_os = "linux")]
+            let ip = [127, 0, 0, 42];
+            #[cfg(not(target_os = "linux"))]
+            let ip = [127, 0, 0, 1];
+            let addr = std::net::TcpListener::bind((std::net::Ipv4Addr::from(ip), 0))
+                .unwrap().local_addr().unwrap();
+            let err = tcp_connect(addr, Some(addr)).expect_err("a self-connect is never kept");
+            #[cfg(target_os = "linux")]
+            {
+                assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused, "{err}");
+                assert!(err.to_string().contains("nothing is listening"), "{err}");
+            }
+            let _ = err;
+            std::net::TcpListener::bind(addr).expect("the port is free again for the hub");
         }
-        let _ = err;
-        std::net::TcpListener::bind(addr).expect("the port is free again for the hub");
     }
 
     #[test]
