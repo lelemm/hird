@@ -17,8 +17,8 @@ const LEAN_ABOVE: f64 = 600_000.;
 /// Probe trains whose spacing is remembered: their median is the link's (jitter on the way
 /// and back stretches some and squeezes others).
 const TRAINS: usize = 8;
-/// A rate estimate no probe train has renewed for this long is dropped.
-const STALE_ESTIMATE: Duration = Duration::from_secs(5);
+/// At most this often a two-fragment train goes one over a window of one.
+const OVERDRAFT_GAP: Duration = Duration::from_secs(1);
 /// Fragments of a probe train: long enough that jitter on the way back cannot squeeze the
 /// first and last credits together on a slow link.
 const TRAIN: usize = 4;
@@ -104,12 +104,14 @@ pub(super) struct Pictures {
     next: Instant,
     /// Fragments out: when sent, their size, and their part in a probe train.
     sent: VecDeque<(Instant, usize, Probe)>,
-    /// Fragments of the probe train being sent, and how many it will have.
+    /// Fragments of the probe train being sent, and how many it will have. The estimate the
+    /// trains give holds until a new train changes it: during sustained motion on a slow link
+    /// the window may leave no room for one for a long time, and after an idle spell the link
+    /// is most likely what it was.
     train: usize,
     train_len: usize,
-    /// When a probe train last completed: an estimate no train has renewed for
-    /// [STALE_ESTIMATE] is dropped (the link may have slowed).
-    last_train: Option<Instant>,
+    /// When a train last went one fragment over a window of one (see `flush`).
+    overdraft: Option<Instant>,
     /// The train's first was credited then, and the bytes credited after it since.
     probe: Option<(Instant, usize)>,
     /// Recent trains' credit spacing per byte after the first (seconds per byte).
@@ -130,7 +132,7 @@ impl Pictures {
             sent: VecDeque::new(),
             train: 0,
             train_len: 0,
-            last_train: None,
+            overdraft: None,
             probe: None,
             trains: VecDeque::new(),
             lean: false,
@@ -150,7 +152,7 @@ impl Pictures {
     /// The link is slow (its bottleneck carries under about 400 KB/s): pictures in motion should
     /// be cheap (decision `cast-slow-link`).
     pub(super) fn lean(&self) -> bool {
-        self.lean && !self.last_train.is_some_and(|t| t.elapsed() > STALE_ESTIMATE)
+        self.lean
     }
 
     /// The link's rate from probe trains: a picture's first fragments (up to [TRAIN]) go out
@@ -171,7 +173,6 @@ impl Pictures {
                 if self.trains.len() == TRAINS {
                     self.trains.pop_front();
                 }
-                self.last_train = Some(now);
                 let spacing = now.saturating_duration_since(first).as_secs_f64().max(1e-6);
                 self.trains.push_back(spacing / (after + bytes).max(1) as f64);
                 let mut sorted: Vec<f64> = self.trains.iter().copied().collect();
@@ -189,9 +190,6 @@ impl Pictures {
 
     /// The link's measured rate, in bytes per second.
     fn rate(&self) -> Option<f64> {
-        if self.last_train.is_some_and(|t| t.elapsed() > STALE_ESTIMATE) {
-            return None;
-        }
         let mut sorted: Vec<f64> = self.trains.iter().copied().collect();
         sorted.sort_by(f64::total_cmp);
         sorted.get(sorted.len() / 2).map(|per_byte| 1. / per_byte)
@@ -257,7 +255,9 @@ impl Pictures {
     }
 
     fn flush(&mut self, tx: &Sender) -> Result<(), ()> {
-        while self.ready && self.sent.len() < self.window {
+        // A train started goes out whole, even one fragment over a window of one (see below).
+        let continuing = |p: &Self| p.train < p.train_len && matches!(p.sent.back(), Some((_, _, Probe::First | Probe::Next)));
+        while self.ready && (self.sent.len() < self.window || continuing(self)) {
             let Some(frame) = self.frames.front() else {
                 break;
             };
@@ -278,9 +278,16 @@ impl Pictures {
             let in_train = matches!(self.sent.back(), Some((_, _, Probe::First | Probe::Next)));
             let pieces = (frame.len() - self.offset).div_ceil(size);
             let room = self.window.saturating_sub(self.sent.len());
-            let probe = if self.offset == 0 && !last && room.min(pieces) >= 2 {
+            // A link slow enough to hold the window at one never has room for a train: with
+            // nothing out, one of two fragments goes one over the window, about once a second.
+            let overdraft = self.window == 1 && self.sent.is_empty() && pieces >= 2
+                && self.overdraft.is_none_or(|t| t.elapsed() >= OVERDRAFT_GAP);
+            let probe = if self.offset == 0 && !last && (room.min(pieces) >= 2 || overdraft) {
                 self.train = 1;
-                self.train_len = TRAIN.min(room).min(pieces);
+                self.train_len = if room >= 2 { TRAIN.min(room).min(pieces) } else {
+                    self.overdraft = Some(Instant::now());
+                    2
+                };
                 Probe::First
             } else if self.offset > 0 && in_train && self.train < self.train_len {
                 self.train += 1;
@@ -374,9 +381,10 @@ mod tests {
         p.send(&tx, vec![1; PICTURE_FRAGMENT_BYTES * 3]).unwrap();
         let probes: Vec<Probe> = p.sent.iter().map(|s| s.2).collect();
         assert_eq!(probes, vec![Probe::First, Probe::Last], "two of three fit: a train of two");
-        // One free slot: no train at all.
-        let mut one = Pictures::new(StreamId(9), 1);
+        // One free slot with something out: no train at all.
+        let mut one = Pictures::new(StreamId(9), 2);
         one.credit(&tx, &[0]);
+        one.send(&tx, vec![1; 10]).unwrap();
         one.send(&tx, vec![1; PICTURE_FRAGMENT_BYTES * 3]).unwrap();
         assert!(one.sent.iter().all(|s| s.2 == Probe::None));
     }
@@ -399,9 +407,73 @@ mod tests {
         }
         assert!(p.lean(), "lean once most recent trains are slow");
         assert!(p.refine_budget().is_some_and(|b| b < 10_000));
-        // No train for a while: the estimate goes.
-        p.last_train = Some(Instant::now() - STALE_ESTIMATE - Duration::from_secs(1));
-        assert!(!p.lean() && p.refine_budget().is_none() && p.rate().is_none());
+    }
+
+    #[test]
+    fn a_link_slow_enough_to_hold_the_window_at_one_is_still_measured() {
+        let (tx, _rx) = attach_writer::channel();
+        let mut p = Pictures::adaptive(StreamId(9));
+        let start = Instant::now();
+        for i in 0..8u32 {
+            p.measure(start + Duration::from_millis(10) * i, 1025, Probe::First);
+            p.measure(start + Duration::from_millis(10) * i + Duration::from_micros(200), 1025, Probe::Last);
+        }
+        assert!(!p.lean(), "measured fast");
+        // The link slows so much the window stays at one: with nothing out, a picture sends a
+        // train of two, one over the window; the next waits a second.
+        p.window = 1;
+        p.credit(&tx, &[0]);
+        p.send(&tx, vec![1; PICTURE_FRAGMENT_BYTES * 3]).unwrap();
+        let probes: Vec<Probe> = p.sent.iter().map(|s| s.2).collect();
+        assert_eq!(probes, vec![Probe::First, Probe::Last], "two out over a window of one");
+        // Its credits come 40 ms apart (about 25 KB/s), as do those of the trains that follow.
+        let credited = Instant::now();
+        p.measure(credited, 1025, Probe::First);
+        p.measure(credited + Duration::from_millis(40), 1025, Probe::Last);
+        p.sent.clear();
+        p.frames.clear();
+        p.offset = 0;
+        p.send(&tx, vec![1; PICTURE_FRAGMENT_BYTES * 3]).unwrap();
+        assert!(p.sent.iter().all(|s| s.2 == Probe::None), "not again within a second");
+        for i in 0..4u32 {
+            let at = credited + Duration::from_secs(1) * (i + 1);
+            p.measure(at, 1025, Probe::First);
+            p.measure(at + Duration::from_millis(40), 1025, Probe::Last);
+        }
+        assert!(p.lean(), "lean within a few seconds");
+        p.overdraft = Some(Instant::now() - OVERDRAFT_GAP);
+        p.sent.clear();
+        p.frames.clear();
+        p.offset = 0;
+        p.send(&tx, vec![1; PICTURE_FRAGMENT_BYTES * 3]).unwrap();
+        assert_eq!(p.sent.front().map(|s| s.2), Some(Probe::First), "a second later, another");
+    }
+
+    #[test]
+    fn sustained_motion_without_room_for_a_train_stays_lean() {
+        let (tx, _rx) = attach_writer::channel();
+        let mut p = Pictures::adaptive(StreamId(9));
+        let start = Instant::now();
+        // Measured slow (12 ms per KiB: about 85 KB/s).
+        p.measure(start, 1025, Probe::First);
+        p.measure(start + Duration::from_millis(12), 1025, Probe::Last);
+        assert!(p.lean());
+        // Ten seconds of pictures with the window full: no train starts, nothing renews the
+        // estimate, and the decision, the budget and the pacing bound hold all the same.
+        p.window = 1;
+        p.overdraft = Some(Instant::now());
+        p.credit(&tx, &[0]);
+        for _ in 0..100 {
+            p.send(&tx, vec![1; PICTURE_FRAGMENT_BYTES * 3]).unwrap();
+            assert!(p.sent.iter().all(|s| s.2 == Probe::None));
+            while p.sent.pop_front().is_some() {}
+            p.frames.clear();
+        }
+        assert!(p.lean(), "still lean");
+        assert!(p.refine_budget().is_some_and(|b| b < 10_000), "still a bounded refinement");
+        p.feedback.as_mut().unwrap().gap = Duration::from_millis(50);
+        let spacing = p.spacing(1024);
+        assert!(spacing >= Duration::from_millis(10) && spacing <= Duration::from_millis(13), "still paced at the link's rate: {spacing:?}");
     }
 
     #[test]
