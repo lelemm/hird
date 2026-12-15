@@ -206,6 +206,19 @@ async function itemsOf(c: TestClient, threadId: string): Promise<unknown[]> {
   return (await readAll(c, threadId)).flatMap((page) => page.items);
 }
 
+/**
+ * Unloads until this thread's journal has left memory. A turn's end schedules compaction,
+ * which can still be in flight once the journal has drained; `unload` refuses it then and the
+ * next sweep takes it. (The count alone also includes the fake provider's seeded threads.)
+ */
+async function unloaded(d: Daemon, threadId: string): Promise<void> {
+  const rt = d.core.thread(threadId)!;
+  await until(() => {
+    d.core.unloadIdleJournals(Date.now() + 3_600_000);
+    return !rt.journal!.resident;
+  }, "the journal to leave memory");
+}
+
 async function settle(d: Daemon, threadId: string): Promise<void> {
   const rt = d.core.thread(threadId)!;
   await until(() => !rt.activeTurn && rt.pendingDeltas.size === 0 && !rt.flushTimer, "the thread to be idle");
@@ -224,11 +237,11 @@ test("an idle thread's journal leaves memory and reads back the same, before and
   await settle(d, threadId);
   const before = await itemsOf(c, threadId);
   const rt = d.core.thread(threadId)!;
-  assert.ok(d.core.unloadIdleJournals(Date.now() + 3_600_000) >= 1);
+  await unloaded(d, threadId);
   assert.equal(rt.journal!.resident, false);
   assert.deepEqual(await itemsOf(c, threadId), before);
   // A new turn on the unloaded journal continues it.
-  assert.ok(d.core.unloadIdleJournals(Date.now() + 3_600_000) >= 1);
+  await unloaded(d, threadId);
   const next = await c.request("turn/start", { opId: opId(), threadId, input: [{ type: "text", text: "/fake say again" }] });
   await c.request("thread/subscribe", { threadId, epoch: rt.journal!.epoch, afterSeq: rt.journal!.headSeq });
   await waitTurnDone(c, threadId, next.turnId);
@@ -290,6 +303,10 @@ async function killed(home: string, body: string): Promise<Record<string, unknow
     const d = await startDaemon(home, { journalIdleMs: 50, journalResidentMax: 0 });
     const c = await client(d);
     const items = async (threadId) => (await readAll(c, threadId)).flatMap((page) => page.items);
+    const unloaded = (ids) => until(() => {
+      d.core.unloadIdleJournals(Date.now() + 3600000);
+      return ids.every((id) => !d.core.thread(id).journal.resident);
+    }, "the journals to leave memory");
     const idle = async (threadId) => {
       const rt = d.core.thread(threadId);
       await until(() => !rt.activeTurn && rt.pendingDeltas.size === 0 && !rt.flushTimer, "idle");
@@ -318,7 +335,7 @@ test("killed right after unloading, and with a turn running on a reloaded journa
     await waitTurnDone(c, second.threadId, second.turnId);
     await c.request("thread/unsubscribe", { threadId: second.threadId });
     await idle(second.threadId);
-    if (d.core.unloadIdleJournals(Date.now() + 3600000) < 2) throw new Error("not unloaded");
+    await unloaded([first.threadId, second.threadId]);
     // The second thread reloads for a new turn, which is running when the process dies.
     const running = await c.request("turn/start", { opId: opId(), threadId: second.threadId, input: [{ type: "text", text: "/fake stall" }] });
     await until(() => d.core.thread(second.threadId).activeTurn === running.turnId, "the turn running");
@@ -353,7 +370,7 @@ test("killed while compacting a reloaded journal: the journal opens whole", asyn
     out.thread = run.threadId;
     out.items = await items(run.threadId);
     const rt = d.core.thread(run.threadId);
-    if (d.core.unloadIdleJournals(Date.now() + 3600000) < 1 || rt.journal.resident) throw new Error("not unloaded");
+    await unloaded([run.threadId]);
     // The next turn reloads the journal; folding its deltas at the end of the turn dies
     // between writing the replacement and installing it.
     const persistence = d.core.opts.persistence;
