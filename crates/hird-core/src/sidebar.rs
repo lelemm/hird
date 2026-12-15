@@ -1173,28 +1173,70 @@ impl Steady {
     pub fn apply(&mut self, mut fresh: Vec<Section>, hold: bool) -> Vec<Section> {
         if hold {
             for s in &mut fresh {
-                let Some(before) = self.shown.get(&s.id) else { continue };
-                // Each key's place, looked up once: searching the list on every comparison
-                // made a held 5 000-row section take seconds a frame. A key listed twice
-                // keeps its first place, as the search found it.
-                let mut places: HashMap<&ThreadKey, usize> = HashMap::with_capacity(before.len());
-                for (at, key) in before.iter().enumerate() {
-                    places.entry(key).or_insert(at);
-                }
+                let Some(places) = self.places(&s.id) else { continue };
                 let rank = |k: &ThreadKey| places.get(k).copied().unwrap_or(usize::MAX);
                 // A stable sort: new threads keep their fresh order among themselves, at the end.
-                if let Some(caption) = s.discovery.as_ref().and_then(|d| d.caption_at) {
-                    let (ordinary, discovered) = s.rows.split_at_mut(caption);
-                    ordinary.sort_by_cached_key(|r| rank(&r.key));
-                    discovered.sort_by_cached_key(|r| rank(&r.key));
-                } else {
-                    s.rows.sort_by_cached_key(|r| rank(&r.key));
+                for rows in Self::held_runs(s) {
+                    rows.sort_by_cached_key(|r| rank(&r.key));
                 }
-                s.settled_rows.sort_by_cached_key(|r| rank(&r.key));
             }
         }
-        // Remember the order shown. A section shown as before keeps its list rather than
-        // cloning every key again on every frame.
+        self.remember(&fresh);
+        fresh
+    }
+
+    /// [`Steady::apply`] on sections shared with a cache: the same result, copied only when
+    /// holding actually moves a row.
+    pub fn apply_shared(&mut self, fresh: std::rc::Rc<Vec<Section>>, hold: bool) -> std::rc::Rc<Vec<Section>> {
+        if hold && fresh.iter().any(|s| self.would_move(s)) {
+            return std::rc::Rc::new(self.apply(std::rc::Rc::unwrap_or_clone(fresh), true));
+        }
+        self.remember(&fresh);
+        fresh
+    }
+
+    /// Each key's place in the order `id` was last shown, looked up once: searching the list on
+    /// every comparison made a held 5 000-row section take seconds a frame. A key listed twice
+    /// keeps its first place, as the search found it.
+    fn places(&self, id: &str) -> Option<HashMap<&ThreadKey, usize>> {
+        let before = self.shown.get(id)?;
+        let mut places: HashMap<&ThreadKey, usize> = HashMap::with_capacity(before.len());
+        for (at, key) in before.iter().enumerate() {
+            places.entry(key).or_insert(at);
+        }
+        Some(places)
+    }
+
+    /// The runs of rows a hold sorts, each on its own: the ordinary rows, the discovered ones
+    /// after the caption, and the settled ones.
+    fn held_runs(s: &mut Section) -> impl Iterator<Item = &mut [ThreadRow]> {
+        let caption = s.discovery.as_ref().and_then(|d| d.caption_at);
+        let (ordinary, discovered) = match caption {
+            Some(at) => {
+                let (ordinary, discovered) = s.rows.split_at_mut(at);
+                (ordinary, Some(discovered))
+            }
+            None => (&mut s.rows[..], None),
+        };
+        std::iter::once(ordinary).chain(discovered).chain(std::iter::once(&mut s.settled_rows[..]))
+    }
+
+    /// Whether holding `s` would move a row: a stable sort leaves rows already in rank order
+    /// where they are.
+    fn would_move(&self, s: &Section) -> bool {
+        let Some(places) = self.places(&s.id) else { return false };
+        let rank = |r: &ThreadRow| places.get(&r.key).copied().unwrap_or(usize::MAX);
+        let caption = s.discovery.as_ref().and_then(|d| d.caption_at);
+        let (ordinary, discovered) = match caption {
+            Some(at) => s.rows.split_at(at),
+            None => (&s.rows[..], &[][..]),
+        };
+        [ordinary, discovered, &s.settled_rows[..]].iter().any(|rows| !rows.is_sorted_by_key(rank))
+    }
+
+    /// Remember the order shown. A section shown as before keeps its list rather than cloning
+    /// every key again on every frame.
+    fn remember(&mut self, fresh: &[Section]) {
         let mut shown = std::mem::take(&mut self.shown);
         self.shown = fresh
             .iter()
@@ -1207,7 +1249,6 @@ impl Steady {
                 (s.id.clone(), list)
             })
             .collect();
-        fresh
     }
 }
 
@@ -1432,6 +1473,37 @@ mod row_order_tests {
         }
         assert!(held.iter().any(|s| s.rows.len() > 100), "a large section is held");
         assert_eq!(held, expected, "held order");
+
+        // Shared sections (the window's cache) give what `apply` gives, and stay shared
+        // when the hold moves nothing.
+        let fresh_again = |state: &AppState, map: &AttentionMap| sections(state, map, Grouping::default(), Ordering::default(), "", Open::default(), NOW, time::Zone::UTC);
+        let shown_again = |fresh: &[Section]| {
+            let mut shown = fresh.to_vec();
+            for section in &mut shown {
+                section.rows.reverse();
+                section.rows.truncate(section.rows.len() * 2 / 3);
+                section.settled_rows.reverse();
+            }
+            shown
+        };
+        let shared = std::rc::Rc::new(fresh_again(state, &map));
+        let mut by_value = Steady::default();
+        let mut by_ref = Steady::default();
+        by_value.apply(shown_again(&shared), false);
+        by_ref.apply(shown_again(&shared), false);
+        let a = by_value.apply((*shared).clone(), true);
+        let b = by_ref.apply_shared(shared.clone(), true);
+        assert_eq!(*b, a, "a moving hold");
+        assert!(!std::rc::Rc::ptr_eq(&b, &shared), "a hold that moves rows copies");
+        assert_eq!(by_ref, by_value);
+        let again = by_ref.apply_shared(std::rc::Rc::new(a.clone()), true);
+        assert_eq!(*again, by_value.apply(a.clone(), true), "a hold that moves nothing");
+        assert_eq!(by_ref, by_value);
+        let a = std::rc::Rc::new(a);
+        assert!(std::rc::Rc::ptr_eq(&by_ref.apply_shared(a.clone(), true), &a), "a still hold stays shared");
+        assert!(std::rc::Rc::ptr_eq(&by_ref.apply_shared(shared.clone(), false), &shared), "no hold stays shared");
+        assert_eq!(*by_ref.apply_shared(shared.clone(), false), by_value.apply((*shared).clone(), false));
+        assert_eq!(by_ref, by_value);
     }
 }
 

@@ -82,8 +82,8 @@ fn new_menu(app: &HirdApp, stale: bool) -> Vec<Value> {
     vec![thread, project]
 }
 
-fn sections(app: &HirdApp, map: &AttentionMap) -> Vec<Section> {
-    crate::sidebar::window_sections(app, map, app.now())
+fn sections(app: &HirdApp, map: &AttentionMap) -> std::rc::Rc<Vec<Section>> {
+    crate::sidebar_cache::window_sections(app, map, app.now())
 }
 
 fn search_enabled(app: &HirdApp) -> bool {
@@ -429,7 +429,7 @@ fn android_sidebar_labels_count_closed_groups_and_keep_their_actions() {
 
     for (id, label) in [("muted", "Muted"), ("archived", "Archived"), ("pinned", "Pinned")] {
         let map = AttentionMap::compute(&app.client.state);
-        let count = sections(&app, &map).into_iter().find(|s| s.id == id).unwrap().count;
+        let count = sections(&app, &map).iter().find(|s| s.id == id).unwrap().count;
         let toggle = |app: &mut HirdApp| {
             command(app, &ctx, "sidebar.action", &json!({ "action": "section.toggle", "sectionId": id })).unwrap()
         };
@@ -450,7 +450,7 @@ fn android_sidebar_labels_count_closed_groups_and_keep_their_actions() {
 
     // A folded project group shows its count once.
     let map = AttentionMap::compute(&app.client.state);
-    let group = sections(&app, &map).into_iter().find(|s| s.kind == SectionKind::Group && s.count > 0 && s.header.is_some()).unwrap();
+    let group = sections(&app, &map).iter().find(|s| s.kind == SectionKind::Group && s.count > 0 && s.header.is_some()).unwrap().clone();
     let name = group.header.as_ref().unwrap().left.clone();
     command(&mut app, &ctx, "sidebar.action", &json!({ "action": "section.toggle", "sectionId": group.id })).unwrap();
     assert_eq!(header(&app, &group.id)["label"], format!("{name} · {}", group.count));
@@ -922,7 +922,6 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
 }
 
 fn selection(app: &HirdApp, p: &Value) -> Vec<ThreadKey> {
-    let state = &app.client.state;
     let ids: std::collections::BTreeSet<_> = p["ids"]
         .as_array()
         .into_iter()
@@ -932,11 +931,12 @@ fn selection(app: &HirdApp, p: &Value) -> Vec<ThreadKey> {
     if let Some(find) = hub_find(app) {
         return find.results.iter().filter(|key| ids.contains(key.address().as_str())).cloned().collect();
     }
-    sections(app, &AttentionMap::compute(state))
-        .into_iter()
+    sections(app, &crate::sidebar_cache::attention(app))
+        .iter()
         .filter(|section| !section.collapsed)
-        .flat_map(|section| { let open = crate::sidebar::settled_visible(app, &section, &app.ui.search); section.rows.into_iter().chain(section.settled_rows.into_iter().filter(move |_| open)) })
-        .filter_map(|row| ids.contains(row.key.address().as_str()).then_some(row.key))
+        .flat_map(|section| { let open = crate::sidebar::settled_visible(app, section, &app.ui.search); section.rows.iter().chain(section.settled_rows.iter().filter(move |_| open)) })
+        .filter(|row| ids.contains(row.key.address().as_str()))
+        .map(|row| row.key.clone())
         .collect()
 }
 

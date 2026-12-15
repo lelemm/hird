@@ -110,6 +110,8 @@ impl Client {
 
     /// Fills the modal from the agent's reply once its turn has ended. Call each frame.
     pub fn poll_create_pr(&mut self) -> bool {
+        // Runs every frame: without the modal it leaves the state (and its revision) alone.
+        if self.state.create_pr.is_none() { return false; }
         let Some(mut d) = self.state.create_pr.take() else { return false };
         let changed = d.poll_agent(&self.state);
         self.state.create_pr = Some(d);

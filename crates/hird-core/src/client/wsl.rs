@@ -30,10 +30,11 @@ impl Client {
     }
 
     pub(super) fn on_wsl_distros(&mut self, result: Value) {
-        let d = &mut self.state.wsl_distros;
+        let state = &mut *self.state;
+        let d = &mut state.wsl_distros;
         match serde_json::from_value::<DistrosWire>(result) {
             Ok(w) => {
-                d.selected = choose_distro(&w.distros, &self.state.targets, d.selected.as_deref());
+                d.selected = choose_distro(&w.distros, &state.targets, d.selected.as_deref());
                 d.list = w.distros;
                 d.phase = DistroPhase::Ready;
             }

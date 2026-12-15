@@ -550,6 +550,10 @@ pub enum FsListingState {
 }
 
 /// Everything the window shows, as data.
+///
+/// No interior mutability, anywhere inside (`Cell`, `RefCell`, locks, atomics): the client holds
+/// it as a [`crate::tracked::Tracked`], whose revision only sees changes made through `&mut`,
+/// and the window's caches trust that revision (docs/07-ui.md, "Rendering and memory").
 #[derive(Clone, Debug, Default)]
 pub struct AppState {
     /// The hub.
