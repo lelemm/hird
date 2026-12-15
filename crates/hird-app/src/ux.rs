@@ -1341,6 +1341,8 @@ pub(crate) enum StepMark {
     Running,
     Out,
     In,
+    /// A script group (P752): the shell prompt.
+    Prompt,
 }
 
 const HIDE_SIDE_PAD: f32 = space::XS;
@@ -1373,6 +1375,7 @@ pub(crate) fn step_line(
     label_text: &str,
     names: &[hird_core::agentcall::InlineName],
     counts: Option<(String, String)>,
+    failures: Option<&str>,
     label: Option<(&str, bool, bool)>,
     paint: &mut GalleyPaint<'_>,
 ) -> (Painted, Vec<(usize, Rect, Rect)>) {
@@ -1391,18 +1394,32 @@ pub(crate) fn step_line(
         StepMark::In => {
             glyph(painter, slot.center(), row::ICON, icon::MESH_IN, p.text2);
         }
+        StepMark::Prompt => {
+            glyph(painter, slot.center(), row::ICON, icon::TERMINAL, p.text2);
+        }
     }
     let top = activity_line_top(rect);
     let lh = text::UI.line;
     let x = slot.right() + row::GAP;
     let cap = font(text::CAPTION);
     let count_g = counts.map(|(a, r)| (galley(ui, &a, cap.clone(), p.git_added), galley(ui, &r, cap.clone(), p.git_deleted)));
+    // A script group's failures ("2 failed", P752), in the failed colour after the text.
+    let failures_g = failures.map(|f| {
+        let fmt = |c| egui::TextFormat { font_id: font(text::UI), color: c, ..Default::default() };
+        let mut job = egui::text::LayoutJob::default();
+        job.append("· ", 0.0, fmt(p.text2));
+        job.append(f, 0.0, fmt(p.failed));
+        ui.fonts_mut(|fonts| fonts.layout_job(job))
+    });
     let label_c = if st.hovered && !st.disabled { p.text } else { p.text2 };
     // A hidden label (the generic `Details` at rest) keeps its width: nothing moves.
     let label_g = label.map(|(l, shown, hide)| (galley(ui, l, cap.clone(), label_c), shown, hide));
     let mut tail = 0.0;
     if let Some((a, r)) = &count_g {
         tail += space::S + a.size().x + space::XS + r.size().x;
+    }
+    if let Some(f) = &failures_g {
+        tail += space::XS + f.size().x;
     }
     if let Some((l, _, hide)) = &label_g {
         tail += space::M + l.size().x + if *hide { 2.0 * HIDE_SIDE_PAD } else { 0.0 };
@@ -1452,6 +1469,9 @@ pub(crate) fn step_line(
         let ar = put(painter, a, cx + space::S, top, lh, p.git_added);
         let rr = put(painter, r, ar.right() + space::XS, top, lh, p.git_deleted);
         cx = rr.right();
+    }
+    if let Some(f) = failures_g {
+        cx = put(painter, f, cx + space::XS, top, lh, p.failed).right();
     }
     if let Some((l, true, hide)) = label_g {
         activity_disclosure(painter, p, l, cx + space::M, top, lh, label_c, hide);

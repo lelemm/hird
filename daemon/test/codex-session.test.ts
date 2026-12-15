@@ -465,7 +465,7 @@ test("Codex tool images are journaled as references and read from the daemon's c
     const replay = daemon.core.renderEvent(legacy, "image-test");
     assert.ok(replay.type === "itemCompleted" && replay.item.kind === "toolCall");
     assert.equal(replay.item.tool, "image");
-    assert.equal(replay.item.title, "Generate image");
+    assert.equal(replay.item.title, "Generated image");
     assert.equal(replay.item.images?.length, 1);
     const bigUpload = replay.item.images![0]!.uploadId;
     await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: legacy.seq - 1 });

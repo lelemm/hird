@@ -26,7 +26,7 @@ interface DeletedQuestion {
 
 const PREFIX = "deleted-question-";
 const TITLE = "From a deleted worker";
-const REQUEST_KINDS = new Set(["question", "approval", "form", "meshPermission"]);
+const REQUEST_KINDS = new Set(["question", "approval", "form", "meshPermission", "browserPermission"]);
 const PHASES = new Set(["pending", "offered", "resolved", "dismissed", "unknown"]);
 
 function questionId(source: Source): string {

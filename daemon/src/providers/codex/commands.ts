@@ -260,7 +260,7 @@ export class CodexCommands {
         if (entry?.startedHere && settled.has(entry) && !entry.announced) {
           entry.announced = true;
           this.emit({ type: "itemCompleted", thread, item: {
-            id: `notice:command:${view.id}`, turnId: entry.turn, status: "completed", kind: "notice", noticeKind: "info", text: `Started background command: ${command}`,
+            id: `notice:command:${view.id}`, turnId: entry.turn, status: "completed", kind: "notice", noticeKind: "info", text: "Started background command",
           } });
         }
         return { itemId, processId, command, view };

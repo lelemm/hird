@@ -600,6 +600,34 @@ pub fn detail(t: Option<&Transcript>, tc: &ToolCallItem, call: &AgentCall) -> Ca
     CallDetail { heading, text: call.text.clone(), result: call.result.clone(), status, raw_input, raw_output: tc.output.clone() }
 }
 
+/// The longest message the collapsed line can be trusted to show whole; a longer one is
+/// ellipsised by the row, so the open body holds the rest.
+const PREVIEW_FITS: usize = 60;
+
+/// Whether the open body of an agent call shows anything the collapsed line does not. A
+/// self-contained call (`notify_when_done`, a bare `stop_thread`, a plan decision with no
+/// feedback, a wait that brought nothing back) holds nothing and cannot be opened.
+pub fn has_detail(t: Option<&Transcript>, tc: &ToolCallItem, ac: &AgentCall, line: &CallLine) -> bool {
+    let blank = |s: &str| s.trim().is_empty();
+    let d = detail(t, tc, ac);
+    // What the line already says whole: a short one-line message is its own preview.
+    let text_adds = d.text.as_deref().is_some_and(|text| {
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ").replace('`', "");
+        !blank(text)
+            && !(line.preview.as_deref() == Some(flat.as_str()) && !text.trim().contains('\n') && flat.chars().count() <= PREVIEW_FITS)
+    });
+    let collapsed_status = line.status.as_deref().map(|s| s.trim().to_lowercase());
+    let status_adds = d.status.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some_and(|s| {
+        collapsed_status.as_deref() != Some(s.trim_end_matches(['.', '…']).to_lowercase().as_str())
+    });
+    let failed = ac.outcome == Some(AgentCallOutcome::Failed);
+    let failure_adds = failed && d.status.as_deref().is_none_or(blank) && tc.output.lines().any(|l| !blank(l));
+    let result_adds = d.result.as_deref().is_some_and(|r| !blank(r) && !(failed && d.status.as_deref().map(str::trim) == Some(r.trim())));
+    // The open body names every agent with its machine; the line names the first (or two).
+    let peers_add = line.pills.len() > 2 || line.pills.iter().any(|p| p.machine.is_some());
+    text_adds || status_adds || failure_adds || result_adds || peers_add || line.meta.is_some() || !tc.images.is_empty()
+}
+
 /// Mesh items that are an agent call's own echo, in one transcript: hidden, because the
 /// call's line already says it.
 #[derive(Clone, Debug, Default)]
@@ -667,5 +695,45 @@ mod one_line_tests {
         assert_eq!(l.one_line().0, "Waiting for search-service…");
         let l = CallLine { lead: String::new(), pills: vec![pill("billing-service")], after: String::new(), preview: None, meta: None, status: Some("failed · thread not found".into()) };
         assert_eq!(l.one_line().0, "billing-service · failed");
+    }
+
+    fn peer(machine: Option<&str>) -> Pill {
+        Pill { label: "users-service".into(), kind: None, machine: machine.map(str::to_owned), key: None, at: None, starting: false }
+    }
+
+    /// An agent call's tool call, its call and its collapsed line, from small pieces.
+    fn parts(kind: hird_protocol::AgentCallKind, pills: Vec<Pill>, status: Option<&str>, edit: impl FnOnce(&mut hird_protocol::AgentCall)) -> (hird_protocol::ToolCallItem, hird_protocol::AgentCall, CallLine) {
+        let mut ac = hird_protocol::AgentCall {
+            kind, peers: Vec::new(), text: None, title: None, model: None, effort: None, background: None, target: None,
+            outcome: None, detail: None, result: None, messages: Vec::new(),
+        };
+        edit(&mut ac);
+        let tc: hird_protocol::ToolCallItem = serde_json::from_value(serde_json::json!({ "tool": "mcp", "title": "x" })).unwrap();
+        let line = CallLine { lead: String::new(), pills, after: String::new(), preview: ac.text.clone(), meta: None, status: status.map(str::to_owned) };
+        (tc, ac, line)
+    }
+
+    #[test]
+    fn a_call_is_expandable_only_when_it_holds_more_than_its_line() {
+        use hird_protocol::AgentCallKind as K;
+        let has = |k, pills, status, edit: &dyn Fn(&mut hird_protocol::AgentCall)| {
+            let (tc, ac, line) = parts(k, pills, status, |ac| edit(ac));
+            super::has_detail(None, &tc, &ac, &line)
+        };
+        // Self-contained: a notification, a bare stop, a plan decision with no feedback, a wait
+        // that brought nothing back.
+        assert!(!has(K::Notify, vec![peer(None)], None, &|_| {}));
+        assert!(!has(K::Stop, vec![peer(None)], None, &|_| {}));
+        assert!(!has(K::Unknown("Approved plan for".into()), vec![peer(None)], None, &|_| {}));
+        assert!(!has(K::Wait, vec![peer(None)], None, &|_| {}));
+        // A short message the line already shows whole; a long or multi-line one is not.
+        assert!(!has(K::Message, vec![peer(None)], Some("delivered"), &|ac| ac.text = Some("Ship it.".into())));
+        assert!(has(K::Message, vec![peer(None)], Some("delivered"), &|ac| ac.text = Some("x".repeat(200))));
+        assert!(has(K::Message, vec![peer(None)], Some("delivered"), &|ac| ac.text = Some("one\ntwo".into())));
+        // A result, another machine, many peers, and a reason beyond the status word.
+        assert!(has(K::Wait, vec![peer(None)], None, &|ac| ac.result = Some("It is done.".into())));
+        assert!(has(K::Message, vec![peer(Some("devbox"))], Some("delivered"), &|_| {}));
+        assert!(has(K::Wait, vec![peer(None), peer(None), peer(None)], None, &|_| {}));
+        assert!(has(K::Message, vec![peer(None)], Some("failed"), &|ac| ac.detail = Some("thread was deleted".into())));
     }
 }

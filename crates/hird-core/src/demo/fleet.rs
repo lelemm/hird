@@ -57,12 +57,16 @@ pub(crate) struct Fleet {
     pub view: BTreeMap<ThreadKey, crate::state::ViewPref>,
     /// Instances whose "Trust folders HIRD works in" switch is off (D147), by target.
     pub trust_off: BTreeMap<TargetId, Vec<String>>,
+    /// Instances set to resume at the limit reset (P630).
+    pub resume_at_limit: BTreeMap<TargetId, Vec<String>>,
     /// Targets with automatic session discovery turned off.
     pub discovery_off: std::collections::BTreeSet<TargetId>,
     /// Harness homes set in instances' configurations (P300), by target: (instance, home).
     pub homes: BTreeMap<TargetId, Vec<(String, String)>>,
     /// Linked worktrees created with `worktree/create` (P609), by target and project id.
     pub worktrees: BTreeMap<(TargetId, String), Vec<hird_protocol::WorktreeInfo>>,
+    /// The schedules each target keeps (P627).
+    pub schedules: BTreeMap<TargetId, Vec<hird_protocol::Schedule>>,
 }
 
 /// The demo Codex's default harness home (P300).
@@ -199,7 +203,7 @@ pub(crate) fn codex(instance: &str, name: Option<&str>, status: ProviderStatus) 
         // (D147); its Claude cannot.
         // Codex can add input to a running turn (`turn/steer`); Claude Code cannot (D166).
         // Its harness home can be set (P300); Claude's cannot, in the demo.
-        capabilities: [caps(), vec![Capability::ThreadMoveWorkingDirectory, Capability::FolderTrust, Capability::Steer, Capability::ConfigurableHome, Capability::InlineSkills]].concat(),
+        capabilities: [caps(), vec![Capability::ThreadMoveWorkingDirectory, Capability::FolderTrust, Capability::Steer, Capability::ConfigurableHome, Capability::InlineSkills, Capability::LimitReached]].concat(),
         models: vec![
             model("gpt-6.2-sol", true, Support::Supported),
             model("gpt-6.2-astra", false, Support::Supported),
@@ -215,6 +219,7 @@ pub(crate) fn codex(instance: &str, name: Option<&str>, status: ProviderStatus) 
         // The demo's Codex has a voice surface but no key for it: its threads dictate through
         // Claude (P392).
         image_generation_backend: None,
+        maintenance: None,
         transcription: Some(hird_protocol::TranscriptionOffer {
             format: None,
             unavailable: Some("Codex transcribes only with an OpenAI API key sign-in.".into()),
@@ -249,6 +254,7 @@ pub(crate) fn claude(status: ProviderStatus) -> ProviderDescriptor {
         backend_origin: None,
         models_read_at: None,
         image_generation_backend: None,
+        maintenance: None,
         transcription: Some(hird_protocol::TranscriptionOffer { format: Some(demo_voice_format()), unavailable: None }),
     }
 }
@@ -337,7 +343,7 @@ impl Fleet {
     ) {
         let (proj, branch) = project;
         let cwd = format!("/home/dev/{proj}");
-        let summary = ThreadSummary {
+        let summary = ThreadSummary { schedule: None,
             wake: None,
             resource_incident: None,
             id: key.thread.clone(),
@@ -628,9 +634,11 @@ impl Fleet {
             projects: BTreeMap::new(),
             view: BTreeMap::new(),
             trust_off: BTreeMap::new(),
+            resume_at_limit: BTreeMap::new(),
             discovery_off: std::collections::BTreeSet::new(),
             homes: BTreeMap::new(),
             worktrees: BTreeMap::new(),
+            schedules: BTreeMap::new(),
         };
         f.providers.insert(TargetId::new("local"), vec![codex("codex", None, ProviderStatus::Ready), claude(ProviderStatus::Ready)]);
         f.providers.insert(
@@ -992,6 +1000,7 @@ impl Fleet {
             folder_missing: None,
             created_at,
             discovery: Some(hird_protocol::ProjectDiscovery::Enabled),
+            default_tier: Some(hird_protocol::ProjectDefaultTier::HarnessDefault),
         };
         list.push(p.clone());
         self.resolve_projects(target);
@@ -1040,9 +1049,11 @@ impl Fleet {
             projects: BTreeMap::new(),
             view: BTreeMap::new(),
             trust_off: BTreeMap::new(),
+            resume_at_limit: BTreeMap::new(),
             discovery_off: std::collections::BTreeSet::new(),
             homes: BTreeMap::new(),
             worktrees: BTreeMap::new(),
+            schedules: BTreeMap::new(),
         };
         let mut c = claude(ProviderStatus::NeedsAuth);
         c.status_message = Some(SIGN_IN_HINT.into());

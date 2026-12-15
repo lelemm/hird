@@ -30,6 +30,7 @@
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use zstd::stream::raw::{CParameter, DParameter, InBuffer, Operation, OutBuffer};
 
+use crate::StreamId;
 use crate::frame::{Frame, FrameDecoder, FrameError, KIND_COMPRESSED, KIND_DATA, KIND_MESSAGE, LENGTH_PREFIX, MAX_FRAME_LEN, Outer};
 
 /// A compression algorithm this build speaks. The name is the whole agreement: a new
@@ -139,7 +140,15 @@ pub const SYNC_TAIL: [u8; 4] = [0x00, 0x00, 0xff, 0xff];
 
 /// Methods whose messages may carry a secret (an answer to a secret question or form field, an
 /// SSH password). A message frame naming one never enters the compressed context.
-pub const SECRET_METHODS: [&str; 3] = ["\"request/respond\"", "\"inbox/respond\"", "\"hub/ssh/signIn\""];
+pub const SECRET_METHODS: [&str; 6] = ["\"desktop/entraSignIn\"", "\"request/respond\"", "\"inbox/respond\"", "\"hub/ssh/signIn\"", "\"hub/desktop/answer\"", "\"providerInstance/signInCode\""];
+
+fn data_stream(frame: &[u8]) -> Option<StreamId> {
+    if frame.get(LENGTH_PREFIX) != Some(&KIND_DATA) {
+        return None;
+    }
+    let id = frame.get(LENGTH_PREFIX + 1..LENGTH_PREFIX + 5)?;
+    Some(StreamId(u32::from_le_bytes(id.try_into().ok()?)))
+}
 
 /// Whether an encoded frame must travel plain: a JSON message that names a
 /// [`SECRET_METHODS`] method anywhere (a routed `hub/request` names it in its params), or a
@@ -147,17 +156,36 @@ pub const SECRET_METHODS: [&str; 3] = ["\"request/respond\"", "\"inbox/respond\"
 /// a fragment cannot be told apart from its message's method, and such messages are rare. A
 /// false positive only costs compression.
 pub fn stays_plain(frame: &[u8]) -> bool {
-    if frame.get(LENGTH_PREFIX) == Some(&KIND_DATA) {
-        return frame.get(LENGTH_PREFIX + 1..LENGTH_PREFIX + 5) == Some(&[0, 0, 0, 0][..]);
-    }
     if frame.get(LENGTH_PREFIX) != Some(&KIND_MESSAGE) {
-        return false;
+        return data_stream(frame) == Some(StreamId(0));
     }
     let payload = &frame[LENGTH_PREFIX + 1..];
     match std::str::from_utf8(payload) {
-        Ok(text) => SECRET_METHODS.iter().any(|m| text.contains(m)),
+        // Replies have no method name. Match the Entra result even in a routed envelope.
+        Ok(text) => text.contains("\"aadNonce\"") || SECRET_METHODS.iter().any(|m| text.contains(m)),
         // Not text: cannot tell, so keep it out of the context.
         Err(_) => true,
+    }
+}
+
+/// Data streams that bypass compression on one outbound link (P697). A queued
+/// writer can make this decision before enqueueing, while the stream is still open.
+#[derive(Debug, Default)]
+pub struct OpaqueStreams(std::collections::HashSet<StreamId>);
+
+impl OpaqueStreams {
+    /// Mark on open, clear on close before the id can be reused.
+    pub fn set_opaque(&mut self, stream: StreamId, opaque: bool) {
+        if opaque {
+            self.0.insert(stream);
+        } else {
+            self.0.remove(&stream);
+        }
+    }
+
+    /// Whether this complete encoded frame belongs to an opaque stream.
+    pub fn contains_frame(&self, frame: &[u8]) -> bool {
+        !self.0.is_empty() && data_stream(frame).is_some_and(|id| self.0.contains(&id))
     }
 }
 
@@ -187,6 +215,7 @@ pub struct Encoder {
     algorithm: Algorithm,
     tuning: Tuning,
     engine: Option<Deflater>,
+    opaque: OpaqueStreams,
 }
 
 impl std::fmt::Debug for Encoder {
@@ -198,7 +227,12 @@ impl std::fmt::Debug for Encoder {
 impl Encoder {
     /// A fresh stream, tuned for the sender's role ([`HUB_TO_CLIENT`], …).
     pub fn new(algorithm: Algorithm, tuning: Tuning) -> Self {
-        Self { algorithm, tuning, engine: None }
+        Self { algorithm, tuning, engine: None, opaque: OpaqueStreams::default() }
+    }
+
+    /// Bypass compression for data on this stream until cleared at close.
+    pub fn set_opaque(&mut self, stream: StreamId, opaque: bool) {
+        self.opaque.set_opaque(stream, opaque);
     }
 
     /// The negotiated algorithm.
@@ -209,7 +243,7 @@ impl Encoder {
     /// Appends the wire form of `frames` — a sequence of complete encoded `0x01` / `0x02`
     /// frames, in the order they must arrive — to `out`. Consecutive frames share a `0x03`
     /// frame up to [`GROUP_LIMIT`] raw bytes; a frame above [`MAX_COMPRESS_INPUT`], or one that
-    /// [`stays_plain`], is copied plain in its place. Fails only when `frames` is not whole
+    /// [`stays_plain`] or belongs to an opaque stream, is copied plain in its place. Fails only when `frames` is not whole
     /// frames or the compressor misbehaves; the stream is then unusable and the connection
     /// must close.
     pub fn encode(&mut self, frames: &[u8], out: &mut Vec<u8>) -> Result<(), FrameError> {
@@ -225,7 +259,8 @@ impl Encoder {
                 return Err(FrameError::InvalidCompressed("not whole frames"));
             }
             let size = end - at;
-            if size > MAX_COMPRESS_INPUT || stays_plain(&frames[at..end]) {
+            let frame = &frames[at..end];
+            if size > MAX_COMPRESS_INPUT || stays_plain(frame) || self.opaque.contains_frame(frame) {
                 self.compress(&frames[group.clone()], out)?;
                 out.extend_from_slice(&frames[at..end]);
                 group = end..end;
@@ -702,10 +737,74 @@ mod tests {
     }
 
     #[test]
+    fn opaque_data_interleaves_without_entering_the_context_until_id_reuse() {
+        let mut tunnel = Vec::new();
+        encode_data_frame(StreamId(257), b"encrypted", &mut tunnel).unwrap();
+        let mut ordinary = Vec::new();
+        encode_data_frame(StreamId(1), b"preview", &mut ordinary).unwrap();
+        let before = message(&event(1));
+        let after = [ordinary, message(&event(2))].concat();
+        let raw = [before.clone(), tunnel.clone(), after.clone()].concat();
+        for algorithm in BOTH {
+            let mut enc = Encoder::new(algorithm, HUB_TO_TARGET);
+            enc.set_opaque(StreamId(257), true);
+            let mut wire = Vec::new();
+            enc.encode(&raw, &mut wire).unwrap();
+            enc.set_opaque(StreamId(257), false);
+            enc.encode(&tunnel, &mut wire).unwrap();
+
+            // Identical compressor output to writing the plain frame by hand.
+            let mut reference = Encoder::new(algorithm, HUB_TO_TARGET);
+            let mut expected = Vec::new();
+            reference.encode(&before, &mut expected).unwrap();
+            expected.extend_from_slice(&tunnel);
+            reference.encode(&after, &mut expected).unwrap();
+            reference.encode(&tunnel, &mut expected).unwrap();
+            assert_eq!(wire, expected);
+            assert_eq!(decoder(algorithm).decode(&wire).unwrap(), FrameDecoder::new().decode(&[raw.clone(), tunnel.clone()].concat()).unwrap());
+        }
+    }
+
+    #[test]
+    #[ignore = "on-demand link traffic measurement (P697)"]
+    fn json_with_interleaved_tunnel() {
+        // Count only framed JSON, flushing each event separately. The same
+        // 64 x 16 KiB tunnel chunks are used in both interleaved runs.
+        let mut chunks = Vec::new();
+        for noise in noise_bytes(1024 * 1024).chunks(16 * 1024) {
+            let mut frame = Vec::new();
+            encode_data_frame(StreamId(7), noise, &mut frame).unwrap();
+            chunks.push(frame);
+        }
+        for algorithm in BOTH {
+            for (label, interleave, opaque) in [("JSON only", false, false), ("compressed tunnel", true, false), ("opaque tunnel", true, true)] {
+                let mut enc = Encoder::new(algorithm, DAEMON_TO_HUB);
+                enc.set_opaque(StreamId(7), opaque);
+                let (mut raw, mut encoded) = (0, 0);
+                let mut wire = Vec::new();
+                for (i, chunk) in chunks.iter().enumerate() {
+                    if interleave {
+                        enc.encode(chunk, &mut wire).unwrap();
+                    }
+                    let json = message(&event(i));
+                    raw += json.len();
+                    wire.clear();
+                    enc.encode(&json, &mut wire).unwrap();
+                    encoded += wire.len();
+                    wire.clear();
+                }
+                eprintln!("{algorithm:?} {label}: {encoded}/{raw} JSON bytes ({:.2}%)", 100.0 * encoded as f64 / raw as f64);
+            }
+        }
+    }
+
+    #[test]
     fn secrets_stay_out_of_the_shared_context() {
         let secret = message(r#"{"id":4,"method":"request/respond","params":{"answer":{"text":"hunter2"}}}"#);
         let routed = message(r#"{"id":5,"method":"hub/request","params":{"method":"inbox/respond","params":{}}}"#);
         let password = message(r#"{"id":6,"method":"hub/ssh/signIn","params":{"password":"pw"}}"#);
+        assert!(stays_plain(&message(r#"{"id":7,"method":"desktop/entraSignIn"}"#)));
+        assert!(stays_plain(&message(r#"{"id":7,"result":{"aadNonce":"private"}}"#)));
         assert!(stays_plain(&secret) && stays_plain(&routed) && stays_plain(&password));
         // A fragment of an oversized message (stream 0) cannot be told apart from its method:
         // it stays plain; an ordinary data stream does not.
@@ -749,17 +848,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn incompressible_frames_still_fit() {
+    fn noise_bytes(len: usize) -> Vec<u8> {
         let mut x: u32 = 1;
-        let noise: Vec<u8> = (0..MAX_COMPRESS_INPUT - 9)
+        (0..len)
             .map(|_| {
                 x ^= x << 13;
                 x ^= x >> 17;
                 x ^= x << 5;
                 x as u8
             })
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn incompressible_frames_still_fit() {
+        let noise = noise_bytes(MAX_COMPRESS_INPUT - 9);
         let mut raw = Vec::new();
         encode_data_frame(StreamId(3), &noise, &mut raw).unwrap();
         assert_eq!(raw.len(), MAX_COMPRESS_INPUT);

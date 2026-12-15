@@ -86,6 +86,7 @@ impl Snapshot {
                 backend_origin: None,
                 models_read_at: None,
                 image_generation_backend: None,
+                maintenance: None,
                 transcription: None,
             }).collect();
             (entry, providers)
@@ -93,7 +94,7 @@ impl Snapshot {
         let attention = crate::attention::AttentionMap::compute(state);
         let threads = state.threads.iter().filter(|(_, record)| !record.summary.archived).map(|(key, record)| {
             let s = &record.summary;
-            let summary = ThreadSummary {
+            let summary = ThreadSummary { schedule: None,
                 id: s.id.clone(),
                 instance: s.instance.clone(),
                 native_id: None,
@@ -367,7 +368,8 @@ pub fn command_allowed(stale_frame: bool, command: &str) -> bool {
         "shell.ready" | "shell.visible" | "shell.viewport"
         | "shell.systemTheme" | "shell.inputMode" | "shell.platform" | "shell.browserHost"
         | "shell.customFonts" | "shell.requestFeed" | "shell.requestOpen" | "shell.requestAction"
-        | "shell.startupSurface" | "shell.runningCommandsExpanded" | "shell.network")
+        | "shell.startupSurface" | "shell.runningCommandsExpanded" | "shell.network"
+        | "shell.networkState" | "shell.wake" | "shell.diagnostics")
 }
 
 #[cfg(test)]
@@ -553,6 +555,7 @@ mod tests {
             assert!(command_allowed(false, cmd));
         }
         assert!(command_allowed(true, "shell.visible"));
+        assert!(command_allowed(true, "shell.wake"));
         assert!(frame_command_allowed(true, None, 1, "shell.runningCommandsExpanded"));
         assert!(!frame_command_allowed(true, None, 1, "composer.action"));
         assert!(!frame_command_allowed(false, Some(0), 1, "sidebar.action"));

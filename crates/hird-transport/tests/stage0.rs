@@ -103,8 +103,6 @@ async fn installs_once_then_reuses_under_dash_and_bash_with_noise() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn wsl_imports_provider_directories_with_a_bounded_binary_clean_startup() {
-    use std::os::unix::fs::PermissionsExt;
-
     if !["bash", "timeout"].iter().all(|tool| {
         std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(tool).is_file()))
     }) {
@@ -115,24 +113,21 @@ async fn wsl_imports_provider_directories_with_a_bounded_binary_clean_startup() 
     let home = temp_dir("wsl-profile");
     let wsl = home.join("wsl.exe");
     let node = home.join("node");
-    std::fs::write(&wsl, r#"#!/bin/sh
+    hird_executable::write_script(&wsl, r#"#!/bin/sh
 [ "$1 $2 $3 $4 $5" = '-d Test -u fixture --exec' ] || exit 2
 shift 5
 HOME=$(dirname "$0")
 export HOME
-unset CODEX_HOME CLAUDE_CONFIG_DIR
+unset CODEX_HOME CLAUDE_CONFIG_DIR HIRD_AGY_HOME
 if [ -f "$HOME/inherited" ]; then export CODEX_HOME=inherited; fi
 exec "$@" 2>"$HOME/startup.stderr"
-"#).unwrap();
-    std::fs::write(&node, r#"#!/bin/sh
+"#, 0o700).unwrap();
+    hird_executable::write_script(&node, r#"#!/bin/sh
 if [ "$1" = -e ]; then printf 99.0.0; exit; fi
 [ "$2" = connect ] || exit 3
-printf '%s\0%s\0' "${CODEX_HOME-<unset>}" "${CLAUDE_CONFIG_DIR-<unset>}"
+printf '%s\0%s\0%s\0' "${CODEX_HOME-<unset>}" "${CLAUDE_CONFIG_DIR-<unset>}" "${HIRD_AGY_HOME-<unset>}"
 exec cat
-"#).unwrap();
-    for file in [&wsl, &node] {
-        std::fs::set_permissions(file, PermissionsExt::from_mode(0o700)).unwrap();
-    }
+"#, 0o700).unwrap();
     let mut config = WslConfig::new("Test", Some("fixture".into()), Some(DaemonBundle::new("0.1.0-test", ECHO_DAEMON.to_vec())));
     config.wsl_exe = wsl.into_os_string();
     config.env.push(("HIRD_HOME".into(), home.join("hird").display().to_string()));
@@ -146,13 +141,15 @@ printf 'HIRD0 fake marker from bashrc\n'
 printf 'noise from bashrc\n' >&2
 export CODEX_HOME="$HOME/codex with spaces"
 export CLAUDE_CONFIG_DIR="$HOME/"$'claude\'s\nconfig'
+export HIRD_AGY_HOME="$HOME/agy home"
 export HIRD_HOME=/ignored PATH=/ignored
 "#;
-    let imported = format!("{0}/codex with spaces\0{0}/claude's\nconfig\0", home.display());
+    let imported = format!("{0}/codex with spaces\0{0}/claude's\nconfig\0{0}/agy home\0", home.display());
+    let inherited_agy = format!("inherited\0<unset>\0{0}/agy home\0", home.display());
     for (rc, expected, inherited) in [
         (profile.to_owned(), imported.as_bytes(), false),
-        (format!("{profile}\nexport -n CLAUDE_CONFIG_DIR\n"), b"inherited\0<unset>\0", true),
-        (format!("{profile}\ntrap '' TERM\n/bin/sleep 30\n"), b"inherited\0<unset>\0", true),
+        (format!("{profile}\nexport -n CLAUDE_CONFIG_DIR\n"), inherited_agy.as_bytes(), true),
+        (format!("{profile}\ntrap '' TERM\n/bin/sleep 30\n"), b"inherited\0<unset>\0<unset>\0".as_slice(), true),
     ] {
         if inherited {
             std::fs::write(home.join("inherited"), b"").unwrap();
@@ -288,7 +285,7 @@ async fn no_runtime_is_a_specific_error() {
     let bundle = DaemonBundle::new("0.0.4", ECHO_DAEMON.to_vec());
     let err = bootstrap(stdout, stdin, &bundle, "test target", Stage0Timeouts::default()).await.unwrap_err();
     assert!(matches!(err, ConnectError::NoRuntime(_)), "{err}");
-    assert!(err.to_string().contains("Node.js 22 or newer"), "{err}");
+    assert!(err.to_string().contains("Node.js 22.16 or newer"), "{err}");
     std::fs::remove_dir_all(&home).unwrap();
     std::fs::remove_dir_all(&fake_home).unwrap();
 }
@@ -323,8 +320,7 @@ fn fake_runtime(dir: &Path, node: &Path, broken: bool) -> hird_transport::Runtim
     let top = dir.join("pkg").join("node-v22.99.0-test").join("bin");
     std::fs::create_dir_all(&top).unwrap();
     let script = top.join("node");
-    std::fs::write(&script, format!("#!/bin/sh\nexec '{}' \"$@\"\n", node.display())).unwrap();
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    hird_executable::write_script(&script, format!("#!/bin/sh\nexec '{}' \"$@\"\n", node.display()), 0o755).unwrap();
     let archive = dir.join("node-v22.99.0-test.tar.gz");
     let ok = std::process::Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(dir.join("pkg")).arg("node-v22.99.0-test").status().unwrap();
     assert!(ok.success());
@@ -468,4 +464,22 @@ async fn real_pinned_node_from_nodejs_org() {
     assert_eq!(String::from_utf8_lossy(&v.stdout).trim(), format!("v{}", hird_transport::runtime::PINNED_NODE));
     drop(done);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Stage 0 accepts a Node.js from 22.16 on, the first 22 with SQLite FTS5 (full-text search,
+/// owner's decision 2026-12-13); an older one is passed over so the host installs the pinned
+/// runtime.
+#[test]
+fn stage0_takes_node_from_22_16_on() {
+    let start = STAGE0.find("node_supported() {").expect("node_supported in stage 0");
+    let end = start + STAGE0[start..].find("\n}\n").expect("end of node_supported") + 3;
+    let function = &STAGE0[start..end];
+    for (version, ok) in [
+        ("22.16.0", true), ("22.22.3", true), ("22.100.1", true), ("23.0.0", true), ("24.1.0", true),
+        ("22.15.1", false), ("22.0.0", false), ("22.13.0", false), ("20.19.0", false), ("18.20.4", false),
+        ("", false), ("v22.16.0", false), ("22", false),
+    ] {
+        let status = std::process::Command::new("/bin/sh").arg("-c").arg(format!("{function}node_supported \"$1\"")).arg("sh").arg(version).status().unwrap();
+        assert_eq!(status.success(), ok, "Node.js {version:?}");
+    }
 }

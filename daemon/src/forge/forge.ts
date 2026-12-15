@@ -229,10 +229,10 @@ export class Forge {
     return { rt, cwd, root, branch, ctx: await this.context(root) };
   }
 
-  private context(root: string): Promise<RepoCtx> {
+  private context(root: string, fresh = false): Promise<RepoCtx> {
     const at = this.ctxAt.get(root) ?? 0;
     let p = this.ctxs.get(root);
-    if (!p || this.now() - at > CTX_MS) {
+    if (!p || fresh || this.now() - at > CTX_MS) {
       p = this.buildContext(root).catch((e) => {
         this.ctxs.delete(root);
         throw e;
@@ -542,6 +542,44 @@ export class Forge {
     if (!r.access.capabilities.includes("prList")) throw new RpcError("capability_missing", r.access.reason ?? "Pull requests cannot be listed from this checkout.");
     if (r.error) throw new RpcError("forge_failed", r.error);
     return r.prs.find((p) => p.state === "open") ?? r.prs[0] ?? null;
+  }
+
+  // ── Forge events for schedules (P627) ───────────────────────────────────────────
+
+  /**
+   * The repository a project's folder is in, as the PR badges see it (origin, fork's upstream,
+   * GitHub Enterprise hosts `gh` knows). Null when the folder is not in a Git checkout with a
+   * remote on a supported forge. `fresh` reads the remote now instead of from the cache.
+   */
+  async repoOfFolder(folder: string, fresh = false): Promise<{ repo: ForgeRepo; adapter: ForgeAdapter } | null> {
+    const root = await this.gitOut(folder, ["rev-parse", "--show-toplevel"]);
+    if (!root) return null;
+    const ctx = await this.context(root, fresh);
+    return ctx.repo && ctx.adapter ? { repo: ctx.repo, adapter: ctx.adapter } : null;
+  }
+
+  /**
+   * One read of a schedule's forge events through the folder's GitHub adapter, under the same
+   * limiter and rate-limit pause as the badges: while the host is paused, nothing is asked and
+   * the pause is the error. A rate-limit answer pauses the host for everyone.
+   */
+  async readEvents<T>(folder: string, read: (gh: GithubAdapter, repo: ForgeRepo) => Promise<T>): Promise<T> {
+    // Read afresh, not from the badges' cache: a checkout repointed or replaced at the same path
+    // is another repository at once, so its first read is a new baseline (P627) and an event in
+    // the old one never starts an unattended run in the new one. The cache gets the fresh copy.
+    const found = await this.repoOfFolder(folder, true);
+    if (!found) throw new ForgeError("The project's folder is no longer in a repository on a supported forge.");
+    if (!(found.adapter instanceof GithubAdapter)) throw new ForgeError("Forge events are read only from GitHub.");
+    const host = found.repo.host;
+    const until = this.pausedUntil.get(host) ?? 0;
+    if (until > this.now()) throw new ForgeError("GitHub is rate-limiting this account; HIRD will ask again later.", "rateLimit");
+    try {
+      return await this.limiter.run(() => read(found.adapter as GithubAdapter, found.repo));
+    } catch (err) {
+      const fe = err instanceof ForgeError ? err : new ForgeError((err as Error)?.message ?? String(err));
+      if (fe.kind === "rateLimit") this.pausedUntil.set(host, this.now() + RATE_PAUSE_MS);
+      throw fe;
+    }
   }
 
   /** Runs `fn` under the forge limiter. */

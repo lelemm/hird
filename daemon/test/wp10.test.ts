@@ -205,7 +205,7 @@ test("git status in summaries: once per checkout, refreshed when a turn ends the
   const { dir, work } = repos();
   const home = tmpHome();
   const daemon = await startDaemon(home, {
-    env: { HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", PATH: process.env.PATH ?? "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    env: { HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_AGY_PROVIDER: "0", PATH: process.env.PATH ?? "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
   });
   const c = await client(daemon);
   const a: any = await startThread(c, "/fake say one", { cwd: work });

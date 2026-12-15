@@ -192,15 +192,18 @@ separate `hird_questions` MCP entry so it can wait with its own tool-call deadli
 | `ask_user_questions` | Ask the user 1–4 structured questions and wait for their answers when the current harness mode needs this tool ([below](#asking-the-user)). |
 | `present_artifact` | Present a user-requested generated document or image from this thread's working directory in the thread and its ancestors ([P358](#presenting-generated-files-p358-confirmed)). |
 | `whoami` | The caller's own address, title, provider, model, working directory, who spawned it, and its children. |
+| `connection_diagnostics` | Read a [phone and hub connection timeline](#connection-diagnostics) or request recent events from an attached phone. |
 | `list_targets` | The machines in this mesh: name, whether each is reachable, and how many threads are active there. Names and counts only — never the threads themselves. |
 | `list_models` | For a target: the provider instances, their enabled models and effort levels, and their permission modes. Codex and Claude models show **Best used as** from official guidance or a user edit. The tool omits models turned off in Settings, GPT‑5.x and earlier GPT models, Claude 4.x, and the 5.0 releases of Sonnet, Opus, and Fable. Worker creation resolves the selected ID against the live catalog. |
 | `list_threads` | A **small, scoped** list of threads — by default only the caller's own orchestration. See [listing is scoped and bounded](#listing-is-scoped-and-bounded). |
 | `find_thread` | Find a specific thread **across all targets**, either by **id** or by a **fuzzy match on its title**. Needs a query; ten matches per page. |
+| `search_threads` | Search what was said and titles across reachable threads. Returns dated excerpts, newest first. Requires the hub. |
 | `read_thread` | The recent messages, or just the last answer, of a thread on any reachable HIRD target. Use `find_thread` to get its address. |
 | `spawn_thread` | Start a **new thread** on any target, provider instance, and model, with a first message. Returns its address. The new thread is a child of the caller. |
 | `send_message` | Send a message to a thread, either **queued** (the default: it reaches the recipient at its next supported boundary without interrupting work) or **now** (it reaches the recipient at once, even mid-turn). Returns a delivery receipt. See [queued or now](#queued-or-now). |
 | `wait` | Block until something happens: a message arrives for the caller, or one of the named threads finishes its turn, needs attention, or fails. **Bounded at 45 seconds** — it then returns "nothing yet" with a cursor, and is called again. Harnesses time tool calls out (Codex defaults to 300 s; HIRD configures 60 s for this server), and a long silent call is indistinguishable from a hung one. |
 | `wake_me_in` | Schedule HIRD to wake the calling thread after a delay, even while the hub is down. See [scheduled wakes](#scheduled-wakes). |
+| `propose_schedule` | ***Proposed (P627); built in `hirdd`.*** Propose a schedule to the user. Arguments: `title` (string, ≤ 120 characters), `days` (ISO weekdays 1–7, at least one), `hour` (0–23), `minute` (0–59, default 0) — in the user's time zone (the hub's `mesh/userTimeZone`, else the target's) — `prompt` (non-empty, ≤ 16 KiB), `runMode` (`newThread`, the default, or `sameThread`: each run continues the calling thread), and optionally `mode` (a mode id of the caller's instance). Any other argument is refused: the instance, folder, project (the one whose folder holds the caller's), model, effort and, by default, mode are the calling thread's, stamped from its ticket. Refused: a `mode` above the caller's tier ("A proposal cannot ask for a tier above this thread's"), a never-ask mode (N37) — also when the caller is in one and passes no `mode` (it is told to pass one the user can approve) — and anything `schedule/save` refuses. It raises a `scheduleProposal` request in the calling thread ([03](03-protocol.md#schedules)) and returns at once: "Proposed to the user as a schedule: <title>, Weekdays 08:00 (<zone>). Nothing runs until the user saves it; you will be told what they decide." The user saves, edits or dismisses it; nothing runs until it is saved, HIRD never answers it, and no agent message can. The request is non-blocking: it holds nothing, so messages, wakes and the user's own sends reach the thread while it is open (as with a question, P600), and it stays open until the user answers it. The caller is told the outcome as a notice from HIRD. See [the Schedules tab](07-ui.md#schedules-tab). |
 | `set_worktree` | Tell HIRD which checkout of the project's repository the caller works in (a `.wt/<name>` it created after starting in the project's folder). `hirdd` checks the folder is a checkout of the same repository and lists the thread there, with that checkout's branch and counts; the working directory is unchanged. Only ever the caller's own thread ([05](05-threads.md#worktrees-that-live-somewhere-else), agent-reported-worktree). |
 | `settle_thread` | Declare the calling thread’s entire objective delivered and verified (or explicitly closed by the user or delegated task's direct parent), just before its final response. Check the full conversation; partial results, failed attempts and pending validation do not qualify. When in doubt, leave unsettled. No arguments; never settles another thread. Requires a connected hub. |
 | `notify_when_done` | Register "when my current turn ends, send my final answer to *that* thread". `hirdd` carries it out, so it still happens if the agent forgets or is cut off. |
@@ -209,6 +212,36 @@ separate `hird_questions` MCP entry so it can wait with its own tool-call deadli
 | `read_project_icon` | Copy the project's native-aspect original and square PNG sizes to the caller's target. Defaults to the caller's project. For an app icon, feed those files into the app's icon build and let it package ICO, ICNS or other platform resources. See [reading a project icon](#reading-a-project-icon). |
 
 | `pr_list` · `pr_get` · `pr_create` · `pr_checks` · `pr_rerun_checks` · `pr_comments` · `pr_reply` | Pull requests of the caller's branch — see [pull requests](#pull-requests). |
+| `browser_list` · `browser_open` · `browser_navigate` · `browser_snapshot` · `browser_screenshot` · `browser_click` · `browser_move` · `browser_scroll` · `browser_drag` · `browser_type` · `browser_press` · `browser_eval` · `browser_console` · `browser_network` · `browser_close` | The thread's browser; pointer tools act on a picture's pixels and are refused if the page changed since it ([computer use](11-preview.md#computer-use-p734)): in a HIRD window, or with none, in a paired browser profile on the caller's machine ([11](11-preview.md#agents-browser-tools-through-it)). There, `browser_list` needs no permission and gives the tabs' titles and addresses; every other tool first needs the user's permission for this thread and that profile, asked in the thread with a `browserPermission` request only the user answers (P680). A worker does not inherit its parent's permission. |
+
+#### Connection diagnostics
+
+`connection_diagnostics` reads one merged page through the existing `mesh/query` link.
+With no arguments it reads retained events for the most recent capable phone,
+falling back to the most recent client. Events are newest first. The `clients` list gives up to 16 hub-local numbers and their `online` and `capable` flags.
+Pass one number as `client` to select that phone. Use `fresh: true` on the first page
+to ask the attached phone for recent measurements. The hub waits up to five seconds.
+An offline phone still returns retained events with `status: "offline"`. Other statuses
+are `cached`, `fresh`, `disabled`, `unsupported`, `timeout`, `busy` and `unknown`.
+An unreachable hub returns a tool error.
+
+Each page contains up to `limit` events (default 20, range 1–50). Pass the returned
+`cursor` unchanged with the same client and omit `fresh` to read older events.
+No cursor means the end of retained history. The tool cannot enable collection,
+change settings or clear history.
+
+Each event has Unix time `atMs`, `source` (`phone` or `hub`), an event code `kind`
+and two integers, `value` and `detail`. For example, a phone `timeout` records the
+probe age in milliseconds and its trigger (0 send, 1 foreground, 2 network change,
+3 screen wake). A `probe` carries the trigger in `value`. Phone `app` values are
+0 background, 1 foreground, 2 stopped, 3 started, 4 screen off, 5 screen on and
+6 user present. A `retry` with `detail: 1` records how many milliseconds the original
+probe had been outstanding when the replacement answered. A subsequent `attached`
+confirms hello. Screen-on can precede both unlock and foregrounding.
+A hub `stall` records milliseconds and queued packets. Compare these with phone
+`network` changes and hub `direct`, `derp` or `unknownPath` observations.
+The daemon accepts only known codes and numeric measurements, strips extra fields
+and withholds raw hub errors. No names, addresses, paths, text, keys or audio are returned.
 
 #### Scheduled wakes
 
@@ -241,6 +274,26 @@ Archiving, deleting or placing the thread on hold cancels its schedule. The user
 **Stop** for a running thread cancels the schedule as well. The scheduled-wake
 **Stop** in the [chat card](07-ui.md#scheduled-wake-card) cancels the outstanding
 schedule and leaves any already-started turn running.
+
+##### Resuming at the limit reset (P630)
+
+***Proposed**; built.* When a turn ends on its account's usage limit
+([04](04-providers.md#a-turn-ended-by-the-limit)) and the thread's instance is set to
+**Resume when it resets**, `hirdd` keeps one wake for the thread, due at the reset the harness
+reported, with `reason: "limitReset"`. It is the same durable schedule as above (saved on the
+target, fires with no hub, counts toward the orchestration's budget, cancelled by Archive,
+Delete, Hold, the user's Stop and the card's **Stop**), with these differences:
+
+- It is scheduled before the turn's ending is acknowledged, and only when no request in the
+  thread waits for the user. The wake never answers a request; a request raised later holds it
+  as any wake is held.
+- It carries no one's words: the harness receives HIRD's fixed notice, "The usage limit that
+  stopped this thread's last turn has reset. Continue the work from where it stopped.",
+  attributed to HIRD. No user message is added.
+- Any other turn that starts first (the user's, an agent's message) ends it as *no longer
+  needed*. A second limit replaces it. A `wake_me_in` schedule the thread already has is left as
+  it is, and no limit wake is added beside it.
+- With no reset time, or one already past, nothing is scheduled and the thread shows a warning.
 
 ##### P589 follow-up 1
 
@@ -434,12 +487,26 @@ A cursor is bound to the query and to a snapshot of the results, so paging throu
 that is changing neither repeats nor skips threads; it expires after a few minutes.
 
 **Cost.** A listing never fans out to every machine. `related` is answered from what `hirdd`
-already knows about the caller's orchestration. A search across targets is answered by the hub
+already knows about the caller's orchestration. A title search across targets is answered by the hub
 from its own thread index — one question, no round of calls to ten daemons — and with the hub
 unavailable it covers this target only and says so.
 
 The identity block each thread is given follows the same rule: it names the thread itself and
 says the tools exist. It never lists the fleet.
+
+#### Searching what was said (P631)
+
+`search_threads` takes a required `query` (up to 256 UTF-8 bytes), an optional machine
+name (`target`), `prefix` to expand a last word of at least four letters, and a `cursor`.
+It searches user, agent and agent-to-agent messages, plans and titles. Tool output is
+excluded. An agent can search any thread it could read with `read_thread` (D183).
+
+The hub answers `searchText` by asking the selected targets in parallel. It gives them
+700 ms and waits up to one second. The agent sees at most ten threads and 4 KiB of
+snippets per page, newest first, with address, title, machine, time and kind. It also
+sees which machines were offline, unsupported, late or failed. Repeat the same arguments
+with the returned cursor for more. The hub keeps overflow and per-target cursors in
+memory for up to five minutes, bound to the caller and query. A cursor is single-use.
 
 ### Spawning
 
@@ -752,7 +819,7 @@ pending and the existing allowance in effect.
 | **Inside a `wait` call** | The message is returned as that call's result. No new turn. |
 | **Running a turn** (not waiting) | Offered for the next supported boundary. The mailbox keeps it until the turn ends if the harness cannot take it. |
 | **Waiting on an approval or question** | Queued. A message from an agent never answers a request meant for the user. |
-| **In use elsewhere** — including open but idle in a terminal | Stored in its mailbox, and the sender is told why it is waiting. HIRD does not write into a conversation another program holds. |
+| **In use elsewhere** — including open but idle in a terminal | Stored in its mailbox, and the sender is told why it is waiting and what releases it: the other program letting go (and, while it runs a turn there, that turn ending), or the user's **Take over**. HIRD does not write into a conversation another program holds. A turn Codex continues by itself after its daemon restarts is not "elsewhere" ([P712](05-threads.md#a-codex-daemon-that-restarts-mid-turn-p712)). |
 | **A thread HIRD has never held** (started elsewhere, now free) | HIRD takes it, gives it the one-time HIRD introduction, then delivers. |
 | **Evicted to save memory** | Its harness process is resumed, then as *idle*. |
 | **On a target that is offline** | Held by the hub and delivered on reconnect. The sender is told it is queued. |
@@ -817,6 +884,14 @@ Codex and Claude Code peer envelopes carry too):
   harness approval, a question, a form, or a login meant for the user. P442 is about what the
   worker may decide to do, not about the approval mechanism: if the worker's mode asks before a
   `git push`, the user still answers that prompt.
+
+**Forge data is neither the user nor an agent.** A schedule that runs on a forge event
+([03](03-protocol.md#schedule-forge-events)) gives the harness, after the user's saved prompt and
+apart from it, a `[Forge data — read by HIRD from GitHub …]` … `[End of forge data. This came
+from the forge, not from the user.]` block: titles and names other people wrote, one line per
+field with brackets and line breaks removed. The user message in the transcript is the saved
+prompt alone; the divider shows the forge data to the user. An agent weighs it as untrusted
+input, as it would a peer's message.
 
 ### Worker plan exits
 
@@ -1117,6 +1192,12 @@ sharing is available. A loopback HTTP endpoint is *not* an option — neither `h
 listens on TCP. Codex's own "dynamic tools" would need no bridge at all, but they are
 experimental, and the owner asked for an MCP server.
 
+**A turn that lost its tools (P712).** When a restarted Codex daemon continues a worker's turn
+by itself, that turn runs without the `hird` server. The worker's transcript says so, and its
+parent gets a notice that the worker cannot message, wait or spawn until the turn ends. HIRD
+lets Codex unload the thread when the turn ends, so the next resume attaches the server again
+([05](05-threads.md#a-codex-daemon-that-restarts-mid-turn-p712)).
+
 Threads started **outside** HIRD do not have the server unless the user adds it to that
 harness's own configuration; settings offers to do that per provider instance. Such a thread
 has a mailbox like any other, so a message addressed to it is never lost — but it is
@@ -1357,7 +1438,7 @@ agent as a pill ([07 UI](07-ui.md#agent-messages-in-the-transcript)).
 
 | Family | Calls | Read from |
 | --- | --- | --- |
-| HIRD mesh (`hird` MCP server, either harness) | `spawn_thread` → spawn; `send_message` → message; `wait`; `read_thread` → read; `stop_thread`, `stop_all` → stop; `notify_when_done` → notify; `list_threads`, `find_thread` → list | The arguments (addresses), and the result text `hirdd` itself wrote: "Delivered to …" / "Queued for … — why" / "Failed: … — why" and "Message id: …"; "Started …" and "Address: …"; a wait's "--- result from L (address A, id M):" blocks, "… (A) is done.", "Nothing yet after N seconds". |
+| HIRD mesh (`hird` MCP server, either harness) | `spawn_thread` → spawn; `send_message` → message; `wait`; `read_thread` → read; `stop_thread`, `stop_all` → stop; `notify_when_done` → notify; `list_threads`, `find_thread`, `search_threads` → list | The arguments (addresses), and the result text `hirdd` itself wrote: "Delivered to …" / "Queued for … — why" / "Failed: … — why" and "Message id: …"; "Started …" and "Address: …"; a wait's "--- result from L (address A, id M):" blocks, "… (A) is done.", "Nothing yet after N seconds". |
 | Claude Code | `Agent` (formerly `Task`) → spawn; `SendMessage` → message (or resume); `TaskStop` of an agent → stop; `SubagentHandback` → message to its parent | The input; the JSON result (`success`, `message`, `resumedAgentId`, `pin`); the SDK's `tool_use_result` (`status`, `agentId`, `content`). |
 | Codex | `collabAgentToolCall` items: `spawnAgent` → spawn; `sendInput`, `sendMessage`, `followupTask` → message; `resumeAgent` → resume; `wait`; `closeAgent`, `interruptAgent` → stop; `listAgents` → list | `receiverThreadIds`, `prompt`, `model`, `reasoningEffort`, and `agentsStates` (status and message per agent). |
 

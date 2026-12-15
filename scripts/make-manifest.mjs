@@ -7,6 +7,7 @@
 //        installer=dist/release/hird-setup.exe app=dist/release/hird.exe \
 //        daemon=dist/release/hirdd.mjs daemon-mcp=dist/release/hirdd-mcp.mjs \
 //        android=dist/release/hird-android-0.1.0-build.1005.apk \
+//        browser-extension=dist/release/hird-browser-extension-0.1.0-1005.zip \
 //        hub-linux-x86_64=dist/release/hird-hub-linux-x86_64 \
 //        desktop-linux-x86_64=dist/release/hird-linux-x86_64.tar.gz
 //
@@ -23,7 +24,7 @@ import { fileURLToPath } from "node:url";
 export const SCHEMA = 1;
 
 /** The components a release may hold. */
-export const COMPONENTS = ["installer", "app", "daemon", "daemon-mcp", "android", "hub-linux-x86_64", "desktop-linux-x86_64", "runtime-windows-x86_64"];
+export const COMPONENTS = ["installer", "app", "daemon", "daemon-mcp", "android", "browser-extension", "hub-linux-x86_64", "desktop-linux-x86_64", "runtime-windows-x86_64"];
 
 /** A release asset name GitHub keeps as it is (no renaming, nothing to escape in a URL). */
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;

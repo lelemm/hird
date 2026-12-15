@@ -1,6 +1,7 @@
 # Makes a GitHub release of HIRD (D136, docs/install.md#releases): the Windows installer, the
-# binaries (hird.exe, hird-hub-linux-x86_64, hirdd.mjs, hirdd-mcp.mjs), the Android app (hird-android-…apk, signed with
-# the release key in the ANDROID_* secrets) and manifest.json, which the in-app updater reads. The repository is public, so releases are readable without a token.
+# binaries, the Linux desktop archive, the Windows runtime, the browser extension zip, the
+# Android APK (signed with the release key in the ANDROID_* secrets) and manifest.json, which
+# the in-app updater reads. The repository is public, so releases are readable without a token.
 #
 # Build ids (D135): every artefact of one release carries `<version>+<id>` with
 # id = RELEASE_BASE + the workflow's run number. CI ids are the release ids; local builds
@@ -61,11 +62,14 @@ jobs:
           [[ $build =~ ^[0-9]+$ ]] || exit 1
           echo "HIRD_BUILD_ID=$build" >> "$GITHUB_ENV"
 
-      - name: Linux desktop audio dependency
+      - name: Linux desktop native build dependencies
         if: matrix.suite == 'rust'
         run: |
+          # Nothing is installed from packages.microsoft.com, and its signature or 403 errors
+          # have failed apt-get update on hosted runners: drop that source first.
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev
+          sudo apt-get install -y --no-install-recommends libasound2-dev cmake ninja-build
 
       - name: Rust toolchain
         id: rust
@@ -115,7 +119,7 @@ jobs:
         run: cargo test --workspace --locked
 
   build:
-    name: Build hird.exe and hirdd (Linux)
+    name: Build hird.exe, hirdd and the browser extension (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
@@ -169,8 +173,11 @@ jobs:
         shell: bash
         run: |
           set -eu
+          # Nothing is installed from packages.microsoft.com, and its signature or 403 errors
+          # have failed apt-get update on hosted runners: drop that source first.
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 libarchive-tools
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 libarchive-tools cmake ninja-build
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add x86_64-pc-windows-gnu
@@ -208,6 +215,11 @@ jobs:
           HIRD_BUILD_ID: ${{ steps.id.outputs.build }}
         run: scripts/build-windows.sh
 
+      - name: Build the browser extension
+        env:
+          HIRD_BUILD_ID: ${{ steps.id.outputs.build }}
+        run: node scripts/build-extension.mjs
+
       - name: Collect the build
         shell: bash
         run: |
@@ -216,6 +228,7 @@ jobs:
           mkdir -p dist/stage
           cp dist/windows/hird.exe dist/windows/hird.ico dist/windows/build-id dist/windows/hirdd.mjs dist/stage/
           cp daemon/dist/hirdd-mcp.mjs dist/stage/
+          cp "dist/extension/hird-browser-extension-${{ steps.id.outputs.version }}-${{ steps.id.outputs.build }}.zip" dist/stage/
           sh scripts/stage-windows-runtime.sh dist/stage
           sh scripts/stage-windows-software-gl.sh dist/stage
           x86_64-w64-mingw32-objdump -p dist/stage/hird.exe > dist/hird-pe.txt
@@ -297,10 +310,13 @@ jobs:
           npm ci
           npm run build
 
-      - name: Linux desktop audio dependency
+      - name: Linux desktop native build dependencies
         run: |
+          # Nothing is installed from packages.microsoft.com, and its signature or 403 errors
+          # have failed apt-get update on hosted runners: drop that source first.
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev
+          sudo apt-get install -y --no-install-recommends libasound2-dev cmake ninja-build
 
       - name: Build and package the desktop window
         env:
@@ -406,6 +422,14 @@ jobs:
             android/**/*.gradle.kts
             android/gradle/wrapper/gradle-wrapper.properties
 
+      - name: Android native build dependencies
+        run: |
+          # Nothing is installed from packages.microsoft.com, and its signature or 403 errors
+          # have failed apt-get update on hosted runners: drop that source first.
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build
+
       # The runner image has the SDK and sdkmanager; the exact NDK and platform are added.
       - name: Android SDK and NDK
         shell: bash
@@ -414,6 +438,7 @@ jobs:
           sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
           yes | "$sdkmanager" --licenses >/dev/null || true
           "$sdkmanager" --install "ndk;$NDK_VERSION" "platforms;android-36" "build-tools;36.0.0" >/dev/null
+          # opusic-sys uses the NDK CMake toolchain through this variable.
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
 
@@ -546,11 +571,13 @@ jobs:
           tar -czf dist/release/hird-runtime-windows-x86_64.tar.gz -C dist/stage/runtime .
           apk="dist/release/hird-android-$VERSION-build.$BUILD.apk"
           cp "dist/android/hird-android-$VERSION-build.$BUILD.apk" "$apk"
+          extension="hird-browser-extension-$VERSION-$BUILD.zip"
+          cp "dist/stage/$extension" dist/release/
           node scripts/make-manifest.mjs --version "$VERSION" --build "$BUILD" --tag "$TAG" \
             --repo "$GITHUB_REPOSITORY" --out dist/release/manifest.json \
             "installer=$setup" app=dist/release/hird.exe \
             daemon=dist/release/hirdd.mjs daemon-mcp=dist/release/hirdd-mcp.mjs \
-            "android=$apk" hub-linux-x86_64=dist/release/hird-hub-linux-x86_64 \
+            "android=$apk" "browser-extension=dist/release/$extension" hub-linux-x86_64=dist/release/hird-hub-linux-x86_64 \
             runtime-windows-x86_64=dist/release/hird-runtime-windows-x86_64.tar.gz \
             desktop-linux-x86_64=dist/release/hird-linux-x86_64.tar.gz
           cat dist/release/manifest.json
@@ -567,6 +594,7 @@ jobs:
         run: |
           set -eu
           notes="HIRD $VERSION+$BUILD. Install with hird-setup.exe. The headless Linux hub is hird-hub-linux-x86_64. The Linux desktop window is hird-linux-x86_64.tar.gz. The Android app is hird-android-$VERSION-build.$BUILD.apk; it attaches only to a hub of this same build. manifest.json lists every file with its SHA-256."
+          notes+=" [Install or update the Chrome/Edge extension](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/install.md#browser-extension) with hird-browser-extension-$VERSION-$BUILD.zip."
           gh release create "$TAG" dist/release/* \
             --target "$GITHUB_SHA" \
             --title "HIRD $VERSION+$BUILD" \

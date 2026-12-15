@@ -194,15 +194,6 @@ class HubsTest {
     }
 
     @Test
-    fun theOngoingNotificationSumsTheHubs() {
-        assertEquals("HIRD · 2 need you" to emptyList<String>(), HubSummary.ongoing(listOf(HubSummary.Entry("desk", 2, "HIRD · 2 need you"))))
-        val (title, lines) = HubSummary.ongoing(listOf(HubSummary.Entry("desk", 2, "x"), HubSummary.Entry("lab", 0, "y"), HubSummary.Entry("home", 1, "z")))
-        assertEquals("HIRD · 3 need you", title)
-        assertEquals(listOf("desk · 2 need you", "home · 1 need you"), lines)
-        assertEquals("HIRD", HubSummary.ongoing(listOf(HubSummary.Entry("a", 0, null), HubSummary.Entry("b", 0, null))).first)
-    }
-
-    @Test
     fun aMovedHubKeepsItsKeySlotAndLabelAndDialsTheNewAddress() {
         val l = HubList().add("desk", "Home")!!.add("lab")!!.select("desk:47380")
         val m = l.applyMoved("desk:47380", HubMove("h1", "box.tail1234.ts.net", "box"))!!

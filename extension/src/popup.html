@@ -1,0 +1,30 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>HIRD</title>
+<style>
+  body { font: 13px system-ui, sans-serif; margin: 0; padding: 12px; width: 300px; color: #1f2328; }
+  h1 { font-size: 14px; margin: 0 0 8px; }
+  p { margin: 6px 0; }
+  .state { font-weight: 600; }
+  .muted { color: #59636e; }
+  input { width: 100%; box-sizing: border-box; padding: 6px; font: 12px ui-monospace, monospace; margin: 6px 0; }
+  button { padding: 5px 10px; margin-right: 6px; }
+  #error { color: #b3261e; }
+  [hidden] { display: none; }
+</style></head>
+<body>
+  <h1>HIRD browser bridge</h1>
+  <p>Status: <span id="state" class="state">…</span></p>
+  <p id="detail" class="muted"></p>
+  <div id="pair">
+    <p class="muted">In HIRD, choose <b>Pair a browser profile</b> for this machine, then paste the code here. Only this profile is paired.</p>
+    <input id="code" placeholder="hird:12345:…" autocomplete="off" spellcheck="false">
+    <button id="go">Pair</button>
+  </div>
+  <div id="paired" hidden>
+    <p class="muted">While HIRD uses this profile, the browser shows a bar saying this extension started debugging it. Cancel on that bar stops it.</p>
+    <button id="forget">Forget this pairing</button>
+  </div>
+  <p id="error"></p>
+  <p class="muted" id="version"></p>
+  <script src="popup.js"></script>
+</body></html>

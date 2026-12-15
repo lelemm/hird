@@ -106,6 +106,7 @@ fn a_file_and_a_clipboard_image_reach_the_fake_provider_through_the_real_hub() {
         .env("HIRD_FAKE_PROVIDER", "1")
         .env("HIRD_CODEX_PROVIDER", "0")
         .env("HIRD_CLAUDE_PROVIDER", "0")
+        .env("HIRD_AGY_PROVIDER", "0")
         .env("HIRD_HOME", var("home").join(".hird"))
         .env("HIRD_SOCKET", var("d.sock"))
         .env("HIRD_IDLE_TIMEOUT_MS", "5000")

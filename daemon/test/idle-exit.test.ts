@@ -15,6 +15,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { codexProviderFactory } from "../src/providers/codex/index.js";
 import { FakeCodex } from "./fixtures/codex/fake-codex.js";
+import { TextSearch } from "../src/search/service.js";
 import { readLoadReport } from "../src/session/daemon.js";
 import { encodeMessageFrame } from "../src/protocol/frame.js";
 import { encodeMessage } from "../src/protocol/rpc.js";
@@ -67,6 +68,7 @@ class Served {
         HIRD_FAKE_PROVIDER: "1",
         HIRD_CODEX_PROVIDER: "0",
         HIRD_CLAUDE_PROVIDER: "0",
+        HIRD_AGY_PROVIDER: "0",
         HIRD_IDLE_TIMEOUT_MS: String(idleMs),
         TMPDIR: path.join(home, "tmp"),
         ...extraEnv,
@@ -206,6 +208,9 @@ describe("Native daemon idle exit", { concurrency: 3 }, () => {
   test("handshake grace, attached host, and idle exit after disconnect", async () => {
     await withServed(async (s) => {
       const c = await TestClient.connect(s.socket);
+      // The bridge can be connected but still waiting to forward its first bytes.
+      await sleep(IDLE_MS + 300);
+      assert.ok(s.alive, "handshake grace starts before the first frame");
       c.sendRaw(encodeMessageFrame(encodeMessage({ type: "request", id: 0, method: "daemon/status", params: {} })));
       await until(() => c.messages.length > 0, "the frozen-core answer");
       // The idle period passes while the connection has not initialized; it is within its grace.
@@ -312,6 +317,18 @@ describe("Native daemon idle exit", { concurrency: 3 }, () => {
 });
 
 // ── In process: what the stop path waits for ─────────────────────────────────────────────
+
+test("idle exit: startup that outlasts the idle period still reaches ready", async (t) => {
+  const home = tmpHome("yidle-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  // Like a slow PowerShell probe, this runs after mesh recovery emits activity.
+  const probe = t.mock.method(TextSearch.prototype, "start", async () => sleep(200));
+  const d = await startDaemon(home, { idleTimeoutMs: 50, searchBundle: BUNDLE });
+  t.after(() => d.stop("test"));
+  assert.equal(probe.mock.callCount(), 1);
+  assert.equal(d.isStopping, false, "startup does not spend the idle period");
+  await until(() => d.isStopping, "idle exit after readiness");
+});
 
 test("idle exit: a provider that never finishes disposing releases the home without a clean seal", async (t) => {
   const home = tmpHome("yidle-");

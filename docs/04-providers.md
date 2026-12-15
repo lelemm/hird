@@ -1,6 +1,6 @@
 # 04 — Providers
 
-A **provider kind** is a harness HIRD can drive (`codex`, `claude`). A **provider instance** is
+A **provider kind** is a harness HIRD can drive (`codex`, `claude`, `agy`). A **provider instance** is
 one configured endpoint of that kind on a target. Providers run inside `hirdd`; the Rust side
 sees them only through the contract below.
 
@@ -114,6 +114,7 @@ separate directory.
 | --- | --- |
 | `codex` | The Codex daemon. **1.** use the one that is running → **2.** otherwise start it, then use it. |
 | `claude` | The Claude Agent SDK. (A daemon backend is a reserved slot; see [below](#daemon-backend-reserved).) |
+| `agy` | Antigravity CLI over ACP (`agy acp --process-per-session`, backend `acp`). |
 
 Rules:
 
@@ -126,8 +127,45 @@ Rules:
   when the instance or process sets it, else the first found on `PATH`, in `~/.local/bin`, or
   in `$CODEX_HOME/packages/standalone/current/bin` — where Codex's installer puts it, and which
   a non-login `PATH` leaves out; a folder found off `PATH` is added to the end of the `PATH` it
-  runs with (P130). `hirdd` **starts** the daemon; it never stops,
-  restarts, or updates it — those can interrupt work that is not HIRD's.
+  runs with (P130). `hirdd` **starts** the daemon by itself; it stops, restarts or updates
+  one only on the user's explicit action, after showing what would be interrupted (invariant
+  11, P13 as amended by P633) — those can interrupt work that is not HIRD's.
+- **Proposed (P633), built — harness maintenance on the user's click.** An instance whose
+  adapter names the harness's own commands reports the capabilities `harnessSignIn`,
+  `harnessUpdate` and `harnessDaemonRestart`, with `ProviderDescriptor.maintenance`
+  (`updateAvailable`, `cliVersion`, `daemonPackage`, `updateParts`, `daemonRunning`,
+  `daemonInstalled`, `installHint`). A client runs one with
+  `providerInstance/maintain` (`opId`, `instance`, `action`, `confirmed`), inside the operation
+  log: a repeated id answers the first outcome and runs nothing. The commands, verified on
+  codex-cli 0.172.0 and Claude Code 2.1.332
+  ([research](research/harness-surfaces.md#harness-maintenance-sign-in-update-daemon-restart-verified-2026-12-12-p633)):
+
+  | Action | Codex | Claude Code |
+  | --- | --- | --- |
+  | `signIn` | `codex login --device-auth` (address and one-time code) | `claude auth login` (address; the code the page shows comes back through `providerInstance/signInCode`) |
+  | `update` | Two recorded steps (P674): `codex update` (the CLI), then `codex app-server daemon update --yes` (the daemon's package; it may interrupt running work), each only when `latest_version` in `$CODEX_HOME/version.json` is newer than that part (both when it is unknown); never `--from-cli` | `claude update`, one step; no version is known beforehand (P675) |
+  | `restartDaemon` | `codex app-server daemon restart`, offered when `codex app-server daemon version` says the managed package is newer than the running server (P674) | — (no daemon) |
+
+  They run under the instance's environment (its `CODEX_HOME` / `CLAUDE_CONFIG_DIR`), with the
+  executable the instance already uses and arguments HIRD builds. An instance with an explicit
+  socket is connect-only and offers none. The descriptor's `maintenance.updateParts` says what
+  an update would change (part, command, from → to); empty, nothing is offered. `update` and
+  `restartDaemon` answer `needsConfirmation` — the steps, and when one may interrupt work (a
+  restart, a daemon package update) every turn it would interrupt (threads of the same store
+  with a running turn in HIRD or known to be in use elsewhere) — until the request carries
+  `confirmed`, sent with a new operation id; a confirmed request whose plan has a step that was
+  not shown asks again. The steps run in order, each recorded in `steps`; one that does not
+  finish well leaves the rest `notStarted`. A command that exits 0 is `done`,
+  one that exits otherwise `failed` (with its last lines); one cut off by its time limit (10
+  minutes for an update, 2 for a restart) is `uncertain` and is never re-sent. A sign-in answers
+  `signInStarted` once its address is printed and goes on until the user finishes it in the
+  browser (15 minutes at most); its end is announced with `providerInstance/maintenance`. After
+  every command the instance is probed again; after a step that finished well the adapter first
+  finds its executable again (Claude Code's launcher may now point at another version), for new
+  queries only. A pending sign-in ends with `hirdd`, and a second request while one is starting
+  shares it. Nothing here runs by itself, from a schedule, a
+  timer or an agent's call; the `hird` MCP tools have none of it. **HIRD never installs a
+  harness:** *not installed* stays a status with `installHint`.
 - On Windows, discovery also checks per-user npm and WinGet locations and the Codex and
   Claude desktop applications' bundled CLIs. An existing native Codex daemon is reached
   through `codex app-server proxy` over its control socket. A desktop CLI without the full
@@ -330,6 +368,7 @@ pub enum Capability {
     TokenUsage,
     ContextUsage,        // how full the context window is
     RateLimits,          // reports its account and plan rate limits (D161)
+    LimitReached,        // says a turn ended on the usage limit, and when it resets (P630)
     ModelList,           // can enumerate models
 
     // ── Working with other agents ───────────────────────────────────────────
@@ -381,6 +420,7 @@ providers declare it. How each harness is given the server is the provider's bus
 | --- | --- | --- |
 | Codex | An MCP server entry in that thread's configuration, launching the `hirdd mcp` bridge | `developerInstructions` on `thread/start` |
 | Claude Code | An in-process MCP server (`type: "sdk"`) on that thread's `query()` | an appended system prompt |
+| Antigravity (`agy`) | A stdio entry in `mcpServers` on `session/new`, `session/resume`, and `session/fork`, launching the `hirdd mcp` bridge | `_meta.antigravity.systemPrompt.append` on session open |
 
 A provider must also be able to **start a turn from a message that did not come from the
 user** — that is how an incoming agent message wakes an idle thread. Both can: it is an
@@ -471,7 +511,13 @@ harness's names as before.
 | --- | --- | --- |
 | Claude Code | `plan` "Plan only" → `readOnly`; `default` "Ask before acting", `dontAsk` "Don't ask" → `ask`; `acceptEdits` "Accept edits", `auto` "Auto" → `auto`; `bypassPermissions` "Bypass permissions" → `fullAccess` | `PermissionMode` in the Agent SDK's `sdk.d.ts` 0.3.329: "'default' - Standard behavior, prompts for dangerous operations. 'acceptEdits' - Auto-accept file edit operations. 'bypassPermissions' - Bypass all permission checks … 'plan' - Planning mode, no actual tool execution. 'dontAsk' - Don't prompt for permissions, deny if not pre-approved. 'auto' - Use a model classifier to approve/deny permission prompts." The bundled Claude Code 2.1.329 `--help` lists the same `--permission-mode` choices (`manual` is its alias for `default`). `dontAsk` never acts on anything the user has not allowed, so it is `ask`, not `fullAccess`. |
 | Codex | `codex:read-only` "Read only" → `ask`; `codex:auto` "Auto" → `auto`; `codex:full-access` "Full access" → `fullAccess` | codex-cli 0.172.0: `--sandbox` takes `read-only`, `workspace-write`, `danger-full-access`; `--ask-for-approval` `on-request`, `never`. Its preset texts: Read Only "Codex can read files in the current workspace. Approval is required to edit files or access the internet." (it asks: `ask`, not `readOnly`); Auto "Codex can read and edit files in the current workspace, and run commands. Approval is required to access the internet or edit other files."; Full Access "Codex can edit files outside this workspace and access the internet without asking for approval." Codex's *Approve for me* (auto-review) is not offered by `hirdd`. |
+| Antigravity (`agy`) | `plan` "Plan" → `readOnly`; `default` "Default" → `ask`; `accept-edits` "Accept edits" → `auto` (`edits`); `auto` "Auto" → `auto` (`judged`) | `agy acp` 1.5.30 `session/new` `modes.availableModes` / `configOptions[id="mode"]`: read at runtime; `auto` is offered only when OS sandbox and account allow it. `agy acp` has no per-session `fullAccess` mode. |
 | Fake | `fake-ask` → `ask`; `fake-auto` → `auto`; or whatever `FAKE_MODES` says | — |
+
+A project's default tier (P628, Proposed) uses the same declarations: a draft in the project
+starts in a mode of that tier chosen by `autonomy` (P649): in `auto` the highest the provider
+declares (Claude Code's classifier *Auto*; the owner's decision, 2026-12-12), in `ask` the
+lowest (*Ask before acting*; still Proposed) ([07](07-ui.md#projects)).
 
 Codex has no `readOnly` tier: a parent in Claude Code's Plan only gets a Codex worker in Codex's
 default mode, with a note, as before ([10](10-agent-mesh.md#the-workers-permission-mode)).
@@ -619,7 +665,9 @@ The **account key** is `<kind>:` and the first 16 hex digits of a SHA-256 over t
 harness's own account identifiers, so the same account is one key on every target and the
 identifiers never leave in clear. The email travels to the window for the tooltip only and is
 never logged. A window is `{ id, label, scope?, usedPercent, resetsAt?, windowMinutes? }`, in
-whole percent; nothing names a model except a scope the harness labels itself.
+whole percent; nothing names a model except a scope the harness labels itself. `100` means used
+up: only a harness value of 100 % or more becomes 100, and 99.6 % is 99, so a window not quite
+used up is never read as exhausted when HIRD picks the reset to resume at (P630).
 
 | Harness | Account | Windows | When read |
 | --- | --- | --- | --- |
@@ -630,6 +678,25 @@ whole percent; nothing names a model except a scope the harness labels itself.
 No polling: `hirdd` reads a harness again only when asked to refresh, and at most every five
 minutes per instance; the window asks only while it shows the panel
 ([07](07-ui.md#the-rate-limit-panel)).
+
+#### A turn ended by the limit
+
+***Proposed** (P630); built.* A provider reports **`limitReached`** when its harness tells a turn
+that the account's usage limit ended apart from every other failure. Its `turnCompleted` then
+carries `limit: { resetsAt }`, the reset as the harness reported it, or no time when it did not
+say. Verified in [harness surfaces](research/harness-surfaces.md#a-turn-ended-by-the-usage-limit-verified-2026-12-12-p630):
+
+| Harness | The ending says "limit" | The reset |
+| --- | --- | --- |
+| Codex | `Turn.error.codexErrorInfo` (or the turn's final `error` notification) is `usageLimitExceeded`; `rateLimitExceeded` and the spend limits are not this. | The latest future `resetsAt` among the windows at 100 % (`account/rateLimits/updated` just before the ending). |
+| Claude Code | A main-thread assistant message has `error: "rate_limit"`. | The `resetsAt` of the last `rejected` `rate_limit_event`; else a window at 100 %. |
+| Fake | `/fake limit [seconds]` (off with `FAKE_LIMIT=0`). | Now plus the seconds given; none without. |
+
+What `hirdd` does with it is the instance's **When the limit is reached**
+(`ProviderInstanceConfig.onLimit`, [07](07-ui.md#providers-per-target)): with `resumeAtReset`,
+a thread whose turn stopped on the limit gets one wake at the reset
+([10](10-agent-mesh.md#scheduled-wakes)); with no reset time, it gets a warning saying HIRD will
+not resume it by itself.
 
 ### Fast mode is a model capability
 
@@ -774,6 +841,16 @@ Facts that shape the adapter:
   is why HIRD keeps [its own journal](03-protocol.md#journal-and-replay).
 - **A thread with no subscribers may be unloaded once idle.** `hirdd` stays subscribed to every
   thread with a running turn, whether or not a UI is attached.
+- **`thread/resume` of a thread the daemon already has loaded rejoins it** and does not apply
+  the request's `config` (Codex's own schema says so for a running thread; observed for the
+  `mcp_servers.hird` entry on codex-cli 0.177.4). Per-thread configuration takes effect only on
+  a resume that loads the thread.
+- **A daemon that restarts mid-turn continues the turn by itself** (codex-cli 0.177.4, observed
+  2026-12-12 after its self-update): the running turn ends *interrupted*, and a new turn starts
+  at once with `turn_trigger: daemon_recovery` in the rollout and, on the wire, `Turn.rootTurnId`
+  naming the interrupted turn. It runs on the thread's saved configuration, so the per-thread
+  HIRD MCP servers are gone from it. HIRD keeps such a turn as its own and attaches the tools
+  again when it ends ([P712](05-threads.md#a-codex-daemon-that-restarts-mid-turn-p712)).
 - **Requests go to every subscribed connection; the first answer wins.** A request can also be
   cleared by a turn ending. See [request states](03-protocol.md#request-states).
 - **`thread/list` filters by default.** With no source filter it returns interactive sessions
@@ -893,7 +970,7 @@ codex-cli 0.172.0 (the `--experimental` schema; `rust-v0.172.0`
   tail into the thread as user messages when the session ends; those arrive as ordinary items.
 - **End.** `voiceCall/end` → `thread/realtime/stop`; `thread/realtime/closed` (or 4 s) ends the
   call. `thread/realtime/error`, a close for another reason, the Codex connection dropping, or
-  the host connection dropping end it too. The Codex daemon is never stopped (invariant 11).
+  the host connection dropping end it too. The call never stops the Codex daemon (invariant 11).
 - **Caveats.** EXPERIMENTAL and changing between releases. The realtime model's audio is billed
   to the user's Codex plan or key. A target whose Codex config sets `realtime.type =
   "transcription"` refuses the call with Codex's words.

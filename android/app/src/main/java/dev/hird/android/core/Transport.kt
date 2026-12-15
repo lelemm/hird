@@ -25,6 +25,8 @@ interface FrameTransport {
  * order, and are handed over once the handle exists.
  */
 class NativeTransport(private val config: String) : FrameTransport {
+    internal var onDesktopTile: (DesktopTile) -> Unit = {}
+    internal var onCastTile: (DesktopTile) -> Unit = {}
     private var handle = 0L // writer thread only
     @Volatile private var running = false
     private val writer = Executors.newSingleThreadExecutor { r -> Thread(r, "hird-commands").apply { isDaemon = true } }
@@ -47,7 +49,11 @@ class NativeTransport(private val config: String) : FrameTransport {
                         onStatus("The controller stopped: ${e.message}"); break
                     } ?: continue
                     if (first) { onStatus(null); first = false }
-                    onFrame(frame)
+                    if (frame == "{\"desktopTile\":true}") {
+                        NativeController.desktopTile(h)?.let { onDesktopTile(DesktopTile(it)) }
+                    } else if (frame == "{\"castTile\":true}") {
+                        NativeController.castTile(h)?.let { onCastTile(DesktopTile(it)) }
+                    } else onFrame(frame)
                 }
             }, "hird-frames").apply { isDaemon = true; start() }
         }

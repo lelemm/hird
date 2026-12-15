@@ -11,13 +11,17 @@ use egui::{self, Color32, ColorImage, Painter, Pos2, Rect, TextureHandle, Textur
 pub(crate) enum Logo {
     Codex,
     Claude,
+    Agy,
 }
 
 /// Provider kind → logo and its own colour (`None`: the theme's text colour). Data, looked up
 /// — never a branch on the kind in UI code. A kind not listed falls back to its initial in a
 /// circle.
-pub(crate) const LOGOS: &[(&str, Logo, Option<Color32>)] =
-    &[("codex", Logo::Codex, None), ("claude", Logo::Claude, Some(Color32::from_rgb(0xD9, 0x77, 0x57)))];
+pub(crate) const LOGOS: &[(&str, Logo, Option<Color32>)] = &[
+    ("codex", Logo::Codex, None),
+    ("claude", Logo::Claude, Some(Color32::from_rgb(0xD9, 0x77, 0x57))),
+    ("agy", Logo::Agy, Some(Color32::from_rgb(0x1B, 0x96, 0x78))),
+];
 
 /// The logo for a provider kind, with its own colour if it has one.
 pub(crate) fn for_kind(kind: &str) -> Option<(Logo, Option<Color32>)> {
@@ -26,12 +30,14 @@ pub(crate) fn for_kind(kind: &str) -> Option<(Logo, Option<Color32>)> {
 
 const CODEX_SVG: &str = include_str!("../assets/logos/codex.svg");
 const CLAUDE_SVG: &str = include_str!("../assets/logos/claude.svg");
+const AGY_SVG: &str = include_str!("../assets/logos/agy.svg");
 
 /// The path data and the view box (width, height) of a logo.
 pub(crate) fn source(logo: Logo) -> (String, (f32, f32)) {
     let svg = match logo {
         Logo::Codex => CODEX_SVG,
         Logo::Claude => CLAUDE_SVG,
+        Logo::Agy => AGY_SVG,
     };
     let attr = |name: &str| -> &'static str {
         let key = format!(" {name}=\"");
@@ -120,8 +126,8 @@ mod tests {
     use crate::theme::Palette;
 
     #[test]
-    fn both_marks_rasterise_centred_and_inside() {
-        for logo in [Logo::Codex, Logo::Claude] {
+    fn all_marks_rasterise_centred_and_inside() {
+        for logo in [Logo::Codex, Logo::Claude, Logo::Agy] {
             let px = 64u32;
             let m = mask(logo, px);
             let covered = m.iter().filter(|a| **a > 128).count();
@@ -150,6 +156,7 @@ mod tests {
         assert_eq!(for_kind("codex").map(|x| x.1), Some(None), "Codex is drawn in the text colour");
         assert!(for_kind("gemini").is_none(), "unknown kinds fall back to an initial");
         let orange = for_kind("claude").and_then(|x| x.1).unwrap();
+        let agy = for_kind("agy").and_then(|x| x.1).unwrap();
         // Recorded, not enforced (D98: report rather than change the colour). An icon is a
         // graphical object: WCAG asks 3 : 1 of those.
         for p in [Palette::DARK, Palette::LIGHT] {
@@ -157,6 +164,9 @@ mod tests {
                 let r = crate::theme::contrast(orange, s);
                 eprintln!("claude orange on {} {name}: {r:.2}", if p.dark { "dark" } else { "light" });
                 assert!(r >= 2.5, "{name}: {r:.2}");
+                let r_agy = crate::theme::contrast(agy, s);
+                eprintln!("agy teal on {} {name}: {r_agy:.2}", if p.dark { "dark" } else { "light" });
+                assert!(r_agy >= 3.0, "agy {name}: {r_agy:.2}");
             }
         }
     }

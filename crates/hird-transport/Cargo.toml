@@ -15,5 +15,8 @@ sha2 = { version = "0.10", default-features = false }
 [dev-dependencies]
 tokio = { version = "1.43", default-features = false, features = ["process", "io-util", "rt", "macros", "time"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+hird-executable = { path = "../hird-executable" }
+
 [lints]
 workspace = true

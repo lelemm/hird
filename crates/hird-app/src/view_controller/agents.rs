@@ -15,7 +15,7 @@ fn row_id(row: &AgentRow) -> String {
     )
 }
 
-fn row(app: &HirdApp, row: &AgentRow, now: i64) -> Value {
+pub(super) fn row(app: &HirdApp, row: &AgentRow, now: i64) -> Value {
     let git = row.git.as_ref().map(|git| {
         let changes = [
             (git.added, "+"), (git.modified, "~"), (git.deleted, "−"),
@@ -132,6 +132,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, ctx: Option<&egui::Context
             "more": more, "firstHiddenId": first_hidden,
         })
     }).collect();
+    let totals = agents::RailTotals::new(&panel);
     let android_pills: Vec<_> = if app.ui.platform == hird_core::input::Platform::Android {
         (agents::PILL_LIMIT_MIN..=app.ui.pill_limit).map(|cap| {
         let pill = agents::activity_pill(&panel, cap);
@@ -140,7 +141,11 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, ctx: Option<&egui::Context
             .map(row_id);
         json!({
             "rowIds": pill.clusters.iter().flat_map(|group| group.rows.iter()).map(|row| row_id(row)).collect::<Vec<_>>(),
-            "cap": cap, "hidden": pill.more.hidden, "alive": pill.more.alive, "needsYou": pill.more.needs_you, "unseen": pill.more.unseen,
+            // Keep Android's activity filter for shortcuts. An existing overflow
+            // represents everyone without an icon, including read completions.
+            "cap": cap, "hidden": if pill.more.hidden > 0 { totals.total - pill.icons() } else { 0 },
+            "running": pill.more.running, "summary": totals.description(pill.more.alive),
+            "alive": pill.more.alive, "needsYou": pill.more.needs_you, "unseen": pill.more.unseen,
             "firstHiddenId": first_hidden,
         })
         }).collect()
@@ -194,6 +199,8 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, ctx: Option<&egui::Context
         "cardGroups": card_groups, "canMarkReadCard": can_mark_read_card,
         "siblings": siblings.iter().map(|r| row(app, r, now)).collect::<Vec<_>>(),
         "siblingsDocked": docked_section(&siblings, agents::SIBLINGS),
+        "aliveTotal": totals.alive, "runningTotal": totals.running, "railTotal": totals.total,
+        "condensedSummary": totals.description(totals.alive),
         "pills": pills, "pill": android_pill, "activityPills": android_pills, "pillLimit": app.ui.pill_limit, "compact": compact, "title": agents::RELATED_AGENTS,
         "budgetPill": panel.budget.as_ref().is_some_and(|b| b.exhausted).then_some(json!({
             "glyph": hird_core::design::icon::PAUSED, "tip": agents::BUDGET_PILL_TIP,
@@ -251,6 +258,10 @@ fn floating_worker_limit_projects_adaptive_android_variants() {
     let data = view(&app, &AttentionMap::compute(&app.client.state), None);
     let variants = data["activityPills"].as_array().unwrap();
     assert_eq!(variants.len(), 6);
+    assert_eq!(data["railTotal"], 30);
+    assert_eq!(variants[2]["hidden"], 27);
+    assert_eq!(variants[2]["alive"].as_u64().unwrap() + 3, data["aliveTotal"].as_u64().unwrap());
+    assert!(variants[2]["running"].as_u64().unwrap() > 0);
     for (i, variant) in variants.iter().enumerate() {
         assert_eq!(variant["cap"], i + 1);
         assert!(variant["rowIds"].as_array().unwrap().len() <= i + 1);

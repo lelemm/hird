@@ -18,6 +18,7 @@ use crate::diff::{FileStat, TurnTotals};
 use crate::attention::{AttentionMap, Mark, display};
 use crate::key::ThreadKey;
 use crate::state::AppState;
+use crate::transcript::Transcript;
 
 /// Runs longer than this fold into one summary line.
 pub const FOLD_AFTER: usize = 6;
@@ -93,15 +94,15 @@ impl Expansion {
         self.rest.insert((key.clone(), id.clone(), file));
     }
 
-    /// Toggle a turn's "show all". Closing it also closes the diffs opened one by one in that
-    /// turn, so the turn returns to its collapsed form.
+    /// Toggle a turn's "show all". Either way the diffs toggled one by one in that turn are
+    /// forgotten: "show all" opens every one, and closing it returns the turn to its collapsed
+    /// form. While it shows all, toggling one file hides it (and toggling it again shows it).
     pub fn toggle_turn(&mut self, key: &ThreadKey, turn: &TurnId, items: &[ItemId]) {
         let k = (key.clone(), turn.clone());
         if !self.turns.remove(&k) {
             self.turns.insert(k);
-        } else {
-            self.files.retain(|(tk, id, _)| tk != key || !items.contains(id));
         }
+        self.files.retain(|(tk, id, _)| tk != key || !items.contains(id));
     }
 
     /// Toggle a folded run.
@@ -169,9 +170,12 @@ pub struct ActivityLine {
 }
 
 impl ActivityLine {
-    /// Image tools, failed tools, hook problems and unknown items stay outside activity folds.
+    /// Visible thoughts, image tools, failed tools, hook problems and unknown items stay outside
+    /// activity folds: a thought always splits every activity grouper (a script group and a
+    /// `N steps` fold alike). A silent thought too short to show has no line at all.
     pub(crate) fn stays_visible(&self, item: &Item) -> bool {
         match &item.body {
+            ItemBody::Reasoning(_) => true,
             ItemBody::ToolCall(tool) => self.failed || image_tool(tool),
             ItemBody::Notice(notice) => matches!(notice.notice_kind, NoticeKind::Unknown(_))
                 || notice.details.as_ref().and_then(|details| details["hookEvent"].as_str()).is_some(),
@@ -250,7 +254,7 @@ pub enum Block {
         /// The file-change items of the turn.
         items: Vec<ItemId>,
     },
-    /// A long run, folded: "12 steps · 9 commands, 3 messages".
+    /// A long run, folded: "12 steps · 9 tools, 3 messages".
     Folded {
         /// The first item (the run's identity).
         first: ItemId,
@@ -262,6 +266,9 @@ pub enum Block {
         count: usize,
         /// Transcript index of the last item in the run.
         last_index: usize,
+        /// A run of one language's scripts (P752): the line reads "Ran 5 python scripts" after
+        /// the shell prompt mark, and its failures follow in the failed colour.
+        script: Option<ScriptGroup>,
     },
     /// A finished turn's work folded into one line (D156): "Worked for 26s ›". Made by
     /// [`crate::turns::collapse`], never by [`blocks`].
@@ -391,8 +398,15 @@ pub fn line_of(state: &AppState, map: &AttentionMap, key: &ThreadKey, index: usi
             (LineMark::Thought, text, false)
         }
         ItemBody::ToolCall(t) => {
-            let failed = item.status == ItemStatus::Failed || t.exit_code.is_some_and(|c| c != 0);
-            let mut text = plain(&t.title);
+            // Harness plumbing is hidden while it runs and on success (and so counts for no
+            // `N steps` or `Worked for`, P216); a failure shows normally.
+            if t.quiet && item.status != ItemStatus::Failed {
+                return None;
+            }
+            // `hirdd` decides failure per harness; a non-zero exit alone is not one.
+            let failed = item.status == ItemStatus::Failed;
+            let title = if in_progress { t.active_title.as_deref().unwrap_or(&t.title) } else { &t.title };
+            let mut text = plain(title);
             // A skill's instructions were loaded (the harness confirmed it): say which skill.
             if let Some(skill) = &t.skill {
                 text.push_str(&format!(" · {}", skill.name));
@@ -414,7 +428,7 @@ pub fn line_of(state: &AppState, map: &AttentionMap, key: &ThreadKey, index: usi
         }
         ItemBody::Notice(n) if n.notice_kind == NoticeKind::Interrupted => (LineMark::Interrupted, crate::message::one_line(&n.text), false),
         ItemBody::Notice(n) if n.notice_kind != NoticeKind::BudgetExhausted => {
-            (LineMark::Notice, crate::message::one_line(&n.text), n.notice_kind == NoticeKind::Error)
+            (LineMark::Notice, crate::message::one_line(notice_text(n)), n.notice_kind == NoticeKind::Error)
         }
         ItemBody::ProposedPlan(p) => (LineMark::Plan, format!("Plan v{} ready", p.revision), false),
         ItemBody::Plan(p) => {
@@ -521,7 +535,9 @@ pub fn mesh_line(state: &AppState, map: &AttentionMap, item: &Item) -> Option<Me
 /// Native image calls are identified even before their result arrives. Generic tools can
 /// return image previews too, regardless of kind or name.
 fn image_tool(tool: &hird_protocol::ToolCallItem) -> bool {
-    !tool.images.is_empty() || tool.tool == ToolKind::Image
+    // An incidental image (a browser action's `observe` frame) folds into its run.
+    tool.tool == ToolKind::Image || tool.images.iter().any(|image| !image.incidental)
+        || tool.name.as_deref().is_some_and(|name| matches!(name, "imageView" | "imageGeneration"))
         // Legacy normalized image calls may be replayed without the new kind.
         || (tool.tool == ToolKind::Other && matches!(tool.title.as_str(), "View image" | "Generate image"))
 }
@@ -534,16 +550,106 @@ pub fn file_stats(item: &Item) -> Option<Vec<FileStat>> {
     }
 }
 
+/// Consecutive scripts of one language fold into one line from this many on (P752; a lone
+/// script too, thoughts-split-groups).
+pub const SCRIPT_GROUP_MIN: usize = 1;
+
+/// A folded run of one language's scripts (P752): "Ran 5 python scripts · 2 failed".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptGroup {
+    /// `python`, `bash`, `node`… ([`crate::scripts::language`]).
+    pub language: &'static str,
+    /// How many scripts. A thought ends a group, so none lies between them.
+    pub scripts: usize,
+    /// How many of them failed.
+    pub failed: usize,
+    /// One is still running.
+    pub running: bool,
+}
+
+impl ScriptGroup {
+    /// "Running 3 python scripts", "Ran 3 python scripts".
+    pub fn text(&self) -> String {
+        let verb = if self.running { "Running" } else { "Ran" };
+        let noun = if self.scripts == 1 { "script" } else { "scripts" };
+        format!("{verb} {} {} {noun}", self.scripts, self.language)
+    }
+
+    /// "2 failed", drawn in the failed colour; `None` when none failed.
+    pub fn failures(&self) -> Option<String> {
+        (self.failed > 0).then(|| format!("{} failed", self.failed))
+    }
+
+    /// The whole line as one string (copy, accessibility).
+    pub fn plain(&self) -> String {
+        match self.failures() {
+            Some(f) => format!("{} · {f}", self.text()),
+            None => self.text(),
+        }
+    }
+}
+
+/// The language of a line that is an agent's shell command, for script groups.
+fn script_language(item: &Item, line: &ActivityLine) -> Option<&'static str> {
+    if line.call.is_some() || line.diff.is_some() {
+        return None;
+    }
+    let ItemBody::ToolCall(t) = &item.body else { return None };
+    if t.tool != ToolKind::Command || image_tool(t) || t.source.is_some() || t.workflow.is_some() || t.skill.is_some() {
+        return None;
+    }
+    let command = t.input.as_ref().and_then(|i| i.get("command")).and_then(|c| c.as_str()).unwrap_or(&t.title);
+    Some(crate::scripts::language(command))
+}
+
+/// A run split into its parts: lengths, each a script group (its language) or other lines.
+/// A group is [`SCRIPT_GROUP_MIN`] or more consecutive scripts of one language; any visible
+/// thought between two scripts splits them.
+fn script_parts(lines: &[ActivityLine], items: &[Item]) -> Vec<(usize, Option<&'static str>)> {
+    let lang = |i: usize| script_language(&items[lines[i].index], &lines[i]);
+    let mut parts = Vec::new();
+    let (mut i, mut plain) = (0, 0);
+    while i < lines.len() {
+        if let Some(language) = lang(i) {
+            let (mut j, mut end, mut n) = (i + 1, i + 1, 1);
+            while j < lines.len() {
+                match lang(j) {
+                    Some(l) if l == language => {
+                        n += 1;
+                        j += 1;
+                        end = j;
+                    }
+                    _ => break,
+                }
+            }
+            if n >= SCRIPT_GROUP_MIN {
+                if i > plain {
+                    parts.push((i - plain, None));
+                }
+                parts.push((end - i, Some(language)));
+                i = end;
+                plain = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if lines.len() > plain {
+        parts.push((lines.len() - plain, None));
+    }
+    parts
+}
+
 /// A turn that changed at least this many files ends with a summary line. (One file's own
 /// line already says everything the summary would.)
 pub const TURN_SUMMARY_FILES: usize = 2;
 
 fn fold_summary(lines: &[ActivityLine]) -> String {
-    let commands = lines.iter().filter(|l| l.mark == LineMark::Tool && l.call.is_none()).count();
+    let tools = lines.iter().filter(|l| l.mark == LineMark::Tool && l.call.is_none()).count();
     let messages = lines.iter().filter(|l| l.call.is_some() || matches!(l.mark, LineMark::Sent | LineMark::Received)).count();
     let mut parts = Vec::new();
-    if commands > 0 {
-        parts.push(format!("{commands} {}", if commands == 1 { "command" } else { "commands" }));
+    if tools > 0 {
+        parts.push(format!("{tools} {}", if tools == 1 { "tool" } else { "tools" }));
     }
     if messages > 0 {
         parts.push(format!("{messages} {}", if messages == 1 { "message" } else { "messages" }));
@@ -575,23 +681,27 @@ pub fn rebase_open_runs(state: &AppState, map: &AttentionMap, key: &ThreadKey, e
     }
 }
 
+/// An opened run's summary row: its text, whether it failed, the transcript index of its last
+/// item, and its script group.
+pub type OpenRun = (String, bool, usize, Option<ScriptGroup>);
+
 /// The summary rows that remain available for explicitly opened runs.
-pub fn open_runs(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &Expansion) -> BTreeMap<ItemId, (String, bool, usize)> {
+pub fn open_runs(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &Expansion) -> BTreeMap<ItemId, OpenRun> {
     open_runs_for_projection(state, map, key, expansion, false)
 }
 
 /// Build opened run summaries from the same projection as the displayed transcript.
 pub fn open_runs_for_projection(
     state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &Expansion, show_wakes: bool,
-) -> BTreeMap<ItemId, (String, bool, usize)> {
+) -> BTreeMap<ItemId, OpenRun> {
     if !expansion.runs.iter().any(|(thread, _)| thread == key) {
         return BTreeMap::new();
     }
     build_blocks(state, map, key, &Expansion::default(), show_wakes)
         .into_iter()
         .filter_map(|block| match block {
-            Block::Folded { first, text, failed, last_index, .. } if expansion.runs.contains(&(key.clone(), first.clone())) => {
-                Some((first, (text, failed, last_index)))
+            Block::Folded { first, text, failed, last_index, script, .. } if expansion.runs.contains(&(key.clone(), first.clone())) => {
+                Some((first, (text, failed, last_index, script)))
             }
             _ => None,
         })
@@ -622,42 +732,76 @@ fn build_blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion
         std::collections::HashSet::new()
     };
     let spawned = state.summary(key).is_some_and(|s| s.spawned_by.is_some());
+    let thread_cwd = state.summary(key).map(|s| s.cwd.as_str());
     let focus = state.focus_item.as_ref().filter(|(k, _)| k == key).map(|(_, id)| id);
     let mut out = Vec::new();
     let mut run: Vec<ActivityLine> = Vec::new();
-    let emit_run = |lines: Vec<ActivityLine>, out: &mut Vec<Block>, fold: bool| {
+    let emit_run = |lines: Vec<ActivityLine>, out: &mut Vec<Block>, fold: bool, script: Option<&'static str>| {
         let Some(first) = lines.first().map(|l| l.id.clone()) else { return };
         let opened = expansion.runs.contains(&(key.clone(), first.clone()))
             || lines.iter().any(|l| l.highlighted || l.expanded && l.mark != LineMark::Thought);
-        if fold && lines.len() > 1 && !opened {
+        // A script group folds even with one script (thoughts-split-groups), unless that one
+        // must stay in view (a failure is never muted) or was declined (a group cannot say so);
+        // other runs fold from two.
+        let lone_script = script.is_some() && lines.len() == 1 && {
+            let item = &t.items()[lines[0].index];
+            !lines[0].stays_visible(item) && item.status != ItemStatus::Declined
+        };
+        if fold && (lines.len() > 1 || lone_script) && !opened {
+            let script = script.map(|language| {
+                ScriptGroup {
+                    language,
+                    scripts: lines.len(),
+                    failed: lines.iter().filter(|l| l.failed).count(),
+                    running: lines.iter().any(|l| l.in_progress),
+                }
+            });
             out.push(Block::Folded {
-                text: fold_summary(&lines),
+                text: script.as_ref().map_or_else(|| fold_summary(&lines), ScriptGroup::text),
                 failed: lines.iter().any(|l| l.failed),
                 count: lines.len(),
                 last_index: lines.last().expect("nonempty activity run").index,
                 first,
+                script,
             });
         } else {
             out.push(Block::Run { lines });
         }
     };
-    let flush = |run: &mut Vec<ActivityLine>, out: &mut Vec<Block>| {
-        // Splitting a long run must keep its smaller groups folded, too.
-        let fold = run.len() > FOLD_AFTER;
-        if !run.iter().any(|line| line.stays_visible(&t.items()[line.index])) {
-            emit_run(std::mem::take(run), out, fold);
+    let emit_plain = |lines: Vec<ActivityLine>, out: &mut Vec<Block>, fold: bool| {
+        if !lines.iter().any(|line| line.stays_visible(&t.items()[line.index])) {
+            emit_run(lines, out, fold, None);
             return;
         }
         let mut group = Vec::new();
-        for line in std::mem::take(run) {
+        for line in lines {
             if line.stays_visible(&t.items()[line.index]) {
-                emit_run(std::mem::take(&mut group), out, fold);
+                emit_run(std::mem::take(&mut group), out, fold, None);
                 out.push(Block::Run { lines: vec![line] });
             } else {
                 group.push(line);
             }
         }
-        emit_run(group, out, fold);
+        emit_run(group, out, fold, None);
+    };
+    let flush = |run: &mut Vec<ActivityLine>, out: &mut Vec<Block>| {
+        let lines = std::mem::take(run);
+        // Consecutive scripts of one language always fold into one line, failures included
+        // (P752); a group counts as one line towards the run's length.
+        let parts = script_parts(&lines, t.items());
+        // A thought never folds, so it does not make the run longer.
+        let thoughts = lines.iter().filter(|l| l.mark == LineMark::Thought).count();
+        let units = parts.iter().map(|(n, script)| if script.is_some() { 1 } else { *n }).sum::<usize>() - thoughts;
+        // Splitting a long run must keep its smaller groups folded, too.
+        let fold = units > FOLD_AFTER;
+        let mut lines = lines.into_iter();
+        for (n, script) in parts {
+            let part: Vec<_> = lines.by_ref().take(n).collect();
+            match script {
+                Some(_) => emit_run(part, out, true, script),
+                None => emit_plain(part, out, fold),
+            }
+        }
     };
     let mut seen_prompt = false;
     // Mesh items that only echo an agent call's line.
@@ -684,6 +828,12 @@ fn build_blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion
             // A run never spans two turns, so a finished turn can fold on its own (D156).
             flush(&mut run, &mut out);
             turn = Some((item.turn_id.clone(), TurnTotals::default(), Vec::new()));
+        }
+        // A schedule's run opens with a divider (P627), whether or not wakes are shown.
+        if matches!(wake::entry(item), Some(Entry::ScheduleRun(_))) {
+            flush(&mut run, &mut out);
+            out.push(Block::Wake { index });
+            continue;
         }
         if show_wakes {
             match wake::entry(item) {
@@ -746,12 +896,15 @@ fn build_blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion
                                 items.push(item.id.clone());
                             }
                         }
-                        let expanded = all || (highlighted && n == 0) || expansion.files.contains(&(key.clone(), item.id.clone(), n));
+                        // While the turn shows all, a file toggled one by one is one the user
+                        // hid; otherwise it is one the user opened.
+                        let toggled = expansion.files.contains(&(key.clone(), item.id.clone(), n));
+                        let expanded = if all { !toggled } else { (highlighted && n == 0) || toggled };
                         run.push(ActivityLine {
                             index,
                             id: item.id.clone(),
                             mark: LineMark::Tool,
-                            text: f.title.clone(),
+                            text: relative_to(&f.title, thread_cwd),
                             failed: false,
                             in_progress: item.status == ItemStatus::InProgress,
                             expanded,
@@ -766,7 +919,7 @@ fn build_blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion
                     line.expanded = if line.mark == LineMark::Thought {
                         thought_text(item).is_some()
                     } else {
-                        holds(item, &line).is_some() && (line.highlighted || expansion.lines.contains(&entry))
+                        holds_with_cwd(Some(t), thread_cwd, item, &line).is_some() && (line.highlighted || expansion.lines.contains(&entry))
                     };
                     run.push(line);
                 }
@@ -810,19 +963,179 @@ fn normalized_detail(text: &str) -> String {
     plain(text).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A recorded shell command that conveys more than the tool's title.
-pub fn command_detail(tool: &hird_protocol::ToolCallItem) -> Option<&str> {
-    let command = tool.input.as_ref()?.get("command")?.as_str()?;
-    let title = tool.title.trim();
-    let title = title.strip_prefix("Ran ").or_else(|| title.strip_prefix("Running ")).unwrap_or(title);
-    let title = title.strip_prefix('`').and_then(|title| title.strip_suffix('`')).unwrap_or(title);
-    (tool.tool == ToolKind::Command && !command.trim().is_empty() && command.trim() != title).then_some(command)
+/// `text` without ANSI escape sequences (colours, cursor moves, window titles), for display
+/// only: the raw text is never altered.
+pub fn strip_ansi(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\u{1b}') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            // CSI: parameters, intermediates, then a final byte 0x40–0x7E.
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            // OSC: up to BEL or the string terminator `ESC \`.
+            Some(']') => {
+                while let Some(c) = chars.next() {
+                    if c == '\u{7}' {
+                        break;
+                    }
+                    if c == '\u{1b}' {
+                        if chars.peek() == Some(&'\\') {
+                            chars.next();
+                        }
+                        break;
+                    }
+                }
+            }
+            // Any other two-byte escape.
+            _ => {}
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
-/// Output to show below an ordinary tool row.
+fn one_space(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The next word of `s` and what follows it.
+fn next_word(s: &str) -> (&str, &str) {
+    let s = s.trim_start();
+    s.find(char::is_whitespace).map_or((s, ""), |i| s.split_at(i))
+}
+
+/// A command without the shell that wraps it: `/bin/bash -lc '…'`, `bash -c '…'`,
+/// `pwsh -Command …`, `powershell -Command …`, `cmd /c …`, with the outer quotes removed.
+fn unwrap_shell(command: &str) -> &str {
+    let command = command.trim();
+    let (first, mut rest) = next_word(command);
+    let base = first.rsplit(['/', '\\']).next().unwrap_or(first).to_ascii_lowercase();
+    let base = base.strip_suffix(".exe").unwrap_or(&base);
+    let found = match base {
+        "bash" | "sh" | "zsh" | "dash" => loop {
+            let (flag, after) = next_word(rest);
+            if !flag.starts_with('-') || flag.starts_with("--") {
+                break false;
+            }
+            rest = after;
+            if flag.contains('c') {
+                break true;
+            }
+        },
+        "pwsh" | "powershell" => loop {
+            let (flag, after) = next_word(rest);
+            if !flag.starts_with('-') {
+                break false;
+            }
+            rest = after;
+            if flag.eq_ignore_ascii_case("-command") || flag.eq_ignore_ascii_case("-c") {
+                break true;
+            }
+        },
+        "cmd" => {
+            let (flag, after) = next_word(rest);
+            rest = after;
+            flag.eq_ignore_ascii_case("/c")
+        }
+        _ => false,
+    };
+    if !found {
+        return command;
+    }
+    let rest = rest.trim();
+    for quote in ['\'', '"'] {
+        if let Some(inner) = rest.strip_prefix(quote).and_then(|r| r.strip_suffix(quote)) {
+            return inner;
+        }
+    }
+    rest
+}
+
+/// A title as a bare command: no `Ran `/`Running `, no backticks, no trailing ellipsis.
+fn title_command(title: &str) -> String {
+    let title = title.trim();
+    let title = title.strip_prefix("Ran ").or_else(|| title.strip_prefix("Running ")).unwrap_or(title);
+    one_space(&title.replace('`', "")).trim_end_matches('…').trim_end().to_owned()
+}
+
+/// A recorded shell command, only when it carries more than the tool's title says: the same
+/// command in `/bin/bash -lc '…'` or backticks is not worth opening a row for.
+pub fn command_detail(tool: &hird_protocol::ToolCallItem) -> Option<&str> {
+    if tool.tool != ToolKind::Command {
+        return None;
+    }
+    let recorded = tool.input.as_ref().and_then(|input| input.get("command").or_else(|| input.get("CommandLine"))).and_then(|c| c.as_str());
+    let Some(command) = recorded else {
+        // No recorded input: a title of several lines is the command itself, and the row
+        // shows it on one line only, so the open body keeps it whole.
+        return tool.title.trim().contains(['\n', '\r']).then_some(tool.title.as_str());
+    };
+    if command.trim().is_empty() {
+        return None;
+    }
+    // The open body shows the command without its `/bin/bash -lc '…'` wrapper (Show raw keeps it).
+    let unwrapped = unwrap_shell(command);
+    let bare = one_space(unwrapped);
+    let title = title_command(&tool.title);
+    (!bare.is_empty() && bare != title && !title.contains(&bare)).then_some(unwrapped)
+}
+
+/// A notice's words. A background command's start says only that: the command, cut short on
+/// one line, could not be read anyway, and the running commands list shows it. Older `hirdd`
+/// journaled the command after a colon.
+fn notice_text(n: &hird_protocol::NoticeItem) -> &str {
+    const STARTED: &str = "Started background command";
+    if n.notice_kind == NoticeKind::Info && n.text.starts_with(STARTED) && n.text[STARTED.len()..].starts_with(':') {
+        STARTED
+    } else {
+        &n.text
+    }
+}
+
+/// A file line's words with the thread's own folder dropped from its paths: a harness that
+/// writes absolute paths in its diff headers reads like one that writes relative ones.
+fn relative_to(title: &str, thread_cwd: Option<&str>) -> String {
+    match thread_cwd.map(|c| c.trim_end_matches(['/', '\\'])).filter(|c| !c.is_empty()) {
+        Some(cwd) => title.replace(&format!("{cwd}/"), "").replace(&format!("{cwd}\\"), ""),
+        None => title.to_owned(),
+    }
+}
+
+/// The working directory, only when it is not the thread's own: that one is not news.
+pub fn cwd_detail<'a>(tool: &'a hird_protocol::ToolCallItem, thread_cwd: Option<&str>) -> Option<&'a str> {
+    let cwd = tool.cwd.as_ref()?.as_str();
+    let normal = |p: &str| p.trim().replace('\\', "/").trim_end_matches('/').to_owned();
+    (!cwd.trim().is_empty() && thread_cwd.is_none_or(|t| normal(t) != normal(cwd))).then_some(cwd)
+}
+
+/// The text of a title or an output, to tell whether one only repeats the other: case,
+/// spacing, backticks, a leading verb and trailing punctuation do not count.
+fn echo_of(text: &str) -> String {
+    let flat = one_space(&text.replace('`', "")).to_lowercase();
+    let bare = ["ran ", "read ", "settled ", "stopped ", "listed "].iter().find_map(|v| flat.strip_prefix(v)).unwrap_or(&flat);
+    bare.trim_end_matches(['.', ':', '…', '!', ' ']).to_owned()
+}
+
+/// Output to show below an ordinary tool row: not a self-contained acknowledgement, not
+/// empty, and not just the title said again.
 pub fn tool_output_detail(tool: &hird_protocol::ToolCallItem) -> Option<&str> {
     let text = tool.output.trim();
-    (!text.is_empty() && text != tool.title.trim()).then_some(tool.output.as_str())
+    if tool.output_redundant || text.is_empty() || text == "Command exited with code 0." || echo_of(text) == echo_of(&tool.title) {
+        return None;
+    }
+    Some(tool.output.as_str())
 }
 
 pub const RAW_CALL: &str = "Raw call";
@@ -847,6 +1160,12 @@ pub fn has_raw_tool_payload(tool: &hird_protocol::ToolCallItem) -> bool {
 
 /// The disclosure label, only for steps with content beyond the collapsed row.
 pub fn holds(item: &Item, line: &ActivityLine) -> Option<String> {
+    holds_with_cwd(None, None, item, line)
+}
+
+/// As [`holds`], knowing the transcript (an agent call's live receipt) and the thread's own
+/// working directory (a tool's `cwd` that is the same one is not a detail).
+pub fn holds_with_cwd(transcript: Option<&Transcript>, thread_cwd: Option<&str>, item: &Item, line: &ActivityLine) -> Option<String> {
     if line.diff.is_some() {
         return Some("diff".into());
     }
@@ -855,16 +1174,34 @@ pub fn holds(item: &Item, line: &ActivityLine) -> Option<String> {
     }
     let has_details = match &item.body {
         ItemBody::ToolCall(tc) if line.call.is_some() => {
-            // Agent calls expose the receipt and the peer, task or result.
-            tc.agent_call.is_some()
+            // Agent calls expose the receipt, the peers, the task or the result, when the
+            // open body holds more than the line.
+            tc.agent_call.as_ref().zip(line.call.as_ref()).is_some_and(|(ac, call)| crate::agentcall::has_detail(transcript, tc, ac, call))
         }
         ItemBody::ToolCall(tc) => {
-            if let Some(output) = tool_output_detail(tc) {
-                let n = output.trim_end().lines().count();
-                return Some(if n == 1 { "1 line".into() } else { format!("{n} lines") });
+            let out = tool_output_detail(tc);
+            let has_other = command_detail(tc).is_some() || cwd_detail(tc, thread_cwd).is_some() || tc.output_truncated || !tc.images.is_empty();
+            if let Some(label) = tc.holds_label.as_deref().filter(|s| !s.trim().is_empty())
+                && (out.is_some() || has_other)
+            {
+                return Some(label.to_owned());
             }
-            command_detail(tc).is_some() || tc.cwd.as_ref().is_some_and(|cwd| !cwd.as_str().trim().is_empty())
-                || tc.output_truncated || !tc.images.is_empty()
+            if let Some(out) = out {
+                // Markdown is read, not counted: its source lines say nothing about its length.
+                if tc.output_format == Some(hird_protocol::ToolOutputFormat::Markdown) {
+                    return Some(GENERIC_HOLDS.into());
+                }
+                let n = out.trim_end().lines().count();
+                // One line is shown on hover only (`Details`); more is counted.
+                return Some(if tc.output_truncated {
+                    format!("{n}+ lines")
+                } else if n >= 2 {
+                    format!("{n} lines")
+                } else {
+                    GENERIC_HOLDS.into()
+                });
+            }
+            has_other
         }
         ItemBody::Notice(n) => notice_detail(n).is_some(),
         // Sent and received messages also show direction, peer details and receipt or time.
@@ -937,11 +1274,12 @@ pub fn expand_all(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansi
         }
     }
     let Some(t) = state.transcripts.get(key) else { return };
+    let thread_cwd = state.summary(key).map(|s| s.cwd.as_str());
     for b in blocks(state, map, key, expansion) {
         match b {
             Block::Run { lines } => {
                 for l in lines.into_iter().filter(|l| l.diff.is_none() && l.mark != LineMark::Thought
-                    && holds(&t.items()[l.index], l).is_some())
+                    && holds_with_cwd(Some(t), thread_cwd, &t.items()[l.index], l).is_some())
                 {
                     expansion.lines.insert((key.clone(), l.id));
                 }
@@ -967,6 +1305,31 @@ pub fn collapse_all(_state: &AppState, key: &ThreadKey, expansion: &mut Expansio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_output_holds_details_not_a_line_count() {
+        let it = wire_tool("i", "completed", serde_json::json!({ "tool": "other", "title": "Checked CI on #25", "output": "# CI\n\n- a\n- b\n", "outputFormat": "markdown" }));
+        let row = ActivityLine { index: 0, id: "i".into(), mark: LineMark::Tool, text: String::new(), failed: false, in_progress: false, expanded: false, highlighted: false, diff: None, call: None };
+        assert_eq!(holds(&it, &row).as_deref(), Some(GENERIC_HOLDS));
+    }
+
+    #[test]
+    fn a_background_start_does_not_name_its_command() {
+        let notice = |text: &str| hird_protocol::NoticeItem { notice_kind: NoticeKind::Info, text: text.into(), ..serde_json::from_value(serde_json::json!({ "noticeKind": "info", "text": "" })).unwrap() };
+        assert_eq!(notice_text(&notice("Started background command: CARGO_TARGET_DIR=$PWD/t cargo build")), "Started background command");
+        assert_eq!(notice_text(&notice("Started background command")), "Started background command");
+        assert_eq!(notice_text(&notice("Started something else: x")), "Started something else: x");
+    }
+
+    #[test]
+    fn a_file_line_drops_the_threads_own_folder() {
+        let cwd = Some("/home/dev/hird/");
+        assert_eq!(relative_to("Edited /home/dev/hird/daemon/src/a.ts", cwd), "Edited daemon/src/a.ts");
+        assert_eq!(relative_to("Renamed /home/dev/hird/a.rs → /home/dev/hird/b.rs", cwd), "Renamed a.rs → b.rs");
+        assert_eq!(relative_to("Edited /tmp/x.rs", cwd), "Edited /tmp/x.rs");
+        assert_eq!(relative_to("Edited C:\\w\\a.rs", Some("C:\\w")), "Edited a.rs");
+        assert_eq!(relative_to("Edited src/a.rs", None), "Edited src/a.rs");
+    }
     use hird_protocol::{ReasoningItem, TargetId, ThreadId};
 
     /// The lines one reasoning item becomes, alone in a transcript.
@@ -1079,7 +1442,14 @@ mod tests {
         let run = item(ItemBody::ToolCall(tc.clone()));
         assert_eq!(holds(&run, &line(LineMark::Tool, None)).as_deref(), Some("14 lines"));
         tc.output = "ok".into();
-        assert_eq!(holds(&item(ItemBody::ToolCall(tc.clone())), &line(LineMark::Tool, None)).as_deref(), Some("1 line"));
+        assert_eq!(holds(&item(ItemBody::ToolCall(tc.clone())), &line(LineMark::Tool, None)).as_deref(), Some("Details"));
+        // The same output on one line is only a hover; many are counted; a cut one says so.
+        tc.output = "a\nb\n".into();
+        assert_eq!(holds(&item(ItemBody::ToolCall(tc.clone())), &line(LineMark::Tool, None)).as_deref(), Some("2 lines"));
+        tc.output_truncated = true;
+        assert_eq!(holds(&item(ItemBody::ToolCall(tc.clone())), &line(LineMark::Tool, None)).as_deref(), Some("2+ lines"));
+        tc.output_truncated = false;
+        tc.output = "ok".into();
         let diff = Some(DiffPart { file: 0, added: 1, removed: 1 });
         assert_eq!(holds(&run, &line(LineMark::Tool, diff)).as_deref(), Some("diff"));
         tc.output.clear();
@@ -1181,6 +1551,13 @@ mod tests {
             images: vec![],
             source: None,
             duration_ms: None,
+            active_title: None,
+            name: None,
+            holds_label: None,
+            quiet: false,
+            output_format: None,
+            output_redundant: false,
+            wake_schedule_id: None,
         };
         let key = ThreadKey::new(TargetId::new("local"), ThreadId::new("t"));
         let mut t = crate::transcript::Transcript::new();
@@ -1199,5 +1576,172 @@ mod tests {
             })
             .collect();
         assert_eq!(lines, ["Skill loaded · review", "Read skill instructions · plan", "Skill"]);
+    }
+
+    fn wire_tool(id: &str, status: &str, tool: serde_json::Value) -> Item {
+        let mut v = serde_json::json!({ "id": id, "turnId": "t1", "kind": "toolCall", "status": status });
+        v.as_object_mut().unwrap().extend(tool.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn bash(id: &str) -> Item {
+        wire_tool(id, "completed", serde_json::json!({ "tool": "command", "title": format!("echo {id}"), "input": { "command": format!("echo {id}") }, "exitCode": 0 }))
+    }
+
+    fn thought_item(id: &str) -> Item {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "turnId": "t1", "kind": "reasoning", "status": "completed", "reasoning": "Consider the options.", "summary": true
+        })).unwrap()
+    }
+
+    /// The blocks of a transcript of just these items, as short strings.
+    fn shape_of(items: Vec<Item>) -> Vec<String> {
+        let key = ThreadKey::new(TargetId::new("local"), ThreadId::new("t"));
+        let mut t = crate::transcript::Transcript::new();
+        for (n, item) in items.into_iter().enumerate() {
+            t.upsert(item, n as u64 + 1);
+        }
+        let mut state = AppState::default();
+        state.transcripts.insert(key.clone(), t);
+        let map = AttentionMap::compute(&state);
+        blocks(&state, &map, &key, &Expansion::default()).into_iter().map(|b| match b {
+            Block::Run { lines } => format!("run[{}]", lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" | ")),
+            Block::Folded { text, failed, .. } => format!("folded[{text}{}]", if failed { " !" } else { "" }),
+            _ => "other".to_owned(),
+        }).collect()
+    }
+
+    #[test]
+    fn a_thought_splits_a_script_group() {
+        let mut items: Vec<Item> = (1..=4).map(|n| bash(&format!("a{n}"))).collect();
+        items.push(thought_item("th"));
+        items.extend((1..=4).map(|n| bash(&format!("b{n}"))));
+        assert_eq!(shape_of(items), ["folded[Ran 4 bash scripts]", "run[Thought]", "folded[Ran 4 bash scripts]"]);
+        // A script left alone by the thought is a group of one, too.
+        let items = vec![bash("p1"), thought_item("th"), bash("p2"), bash("p3")];
+        assert_eq!(shape_of(items), ["folded[Ran 1 bash script]", "run[Thought]", "folded[Ran 2 bash scripts]"]);
+    }
+
+    #[test]
+    fn a_thought_splits_a_folded_run() {
+        let step = |n: usize| wire_tool(&format!("s{n}"), "completed", serde_json::json!({ "tool": "other", "title": format!("Read file{n}") }));
+        let mut items: Vec<Item> = (1..=4).map(step).collect();
+        items.push(thought_item("th"));
+        items.extend((5..=11).map(step));
+        assert_eq!(shape_of(items), ["folded[4 steps · 4 tools]", "run[Thought]", "folded[7 steps · 7 tools]"]);
+        // The 5 steps on each side stay a short run, a thought between them or not.
+        let mut items: Vec<Item> = (1..=3).map(step).collect();
+        items.push(thought_item("th"));
+        items.extend((4..=6).map(step));
+        assert_eq!(shape_of(items), ["run[Read file1 | Read file2 | Read file3]", "run[Thought]", "run[Read file4 | Read file5 | Read file6]"]);
+    }
+
+    #[test]
+    fn a_quiet_call_is_hidden_unless_it_failed_and_failure_is_the_status_alone() {
+        let quiet = |status: &str| wire_tool("q", status, serde_json::json!({ "tool": "other", "title": "Loaded tools", "quiet": true }));
+        assert!(shape_of(vec![quiet("completed")]).is_empty());
+        assert!(shape_of(vec![quiet("inProgress")]).is_empty());
+        assert_eq!(shape_of(vec![quiet("failed")]), ["run[Loaded tools · failed]"]);
+        // A non-zero exit that `hirdd` did not call a failure is not one.
+        let exit = |status: &str| wire_tool("e", status, serde_json::json!({ "tool": "command", "title": "Ran grep x", "exitCode": 1 }));
+        // (a lone script folds into its group of one; not failed, it has no failed mark)
+        assert_eq!(shape_of(vec![exit("completed")]), ["folded[Ran 1 bash script]"]);
+        assert_eq!(shape_of(vec![exit("failed")]), ["run[Ran grep x · failed (exit 1)]"]);
+        assert_eq!(shape_of(vec![exit("declined")]), ["run[Ran grep x · declined]"]);
+    }
+
+    #[test]
+    fn a_running_call_reads_in_the_running_tense() {
+        let call = |status: &str| wire_tool("c", status, serde_json::json!({
+            "tool": "other", "title": "Read src/a.rs", "activeTitle": "Reading src/a.rs"
+        }));
+        assert_eq!(shape_of(vec![call("inProgress")]), ["run[Reading src/a.rs]"]);
+        assert_eq!(shape_of(vec![call("completed")]), ["run[Read src/a.rs]"]);
+        // A lone command is its script group's one script, which says it runs.
+        let command = |status: &str| wire_tool("c", status, serde_json::json!({
+            "tool": "command", "title": "Ran cargo check", "activeTitle": "Running cargo check"
+        }));
+        assert_eq!(shape_of(vec![command("inProgress")]), ["folded[Running 1 bash script]"]);
+    }
+
+    #[test]
+    fn only_a_meant_image_splits_a_run() {
+        let browser = |n: usize, incidental: bool| wire_tool(&format!("b{n}"), "completed", serde_json::json!({
+            "tool": "other", "title": "Clicked in browser", "images": [{ "uploadId": "u", "name": "frame.png", "incidental": incidental }]
+        }));
+        let items = vec![browser(1, true), browser(2, true), browser(3, false), browser(4, true)];
+        assert_eq!(
+            shape_of(items),
+            ["run[Clicked in browser | Clicked in browser]", "run[Clicked in browser]", "run[Clicked in browser]"]
+        );
+        let named = wire_tool("n", "completed", serde_json::json!({ "tool": "other", "title": "Looked", "name": "imageView" }));
+        assert!(image_tool(match &named.body { ItemBody::ToolCall(t) => t, _ => unreachable!() }));
+    }
+
+    #[test]
+    fn ansi_is_stripped_for_display_only() {
+        assert!(matches!(strip_ansi("plain\ttext"), std::borrow::Cow::Borrowed(_)));
+        assert_eq!(strip_ansi("\u{1b}[1;31merror\u{1b}[0m: no \u{1b}]0;title\u{7}file\u{1b}]8;;http://x\u{1b}\\link"), "error: no filelink");
+    }
+
+    fn command_tool(wire: serde_json::Value) -> hird_protocol::ToolCallItem {
+        let mut v = serde_json::json!({ "tool": "command", "title": "x" });
+        v.as_object_mut().unwrap().extend(wire.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_command_is_a_detail_only_when_it_says_more_than_the_title() {
+        let detail = |title: &str, command: &str| command_detail(&command_tool(serde_json::json!({ "title": title, "input": { "command": command } }))).is_some();
+        assert!(!detail("Ran cargo test", "cargo test"));
+        assert!(!detail("Ran cargo test", "/bin/bash -lc 'cargo test'"));
+        assert!(!detail("Ran `cargo  test`", "bash -c \"cargo test\""));
+        assert!(!detail("Ran Get-Date", "pwsh -Command Get-Date"));
+        assert!(!detail("Ran dir", "cmd /c dir"));
+        assert!(detail("Inspect memory pressure", "free -h && cat /proc/pressure/memory"));
+        assert!(detail("Ran cargo test", "/bin/bash -lc 'cargo test -p hird-core'"));
+        let antigravity = command_tool(serde_json::json!({ "title": "Run the build", "input": { "CommandLine": "make all" } }));
+        assert_eq!(command_detail(&antigravity), Some("make all"));
+    }
+
+    #[test]
+    fn a_working_directory_is_a_detail_only_when_it_is_not_the_threads_own() {
+        let tool = command_tool(serde_json::json!({ "cwd": "/home/me/hird/" }));
+        assert_eq!(cwd_detail(&tool, Some("/home/me/hird")), None);
+        assert_eq!(cwd_detail(&tool, Some("/home/me/other")), Some("/home/me/hird/"));
+        assert_eq!(cwd_detail(&tool, None), Some("/home/me/hird/"));
+        let win = command_tool(serde_json::json!({ "cwd": "C:\\work\\app\\" }));
+        assert_eq!(cwd_detail(&win, Some("C:/work/app")), None);
+        assert_eq!(cwd_detail(&command_tool(serde_json::json!({ "cwd": "  " })), None), None);
+    }
+
+    #[test]
+    fn an_output_that_only_repeats_the_row_is_not_a_detail() {
+        let output = |title: &str, output: &str, redundant: bool| {
+            let t = command_tool(serde_json::json!({ "title": title, "output": output, "outputRedundant": redundant }));
+            tool_output_detail(&t).is_some()
+        };
+        assert!(!output("Ran make", "", false));
+        assert!(!output("Settled thread", "Thread settled.", true));
+        assert!(!output("Ran cargo test", "cargo test\n", false));
+        assert!(!output("Stopped cargo watch", "Stopped Cargo Watch.", false));
+        assert!(!output("Ran make", "Command exited with code 0.", false));
+        assert!(output("Ran make", "error: no rule\n", false));
+    }
+
+    #[test]
+    fn a_row_holds_what_its_structured_label_and_its_detail_say() {
+        let with = |wire: serde_json::Value| {
+            let it = item(ItemBody::ToolCall(command_tool(wire)));
+            holds_with_cwd(None, Some("/p"), &it, &line(LineMark::Tool, None))
+        };
+        // Nothing beyond the row: not expandable.
+        assert_eq!(with(serde_json::json!({ "title": "Waited 30s", "tool": "other", "cwd": "/p/" })), None);
+        // The label is the disclosure, once there is something to open.
+        let found = serde_json::json!({ "tool": "other", "title": "Searched x", "holdsLabel": "14 matches", "output": "a\nb\n" });
+        assert_eq!(with(found).as_deref(), Some("14 matches"));
+        assert_eq!(with(serde_json::json!({ "tool": "other", "title": "Searched y", "holdsLabel": "8 files" })), None);
+        // A different working directory is a detail of its own.
+        assert_eq!(with(serde_json::json!({ "tool": "other", "title": "Ran x", "cwd": "/q" })).as_deref(), Some("Details"));
     }
 }

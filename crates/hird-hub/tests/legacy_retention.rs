@@ -85,6 +85,7 @@ fn legacy_archive_and_delete_preserve_all_four_work_blockers() {
             .env("HIRD_FAKE_PROVIDER", "1")
             .env("HIRD_CODEX_PROVIDER", "0")
             .env("HIRD_CLAUDE_PROVIDER", "0")
+            .env("HIRD_AGY_PROVIDER", "0")
             .env("HIRD_IDLE_TIMEOUT_MS", "0")
             .spawn()
             .unwrap(),

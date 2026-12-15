@@ -27,6 +27,7 @@ pub(super) fn kind(tab: &BrowserTab) -> &'static str {
         TabKind::Markdown => "markdown",
         TabKind::Btw(_) => "btw",
         TabKind::Terminal(_) => "terminal",
+        TabKind::TargetBrowser(_) => "targetBrowser",
         TabKind::Files => "files",
         TabKind::File(_) => "file",
         TabKind::Diff(_) => "diff",
@@ -170,7 +171,7 @@ impl FilesPipe {
             return Value::Null;
         };
         match &tab.kind {
-            TabKind::Browser | TabKind::Plan | TabKind::Markdown | TabKind::Btw(_) | TabKind::Terminal(_) => Value::Null,
+            TabKind::Browser | TabKind::Plan | TabKind::Markdown | TabKind::Btw(_) | TabKind::Terminal(_) | TabKind::TargetBrowser(_) => Value::Null,
             TabKind::Files => {
                 let tree = &area.tree;
                 let root = tree.folders.get("");

@@ -65,6 +65,7 @@ impl Daemons {
             // Never let these tests probe or start the user's real harnesses.
             .with_env("HIRD_CODEX_PROVIDER", "0")
             .with_env("HIRD_CLAUDE_PROVIDER", "0")
+            .with_env("HIRD_AGY_PROVIDER", "0")
             .with_env("HIRD_HOME", home.join(".hird"))
             .with_env("HIRD_SOCKET", self.root.join(format!("{name}.sock")))
             .with_env("HIRD_IDLE_TIMEOUT_MS", "3000")
@@ -272,6 +273,29 @@ fn text_of(items: &[Value], kind: &str) -> String {
 
 fn exists(p: &Path) -> bool {
     p.exists()
+}
+
+#[test]
+fn accepted_user_message_reopens_a_settled_thread() {
+    let Some(m) = Mesh::new(&["alpha"]) else { return };
+    let target = m.id("alpha");
+    let thread = m.start("alpha", "first");
+    m.idle("alpha", &thread);
+    m.c().call("hub/view/set", json!({
+        "target": target, "threadId": thread, "settled": true, "pinned": true
+    })).unwrap();
+    let view = || m.c().call("hub/view/get", json!({})).unwrap()["views"].as_array().unwrap()
+        .iter().find(|v| v["threadId"] == thread).unwrap().clone();
+    assert!(m.c().routed(&target, "turn/start", json!({
+        "threadId": thread, "opId": format!("op-{}", rand_suffix()), "input": []
+    })).is_err());
+    assert_eq!(view()["settled"], true);
+    m.routed("alpha", "turn/start", json!({
+        "threadId": thread, "opId": format!("op-{}", rand_suffix()),
+        "input": [{"type":"text","text":"follow up"}], "delivery":"queue"
+    }));
+    assert_eq!(view()["settled"], false);
+    assert_eq!(view()["pinned"], true);
 }
 
 /// The scripted end to end: a fake agent on A spawns a worker on B, waits for it, and notifies a

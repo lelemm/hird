@@ -32,6 +32,9 @@ pub enum Cmd {
     // Go to
     Commander,
     SearchThreads,
+    /// The sidebar's Schedules tab (P627).
+    GoToSchedules,
+    GoToDesktops,
     FindThread,
     NeedsNext,
     NextUnseen,
@@ -68,6 +71,7 @@ pub enum Cmd {
     ContinueBudget,
     ArchiveSelected,
     MuteSelected,
+    MarkAllRead,
     ClearSelection,
     // Composer and turns
     FocusComposer,
@@ -118,6 +122,8 @@ pub enum Cmd {
     AddSsh,
     AddWsl,
     RefreshProviders,
+    /// A tab in a paired profile of the user's own browser on the thread's machine (P638).
+    BrowserOnMachine,
     // Terminal (P338)
     ToggleTerminalPanel,
     NewTerminal,
@@ -241,6 +247,8 @@ pub enum StepKind {
     MoveTo,
     /// One of the open thread's machine's shells, for a new terminal (P338).
     Shell,
+    /// One of the open thread's machine's paired browser profiles (P638).
+    TargetBrowser,
 }
 
 /// One row of the table.
@@ -285,6 +293,8 @@ pub static COMMANDS: &[CommandDef] = &[
     // ── Go to
     def(Cmd::Commander, "commander", "Commander", "Open this list.", &["palette", "commands", "actions"], G::GoTo, &["Ctrl+Space"]),
     def(Cmd::SearchThreads, "search-threads", "Search threads", "Focus the sidebar's search field.", &["filter"], G::GoTo, &["Ctrl+K"]),
+    def(Cmd::GoToSchedules, "go-to-schedules", "Go to Schedules", "Show the schedules in the sidebar: saved prompts that start threads by themselves.", &["schedule", "recurring", "cron", "timer", "routine"], G::GoTo, &[]),
+    def(Cmd::GoToDesktops, "go-to-desktops", "Go to Desktops", "Show remote desktops in the sidebar.", &["remote", "rdp", "windows"], G::GoTo, &[]),
     step(def(Cmd::FindThread, "find-thread", "Find a thread…", "Find any thread by title or id across every target, and open it.", &["go to", "open", "jump", "switch"], G::GoTo, &["Ctrl+P"]), StepKind::Thread),
     def(Cmd::NeedsNext, "needs-next", "Next thread that needs you", "Open the next thread waiting on you, at its request.", &["approval", "question", "attention", "waiting"], G::GoTo, &["Ctrl+J"]),
     def(Cmd::JumpToBottom, "jump-to-bottom", "Jump to the bottom", "Scroll the open thread to its newest message.", &["latest", "end", "new messages", "scroll"], G::GoTo, &["Ctrl+End"]),
@@ -319,6 +329,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(Cmd::ContinueBudget, "continue-budget", "Continue (budget)", "Resume an orchestration paused on its budget.", &["resume", "allowance"], G::Threads, &[]),
     def(Cmd::ArchiveSelected, "archive-selected", "Archive selected…", "Archive the rows selected in the sidebar, with one confirmation.", &["bulk", "many", "multiple", "hide"], G::Threads, &[]),
     def(Cmd::MuteSelected, "mute-selected", "Mute selected…", "Mute the rows selected in the sidebar, with one choice of how long.", &["bulk", "many", "multiple", "silence", "snooze"], G::Threads, &[]),
+    def(Cmd::MarkAllRead, "mark-all-read", "Mark all as read", "Clear the unread mark on every thread.", &["unread", "unseen", "read", "clear"], G::Threads, &[]),
     local(def(Cmd::ClearSelection, "clear-selection", "Clear selection", "Unselect the rows selected in the sidebar.", &["deselect", "unselect", "bulk"], G::Threads, &["Escape"]), "in the sidebar list"),
     // ── Composer and turns
     def(Cmd::FocusComposer, "focus-composer", "Focus the composer", "Put the caret in the message box.", &["type", "message", "input"], G::Composer, &["Ctrl+L"]),
@@ -373,6 +384,7 @@ pub static COMMANDS: &[CommandDef] = &[
     // ── Terminal
     def(Cmd::ToggleTerminalPanel, "toggle-terminal-panel", "Toggle terminal panel", "Open or close the terminal panel under the composer.", &["shell", "console", "bash", "powershell", "panel"], G::Terminal, &["Ctrl+`"]),
     def(Cmd::NewTerminal, "new-terminal", "New terminal", "Add a terminal with the default shell to the panel.", &["shell", "console", "bash", "powershell"], G::Terminal, &["Ctrl+Shift+`"]),
+    step(def(Cmd::BrowserOnMachine, "browser-on-machine", "Browser on the machine…", "Open a tab in one of your paired browser profiles on the open thread's machine.", &["edge", "chrome", "brave", "profile", "browser", "target"], G::Targets, &[]), StepKind::TargetBrowser),
     step(def(Cmd::NewTerminalWithShell, "new-terminal-with-shell", "New terminal with shell…", "Choose one of the machine's shells; adds it to the panel.", &["shell", "console", "cmd", "zsh", "pwsh"], G::Terminal, &[]), StepKind::Shell),
     local(def(Cmd::NextTerminal, "next-terminal", "Next terminal", "Switch to the panel's next terminal tab.", &["tab", "shell"], G::Terminal, &["Ctrl+PageDown"]), "in a terminal"),
     local(def(Cmd::PrevTerminal, "prev-terminal", "Previous terminal", "Switch to the panel's previous terminal tab.", &["tab", "shell"], G::Terminal, &["Ctrl+PageUp"]), "in a terminal"),
@@ -627,6 +639,7 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
             when(!crate::sidebar::needs_you(st, &map, ctx.now).is_empty(), "Nothing needs you")
         }
         Cmd::NextUnseen => when(st.threads.keys().any(|k| st.is_unseen(k) && Some(k) != thread), "No unseen finished thread"),
+        Cmd::MarkAllRead => when(crate::sidebar::unseen_count(st) > 0, "No unread threads"),
         Cmd::NextThread | Cmd::PrevThread => when(!st.threads.is_empty(), "No threads yet"),
         Cmd::Back => when(ctx.can_back, "Nowhere to go back to"),
         Cmd::Forward => when(ctx.can_forward, "Nowhere to go forward to"),
@@ -763,6 +776,13 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
         Cmd::AddWsl => if ctx.host_windows { Avail::Enabled } else { Avail::Hidden },
         Cmd::TargetEnable => when(!st.targets.is_empty(), "No targets yet"),
         Cmd::RefreshProviders => when(st.targets.iter().any(|t| t.connected()), "No target is connected"),
+        Cmd::BrowserOnMachine => match thread {
+            None => Avail::Hidden,
+            Some(k) if !st.target_browser.lists.contains_key(&k.target)
+                && st.target(&k.target).is_some_and(|t| t.connected() && t.entry.state.daemon.as_ref().is_some_and(|d| d.target_browser)) =>
+                off("Loading browser profiles…"),
+            Some(k) => when(!st.target_browser.paired(&k.target).is_empty(), "Pair a browser profile on this machine in Settings → Browsers"),
+        },
         Cmd::HideToTray => when(ctx.has_tray, "There is no tray icon on this system"),
         Cmd::ToggleTerminalPanel | Cmd::NewTerminal | Cmd::NewTerminalWithShell => match terminal_panel_key(st, thread, ctx.draft).as_ref() {
             None => off("Choose a connected machine first"),
@@ -777,6 +797,8 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
         ),
         Cmd::Commander
         | Cmd::SearchThreads
+        | Cmd::GoToSchedules
+        | Cmd::GoToDesktops
         | Cmd::Settings
         | Cmd::SettingsPage
         | Cmd::ToggleSidebar
@@ -933,6 +955,8 @@ pub enum StepValue {
     Refresh(TargetId),
     /// A new terminal with this shell (`path`, `name`).
     Shell(String, String),
+    /// A new tab in this paired browser profile on the thread's machine.
+    TargetBrowser(String),
 }
 
 /// One row of a step.
@@ -1130,6 +1154,13 @@ pub fn step_items(kind: StepKind, ctx: &Ctx<'_>, history: &[(isize, String, Opti
             .targets
             .iter()
             .filter_map(|t| st.stopped_distro(&t.entry.id).map(|d| item(d, Some(t.entry.name.to_string()), StepValue::Retry(t.entry.id.clone()), false)))
+            .collect(),
+        StepKind::TargetBrowser => ctx
+            .thread
+            .map(|k| st.target_browser.paired(&k.target))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| item(p.label, Some(if p.connected { "running".into() } else { "not running · HIRD opens it".into() }), StepValue::TargetBrowser(p.pairing), false))
             .collect(),
         StepKind::Shell => ctx
             .terminal

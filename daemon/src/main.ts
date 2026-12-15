@@ -15,7 +15,7 @@
 // are asked for).
 
 import { spawn } from "node:child_process";
-import { isMainThread } from "node:worker_threads";
+import { isMainThread, workerData } from "node:worker_threads";
 // Each subcommand loads only what it needs: `hirdd mcp` runs once per Codex thread and must
 // stay small, so the daemon's modules are imported lazily.
 
@@ -167,6 +167,9 @@ async function connect(channel?: { name: string; description?: string }): Promis
 async function main(): Promise<void> {
   const [cmd, ...args] = process.argv.slice(2);
   switch (cmd) {
+    case "search-indexer":
+      (await import("./search/indexer.js")).runIndexer();
+      return;
     case "serve":
       await serve(args);
       return;
@@ -259,6 +262,8 @@ if (isMainThread) {
     process.stderr.write(`hirdd: ${(e as Error)?.stack ?? e}\n`);
     process.exit(1);
   });
+} else if (workerData?.searchHome) {
+  void import("./search/processes.js").then(m => m.runReader());
 } else {
   // The Claude session worker runs from this same bundle in a packaged daemon.
   void import("./providers/claude/sdk.js");

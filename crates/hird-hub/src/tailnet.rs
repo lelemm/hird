@@ -97,13 +97,117 @@ pub struct ThisNode {
     pub login: String,
 }
 
+/// The additional state of a remote attach. A missing socket handle only
+/// means that keepalive changes and subsequent path samples are unavailable.
+#[derive(Debug)]
+pub(crate) struct Remote {
+    pub(crate) socket: Option<socket2::Socket>,
+    pub(crate) path: Option<PeerPath>,
+}
+
+/// A projection of a single Tailscale status read. Addresses are used only
+/// to match a live socket, never copied into the diagnostic history.
+#[derive(Debug, Default)]
+pub struct PeerPaths(std::collections::HashMap<IpAddr, PeerPath>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PeerPath {
+    pub(crate) kind: &'static str,
+    pub(crate) handshake_ms: i64,
+}
+
+impl PeerPaths {
+    pub(crate) fn get(&self, ip: IpAddr) -> Option<PeerPath> {
+        self.0.get(&ip).copied()
+    }
+
+    fn parse(status: &Value) -> Self {
+        let mut paths = Self::default();
+        let Some(peers) = status["Peer"].as_object() else { return paths };
+        for peer in peers.values() {
+            let present = |key: &str| peer[key].as_str().is_some_and(|s| !s.is_empty());
+            // Inactive peers also advertise a home DERP region. That alone
+            // says nothing about which route carried data.
+            let kind = if peer["Active"] != true {
+                "unknownPath"
+            } else if present("CurAddr") {
+                "direct"
+            } else if present("Relay") && !present("PeerRelay") {
+                "derp"
+            } else {
+                "unknownPath"
+            };
+            let handshake_ms = peer["LastHandshake"].as_str()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map_or(0, |date| date.timestamp_millis().max(0));
+            if let Some(ips) = peer["TailscaleIPs"].as_array() {
+                for ip in ips.iter().filter_map(|v| v.as_str()?.parse().ok()) {
+                    paths.0.insert(ip, PeerPath { kind, handshake_ms });
+                }
+            }
+        }
+        paths
+    }
+}
+
 /// What Tailscale knows about this host and its peers.
 pub trait Tailnet: Send + Sync {
     /// This host's addresses and login (`tailscale status --json`). An error is a sentence for
     /// the user: Tailscale is missing, stopped, or logged out.
     fn this_node(&self) -> BoxFuture<'static, Result<ThisNode, String>>;
+    /// Reuse the listener's existing status reads for attach diagnostics.
+    fn listener_status(&self) -> BoxFuture<'static, Result<(ThisNode, PeerPaths), String>> {
+        let node = self.this_node();
+        Box::pin(async move { Ok((node.await?, PeerPaths::default())) })
+    }
     /// The Tailscale login of the node at `peer` (`tailscale whois --json`).
     fn login_of(&self, peer: IpAddr) -> BoxFuture<'static, Result<String, String>>;
+    /// The other machines of this host's login that could become targets (P632): online,
+    /// untagged, not shared in, running Linux or Windows ([`parse_machines`]). An error is a
+    /// sentence for the user. A tailnet that cannot tell lists none.
+    fn machines(&self) -> BoxFuture<'static, Result<Vec<TailnetPeer>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+/// Another machine of this host's Tailscale login (P632). Tailscale only lists it: being on
+/// the tailnet grants nothing, and eligibility is judged once it is a target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TailnetPeer {
+    /// `HostName`.
+    pub name: String,
+    /// The MagicDNS name, without the final dot, when MagicDNS is on.
+    pub dns_name: Option<String>,
+    /// Its Tailscale addresses.
+    pub addresses: Vec<IpAddr>,
+    /// `OS` as Tailscale says it, lower case (`linux`, `windows`).
+    pub os: String,
+    /// It advertises SSH host keys: Tailscale SSH runs there.
+    pub tailscale_ssh: bool,
+}
+
+impl TailnetPeer {
+    /// What to put in the SSH form's Host field: the MagicDNS name, else the first IPv4
+    /// address, else the first address.
+    pub fn host(&self) -> String {
+        self.dns_name.clone().unwrap_or_else(|| {
+            self.addresses.iter().find(|a| a.is_ipv4()).or_else(|| self.addresses.first()).map_or_else(|| self.name.clone(), IpAddr::to_string)
+        })
+    }
+
+    /// Whether an SSH target's host names this machine: its name, its MagicDNS name or the
+    /// first label of it, or one of its addresses (without regard to case).
+    pub fn is_named_by(&self, host: &str) -> bool {
+        let host = host.trim().trim_end_matches('.');
+        if host.is_empty() {
+            return false;
+        }
+        if let Ok(ip) = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+            return self.addresses.contains(&ip);
+        }
+        let short = self.dns_name.as_deref().and_then(|d| d.split('.').next());
+        [Some(self.name.as_str()), self.dns_name.as_deref(), short].into_iter().flatten().any(|n| n.eq_ignore_ascii_case(host))
+    }
 }
 
 /// The real [`Tailnet`]: the `tailscale` command line.
@@ -163,10 +267,77 @@ impl Tailnet for TailscaleCli {
         Box::pin(async move { parse_status(&run.await?) })
     }
 
+    fn listener_status(&self) -> BoxFuture<'static, Result<(ThisNode, PeerPaths), String>> {
+        let run = self.run(vec!["status".into(), "--json".into()]);
+        Box::pin(async move {
+            let status = run.await?;
+            Ok((parse_status(&status)?, PeerPaths::parse(&status)))
+        })
+    }
+
     fn login_of(&self, peer: IpAddr) -> BoxFuture<'static, Result<String, String>> {
         let run = self.run(vec!["whois".into(), "--json".into(), peer.to_string()]);
         Box::pin(async move { parse_whois(&run.await?) })
     }
+
+    fn machines(&self) -> BoxFuture<'static, Result<Vec<TailnetPeer>, String>> {
+        let run = self.run(vec!["status".into(), "--json".into()]);
+        Box::pin(async move { parse_machines(&run.await?) })
+    }
+}
+
+/// `tailscale status --json` → the peers that belong to this host's own login (by `UserID`,
+/// then by `LoginName` without case), are online, carry no ACL tags, are not shared in from
+/// another tailnet, and run Linux or Windows. Sorted by name. Tailscale decides nothing else.
+pub fn parse_machines(status: &Value) -> Result<Vec<TailnetPeer>, String> {
+    let me = parse_status(status)?;
+    let my_id = status.pointer("/Self/UserID").cloned();
+    let login_of = |id: &Value| -> Option<String> {
+        let key = match id {
+            Value::Number(n) => n.to_string(),
+            Value::String(s) => s.clone(),
+            _ => return None,
+        };
+        status.get("User")?.get(&key)?.get("LoginName")?.as_str().map(str::to_owned)
+    };
+    let magic_dns = status.pointer("/CurrentTailnet/MagicDNSEnabled").and_then(Value::as_bool).unwrap_or(false);
+    let mut out: Vec<TailnetPeer> = status
+        .get("Peer")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|peers| peers.values())
+        .filter(|p| p.get("Online").and_then(Value::as_bool) == Some(true))
+        .filter(|p| !tagged(Some(p)))
+        .filter(|p| p.get("ShareeNode").and_then(Value::as_bool) != Some(true))
+        .filter(|p| {
+            let Some(id) = p.get("UserID") else { return false };
+            my_id.as_ref() == Some(id) || login_of(id).is_some_and(|l| same_login(&l, &me.login))
+        })
+        .filter_map(|p| {
+            let os = p.get("OS").and_then(Value::as_str)?.to_ascii_lowercase();
+            if os != "linux" && os != "windows" {
+                return None;
+            }
+            let name = p.get("HostName").and_then(Value::as_str).filter(|n| !n.is_empty())?.to_owned();
+            let addresses: Vec<IpAddr> = p
+                .get("TailscaleIPs")
+                .and_then(Value::as_array)
+                .map(|ips| ips.iter().filter_map(Value::as_str).filter_map(|ip| ip.parse().ok()).collect())
+                .unwrap_or_default();
+            if addresses.is_empty() {
+                return None;
+            }
+            let dns_name = p
+                .get("DNSName")
+                .and_then(Value::as_str)
+                .map(|d| d.trim_end_matches('.').to_owned())
+                .filter(|d| magic_dns && !d.is_empty());
+            let tailscale_ssh = p.get("sshHostKeys").and_then(Value::as_array).is_some_and(|k| !k.is_empty());
+            Some(TailnetPeer { name, dns_name, addresses, os, tailscale_ssh })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.host().cmp(&b.host())));
+    Ok(out)
 }
 
 /// `tailscale status --json` → this node: `Self.TailscaleIPs`, and the login of
@@ -270,7 +441,7 @@ async fn serve(enabled: &mut watch::Receiver<bool>, ctx: &Arc<Ctx>) -> bool {
     let mut delay = first;
     let open = loop {
         let node = tokio::select! {
-            node = ctx.tailnet.this_node() => node,
+            node = ctx.tailnet.listener_status() => node,
             changed = enabled.changed() => break changed.is_ok(),
         };
         let status = match node {
@@ -280,7 +451,8 @@ async fn serve(enabled: &mut watch::Receiver<bool>, ctx: &Arc<Ctx>) -> bool {
                 last.clone().unwrap_or(TailscaleAttach::Starting)
             }
             Err(reason) => TailscaleAttach::Unavailable { reason },
-            Ok(node) => {
+            Ok((node, paths)) => {
+                let _ = ctx.core.send(CoreEvent::PeerPaths(paths));
                 let wanted: Vec<IpAddr> = node.addresses.into_iter().filter(|ip| !ip.is_unspecified()).collect(); // never a wildcard address
                 // An address Tailscale no longer gives this host is not listened on.
                 bound.retain(|b| {
@@ -388,11 +560,14 @@ async fn accept_loop(listener: TcpListener, ctx: Arc<Ctx>, stop: watch::Receiver
 async fn admit(stream: TcpStream, peer: SocketAddr, ctx: Arc<Ctx>, mut stop: watch::Receiver<bool>, pending: Arc<AtomicUsize>) {
     let verdict = authorise(ctx.tailnet.as_ref(), peer.ip()).await;
     pending.fetch_sub(1, Ordering::SeqCst);
-    if let Err(reason) = verdict {
-        crate::core::log(format!("refused a Tailscale attach from {}: {reason}", peer.ip()));
-        drop(stream);
-        return;
-    }
+    let path = match verdict {
+        Ok(path) => path,
+        Err(reason) => {
+            crate::core::log(format!("refused a Tailscale attach from {}: {reason}", peer.ip()));
+            drop(stream);
+            return;
+        }
+    };
     if *stop.borrow() {
         return;
     }
@@ -405,7 +580,7 @@ async fn admit(stream: TcpStream, peer: SocketAddr, ctx: Arc<Ctx>, mut stop: wat
     let stopped = async move {
         let _ = stop.wait_for(|stopped| *stopped).await;
     };
-    crate::server::attach(reader, writer, &ctx.core, &ctx.writers, true, socket, stopped);
+    crate::server::attach(reader, writer, &ctx.core, &ctx.writers, Some(Remote { socket, path }), stopped);
 }
 
 /// Another handle on the connection's socket, for its options only.
@@ -418,20 +593,37 @@ fn second_handle(stream: &TcpStream) -> Option<socket2::Socket> {
 }
 
 /// Accepts the peer only when its login is this host's own.
-pub(crate) async fn authorise(tailnet: &dyn Tailnet, peer: IpAddr) -> Result<(), String> {
-    let checks = async { tokio::join!(tailnet.this_node(), tailnet.login_of(peer)) };
+pub(crate) async fn authorise(tailnet: &dyn Tailnet, peer: IpAddr) -> Result<Option<PeerPath>, String> {
+    let checks = async { tokio::join!(tailnet.listener_status(), tailnet.login_of(peer)) };
     let (me, them) = tokio::time::timeout(COMMAND_TIMEOUT, checks).await.map_err(|_| "Tailscale did not answer in time".to_owned())?;
-    let (me, them) = (me?, them?);
+    let ((me, paths), them) = (me?, them?);
     if !same_login(&me.login, &them) {
         return Err("another Tailscale login".to_owned());
     }
-    Ok(())
+    Ok(paths.get(peer))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn diagnostics_project_paths_and_handshakes_only() {
+        let paths = PeerPaths::parse(&json!({"Peer":{
+            "one":{"Active":true,"CurAddr":"endpoint","Relay":"location","TailscaleIPs":["100.1.2.1","::1"],
+                   "LastHandshake":"2026-01-01T00:00:00.123Z"},
+            "two":{"Active":true,"Relay":"location","TailscaleIPs":["100.1.2.2"],"LastHandshake":"0001-01-01T00:00:00Z"},
+            "three":{"TailscaleIPs":["100.1.2.3"],"LastHandshake":"bad"},
+            "idle":{"Active":false,"CurAddr":"","Relay":"sao","TailscaleIPs":["100.1.2.4"]}
+        }}));
+        let path = |ip: &str| paths.get(ip.parse().unwrap()).unwrap();
+        assert_eq!(path("100.1.2.1"), PeerPath { kind:"direct", handshake_ms:1_767_225_600_123 });
+        assert_eq!(path("::1"), path("100.1.2.1"));
+        assert_eq!(path("100.1.2.2"), PeerPath { kind:"derp", handshake_ms:0 });
+        assert_eq!(path("100.1.2.3"), PeerPath { kind:"unknownPath", handshake_ms:0 });
+        assert_eq!(path("100.1.2.4").kind, "unknownPath");
+    }
 
     #[test]
     fn status_names_this_node() {
@@ -501,5 +693,89 @@ mod tests {
         assert_eq!(parse_whois(&json!({ "Node": {}, "UserProfile": { "ID": 1, "LoginName": "me@example.com" } })).unwrap(), "me@example.com");
         assert!(parse_whois(&json!({ "Node": {} })).is_err());
         assert!(parse_whois(&json!({ "UserProfile": { "LoginName": "" } })).is_err());
+    }
+
+    /// A `tailscale status --json` in the shape 1.104 prints: this host (user 1, me@example.com),
+    /// and peers of every kind the list must keep or drop.
+    fn tailnet_status() -> Value {
+        let peer = |name: &str, os: &str, user: u64, online: bool, ip: &str| json!({
+            "HostName": name, "DNSName": format!("{}.tail0.ts.net.", name.to_lowercase()), "OS": os,
+            "UserID": user, "Online": online, "TailscaleIPs": [ip, "fd7a:115c:a1e0::1"],
+        });
+        let mut ssh = peer("box", "linux", 1, true, "100.64.0.2");
+        ssh["sshHostKeys"] = json!(["ssh-ed25519 AAAAC3Nza fixture"]);
+        let mut tagged = peer("ci", "linux", 1, true, "100.64.0.6");
+        tagged["Tags"] = json!(["tag:server"]);
+        let mut shared = peer("guest", "linux", 1, true, "100.64.0.7");
+        shared["ShareeNode"] = json!(true);
+        json!({
+            "BackendState": "Running",
+            "CurrentTailnet": { "Name": "me@example.com", "MagicDNSSuffix": "tail0.ts.net", "MagicDNSEnabled": true },
+            "Self": { "UserID": 1, "HostName": "pc", "OS": "linux", "TailscaleIPs": ["100.64.0.1"] },
+            "User": { "1": { "LoginName": "me@example.com" }, "2": { "LoginName": "other@example.com" }, "3": { "LoginName": "ME@Example.com" } },
+            "Peer": {
+                "a": ssh,
+                "b": peer("Laptop", "windows", 1, true, "100.64.0.3"),
+                "c": peer("asleep", "linux", 1, false, "100.64.0.4"),
+                "d": peer("phone", "android", 1, true, "100.64.0.5"),
+                "e": tagged,
+                "f": shared,
+                "g": peer("theirs", "linux", 2, true, "100.64.0.8"),
+                "h": peer("mac", "macOS", 1, true, "100.64.0.9"),
+                "i": peer("alias", "linux", 3, true, "100.64.0.10"),
+            }
+        })
+    }
+
+    #[test]
+    fn machines_are_this_logins_online_linux_and_windows_peers() {
+        let machines = parse_machines(&tailnet_status()).unwrap();
+        let names: Vec<&str> = machines.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["alias", "box", "Laptop"], "offline, Android, macOS, tagged, shared-in and other logins are left out");
+        let boxed = &machines[1];
+        assert_eq!(boxed.host(), "box.tail0.ts.net");
+        assert!(boxed.tailscale_ssh);
+        assert_eq!(machines[2].os, "windows");
+        assert!(!machines[2].tailscale_ssh);
+    }
+
+    #[test]
+    fn without_magic_dns_the_host_is_an_address() {
+        let mut status = tailnet_status();
+        status["CurrentTailnet"]["MagicDNSEnabled"] = json!(false);
+        let machines = parse_machines(&status).unwrap();
+        assert_eq!(machines.iter().find(|m| m.name == "box").unwrap().host(), "100.64.0.2");
+    }
+
+    #[test]
+    fn machines_need_tailscale_running_here() {
+        let mut status = tailnet_status();
+        status["BackendState"] = json!("NeedsLogin");
+        assert!(parse_machines(&status).unwrap_err().contains("NeedsLogin"));
+    }
+
+    #[test]
+    fn a_target_host_names_a_machine_by_name_dns_or_address() {
+        let m = parse_machines(&tailnet_status()).unwrap().into_iter().find(|m| m.name == "box").unwrap();
+        for host in ["box", "BOX", "box.tail0.ts.net", "box.tail0.ts.net.", "100.64.0.2", "fd7a:115c:a1e0::1", "[fd7a:115c:a1e0::1]"] {
+            assert!(m.is_named_by(host), "{host}");
+        }
+        for host in ["", "boxer", "box.example.com", "100.64.0.3"] {
+            assert!(!m.is_named_by(host), "{host}");
+        }
+    }
+
+    /// The real command line, against a fake `tailscale` that prints a status.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_cli_lists_machines_from_a_fake_tailscale() {
+        let dir = tempfile::tempdir().unwrap();
+        let json = dir.path().join("status.json");
+        std::fs::write(&json, tailnet_status().to_string()).unwrap();
+        let exe = dir.path().join("tailscale");
+        hird_executable::write_script(&exe, format!("#!/bin/sh\n[ \"$1 $2\" = \"status --json\" ] || exit 2\ncat '{}'\n", json.display()), 0o755).unwrap();
+        let cli = TailscaleCli { exe: Some(exe.into_os_string()) };
+        let names: Vec<String> = cli.machines().await.unwrap().into_iter().map(|m| m.name).collect();
+        assert_eq!(names, ["alias", "box", "Laptop"]);
     }
 }

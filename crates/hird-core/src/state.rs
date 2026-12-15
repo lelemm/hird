@@ -212,6 +212,9 @@ pub struct NewThreadDraft {
     pub fast_note: Option<String>,
     /// Composer content.
     pub draft: Draft,
+    /// A schedule draft (P627): the *when* and run mode in front of the sentence; its primary
+    /// button saves the schedule instead of starting a thread.
+    pub schedule: Option<crate::schedules::ScheduleForm>,
 }
 
 /// Selections for the next message of a started thread (sent as overrides on `turn/start`).
@@ -304,22 +307,45 @@ pub enum HelloOutcome {
     },
 }
 
+impl HubState {
+    pub fn recovering(&self) -> bool {
+        self.reconnecting || self.link_checking
+    }
+
+    /// The Retry surface supersedes the composer's single quiet progress line.
+    pub fn connection_hint(&self) -> Option<&'static str> {
+        if self.offer_recovery { None }
+        else if self.reconnecting { Some("Reconnecting to the hub…") }
+        else if self.link_checking { Some("Checking the connection to the hub…") }
+        else { None }
+    }
+}
+
 /// The hub attachment.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HubState {
     /// `hub/hello` completed with the same build.
     pub attached: bool,
+    /// The attached hub knows how to redirect the opening viewer's RDP time zone (P741).
+    pub desktop_time_zone: bool,
     /// The attached hub supports reviewed family archive and restore.
     pub thread_family_retention: bool,
     /// The hub can coordinate native Delete and keep orphan threads.
     pub thread_family_delete: bool,
     /// The hub automatically settles threads when a newly observed PR merges.
     pub auto_settle_on_pr_merge: bool,
+    pub diagnostic_telemetry: Option<bool>,
+    pub diagnostic_request: Option<u32>,
     pub agent_call_policy: hird_protocol::AgentCallPolicy,
     pub agent_call_quiet_periods: Vec<hird_protocol::AgentCallQuietPeriod>,
     pub time_zone: Option<String>,
     pub effective_time_zone: Option<String>,
     pub thread_wake: bool,
+    /// The hub keeps "Tell me when it finishes" (P629, `hub/hello`'s `finishNotice`).
+    pub finish_notice: bool,
+    /// The hub lists the other machines of its tailnet for **Transfer hub** (`hub/hello`'s
+    /// `tailnetMachines`, P632).
+    pub tailnet_machines: bool,
     /// The hub supports durable sending-device stamps.
     pub message_source: bool,
     /// A lost attach is being replaced. The last target and transcript state stays visible.
@@ -327,6 +353,8 @@ pub struct HubState {
     /// The attach link's probe has gone unanswered a while (P618): the window says it is
     /// checking the connection until a byte arrives or the link is given up.
     pub link_checking: bool,
+    /// The controller has exhausted quiet automatic recovery.
+    pub offer_recovery: bool,
     /// How `hub/hello` ended.
     pub outcome: HelloOutcome,
     /// The hub's build.
@@ -351,6 +379,8 @@ pub struct HubState {
     /// The hub's request reminder as a list (`hub/notifications/subscribe`), for a client that
     /// draws its own notifications; `None` until subscribed (and from a hub without it).
     pub request_feed: Option<hird_protocol::attach::RequestFeed>,
+    /// Latest activity snapshot, absent until a supporting hub sends one.
+    pub activity: Option<hird_protocol::attach::ActivityCounts>,
     /// "Allow the Android client over Tailscale" (`tailscaleAttach`), once known.
     pub tailscale_attach: Option<bool>,
     /// Targets whose first thread index (`thread/sync`) has not answered since `hub/hello`:
@@ -367,6 +397,9 @@ pub struct HubState {
     /// Where the hub can move (`hub/transfer/candidates`), once asked: every target, with
     /// whether it can take the hub and why not (docs/15-hub-transfer.md).
     pub transfer_candidates: Option<Result<Vec<hird_protocol::attach::HubTransferCandidate>, String>>,
+    /// The machines of the hub's tailnet that are not targets yet, from the same answer
+    /// (P632). `None` from an older hub, or before it answered.
+    pub transfer_tailnet: Option<hird_protocol::attach::HubTailnetMachines>,
     /// The transfer of this hub to another machine, as `hub/transfer/progress` last said.
     pub transfer: Option<HubTransfer>,
     /// The hub moved (`hub/moved`): where it is now. Kept until this client stops.
@@ -575,6 +608,8 @@ pub struct AppState {
     pub drafts: BTreeMap<ThreadKey, Draft>,
     /// New-thread drafts.
     pub new_threads: Vec<NewThreadDraft>,
+    /// The schedules of every target that keeps them (`schedule/list`, `schedule/changed`, P627).
+    pub schedules: BTreeMap<TargetId, Vec<hird_protocol::Schedule>>,
     /// Next-message settings per thread.
     pub next_settings: BTreeMap<ThreadKey, NextSettings>,
     /// A queued message being edited in a thread's composer (D166), by thread.
@@ -591,11 +626,15 @@ pub struct AppState {
     /// The checkouts each project's `hirdd` listed (`worktree/list`, P609), by window-unique
     /// project id. Absent: not asked yet.
     pub worktrees: BTreeMap<String, Vec<hird_protocol::WorktreeInfo>>,
+    /// The browser on the target (P638): browsers, pairings, threads' tabs, casts.
+    pub target_browser: crate::target_browser::TargetBrowserModel,
     /// The New worktree dialog (P609).
     pub new_worktree: Option<crate::worktrees::NewWorktree>,
     pub project_icons: Option<hird_protocol::attach::HubProjectIconListResult>,
     /// `hub/threads/find` results for the sidebar search, when attached to a real hub.
     pub find: Option<FindState>,
+    /// Conversation matches, independent of title search.
+    pub text_find: Option<crate::client::text_find::TextFindState>,
     /// Ephemeral, per-folder pages from the target's `thread/older`.
     pub sidebar_older: BTreeMap<crate::sidebar_discovery::OlderScope, crate::sidebar_discovery::Older>,
     /// What HIRD did on each SSH target during setup (when, the line it installed): from the
@@ -611,6 +650,12 @@ pub struct AppState {
     /// A harness-home change that leads to another store, waiting for the user's
     /// confirmation (P300). Never sent again on its own.
     pub home_confirm: Option<crate::settings::HomeConfirm>,
+    /// A harness update or daemon restart waiting for the user's confirmation (P633). Never
+    /// sent again on its own.
+    pub maintain_confirm: Option<crate::settings::maintenance::MaintenanceConfirm>,
+    /// Per (target, instance): the last harness maintenance the user started there (P633),
+    /// shown under the instance's row.
+    pub maintenance: std::collections::HashMap<(TargetId, InstanceId), crate::settings::maintenance::MaintenanceState>,
     /// SEAM (wire field missing): the WSL master switch (off by default). The hub settings
     /// carry no such field; window-local.
     pub wsl_on: bool,
@@ -667,6 +712,9 @@ pub struct ViewPref {
     pub unseen: bool,
     /// A worker retained in the ordinary thread list. Historical attribution remains.
     pub kept_as_thread: bool,
+    /// "Tell me when it finishes" (P629): how the hub tells the user; `None`: off.
+    #[serde(default)]
+    pub finish_notice: Option<hird_protocol::attach::FinishNotice>,
 }
 
 /// A change to view preferences: only the fields given change.
@@ -772,6 +820,13 @@ impl AppState {
     /// Whether an edit, cancel or Send now of this window is in flight for a queued message.
     pub fn queue_busy(&self, key: &ThreadKey, queue_id: &str) -> bool {
         self.transcripts.get(key).is_some_and(|t| t.queue_busy.contains(queue_id))
+    }
+
+    /// Only fresh ordinary messages can wait locally for a verified link.
+    pub fn can_queue_offline(&self, key: &ThreadKey) -> bool {
+        self.hub.hub_id.is_some() && !self.queue_edits.contains_key(key)
+            && crate::header::shell_mode(self, key).is_none()
+            && !self.drafts.get(key).is_some_and(|d| crate::compose::is_compact_command(&d.text))
     }
 
     /// Whether this window may send, steer, and answer on a thread.
@@ -1107,7 +1162,16 @@ impl AppState {
             if let Some(u) = t.get("mutedUntil") {
                 e.muted_until = u.as_str().and_then(crate::time::parse_rfc3339);
             }
+            // The hub sends whole entries: no `finishNotice` is off.
+            e.finish_notice = t.get("finishNotice").and_then(serde_json::Value::as_str)
+                .map(hird_protocol::attach::FinishNotice::from)
+                .filter(|n| !matches!(n, hird_protocol::attach::FinishNotice::Unknown(_)));
         }
+    }
+
+    /// "Tell me when it finishes" on this thread (P629), when the hub keeps it.
+    pub fn finish_notice(&self, key: &ThreadKey) -> Option<&hird_protocol::attach::FinishNotice> {
+        self.view.get(key).filter(|_| self.hub.finish_notice).and_then(|v| v.finish_notice.as_ref())
     }
 
     /// The project a thread belongs to, if any: the user project its target resolved

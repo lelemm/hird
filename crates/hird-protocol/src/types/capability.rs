@@ -23,6 +23,11 @@ open_enum! {
         HubHostRoutes = "hubHostRoutes",
         /// This target supports interactive PTY sessions.
         Terminal = "terminal",
+        /// `hirdd` answers `desktop/endpoints` and `desktop/probe`: where the graphical desktop of this machine (the
+        /// Windows host of a WSL distro, or this machine itself) accepts RDP (docs/18-desktop.md).
+        RemoteDesktop = "remoteDesktop",
+        /// The target can host the Microsoft Entra sign-in page for RDP.
+        EntraSignIn = "entraSignIn",
         /// Worktree file browser.
         FileView = "fileView",
         /// Bounded binary reads inside a worktree.
@@ -46,6 +51,14 @@ open_enum! {
         /// instance or in a thread's effective capabilities: the harness can be told which
         /// language the call speaks (docs/plan/voice-call.md § Language).
         VoiceCallLanguage = "voiceCallLanguage",
+        /// On an instance (P633, *Proposed*): `providerInstance/maintain` can run the
+        /// harness's own sign-in on the user's click.
+        HarnessSignIn = "harnessSignIn",
+        /// On an instance: `providerInstance/maintain` can run the harness's own updater.
+        HarnessUpdate = "harnessUpdate",
+        /// On an instance: `providerInstance/maintain` can restart the harness's daemon, after
+        /// a confirmation listing the turns it would interrupt.
+        HarnessDaemonRestart = "harnessDaemonRestart",
         VoiceCallPresence = "voiceCallPresence",
         /// Permission mode can change during a running turn.
         ModeChangeLive = "modeChangeLive",
@@ -72,12 +85,33 @@ open_enum! {
         /// `hirdd` answers `project/clone`: it clones a repository on the target (with the
         /// target's own `gh` or `az` sign-in when the URL is theirs) and makes it a project.
         ProjectClone = "projectClone",
+        /// `hirdd` answers `search/text` from a full-text index of what was said in its threads
+        /// (P631, P664). Announced only when the runtime opened an SQLite FTS5 index.
+        TextSearch = "textSearch",
         /// As a daemon feature: `hirdd` implements `worktree/list` and `worktree/create` (P609).
         Worktrees = "worktrees",
         /// As a daemon feature: `hirdd` implements `worktree/branches` and `worktree/create`'s
         /// `base` (P613).
         WorktreeBase = "worktreeBase",
+        /// As a daemon feature: `hirdd` implements `targetBrowser/*` (P638): the user's own browsers
+        /// on the target, through HIRD's extension, and agents' `browser_*` tools through them.
+        TargetBrowser = "targetBrowser",
+        /// As a daemon feature: `hirdd` answers `targetBrowser/suggest` (P737): address
+        /// suggestions for the user's own address field, from the profile's history when its
+        /// extension offers it, else from HIRD's own addresses and the profile's open tabs.
+        TargetBrowserSuggest = "targetBrowserSuggest",
+        /// As a daemon feature: `hirdd` answers `targetBrowser/castLossless` (decision `cast-lossless-at-rest`): once a cast's
+        /// page settles it sends one lossless (PNG) picture, for a hub that draws the cast as
+        /// desktop pictures.
+        TargetBrowserLossless = "targetBrowserLossless",
+        /// As a daemon feature: `hirdd` stores a project's default permission tier and answers
+        /// `project/setDefaultTier` (P628, proposed).
+        ProjectDefaultTier = "projectDefaultTier",
         ThreadWake = "threadWake",
+        /// As a daemon feature: `hirdd` stores and fires schedules (`schedule/*`, P627).
+        Schedules = "schedules",
+        /// As a daemon feature: `hirdd` runs schedules on forge events (`ScheduleWhen::Forge`).
+        ScheduleForgeEvents = "scheduleForgeEvents",
         ThreadFamilyRetention = "threadFamilyRetention",
         /// The participant can close and reconcile native family Delete operations.
         ThreadFamilyDelete = "threadFamilyDelete",
@@ -188,6 +222,12 @@ open_enum! {
         ContextUsage = "contextUsage",
         /// Reports rate limits.
         RateLimits = "rateLimits",
+        /// The harness reports a turn that its account's usage limit ended, distinctly from
+        /// other failures, and when that limit resets (Codex: `usageLimitExceeded` with the
+        /// exhausted window's `resetsAt`; Claude Code: an assistant `error: "rate_limit"` with a
+        /// `rejected` `rate_limit_event`). Settings then offers the instance's **When the limit
+        /// is reached** (`ProviderInstanceConfig.onLimit`, P630).
+        LimitReached = "limitReached",
         /// Can enumerate models.
         ModelList = "modelList",
         // Working with other agents

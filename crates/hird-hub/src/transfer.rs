@@ -941,26 +941,22 @@ mod tests {
 
     #[cfg(unix)]
     fn fake_systemctl(bin: &Path, log: &Path, active: bool) {
-        use std::os::unix::fs::PermissionsExt as _;
         std::fs::create_dir_all(bin).unwrap();
         let fake = bin.join("systemctl");
         let code = if active { 0 } else { 3 };
-        std::fs::write(&fake, format!("#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in is-active) exit {code};; show) printf 'LoadState=loaded\\nKillMode=process\\nExecStartPre=hird-hub-guard\\nOnFailure=hird-hub-rollback.service\\n';; esac\nexit 0\n", log.display())).unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hird_executable::write_script(&fake, format!("#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in is-active) exit {code};; show) printf 'LoadState=loaded\\nKillMode=process\\nExecStartPre=hird-hub-guard\\nOnFailure=hird-hub-rollback.service\\n';; esac\nexit 0\n", log.display()), 0o755).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn the_install_script_waits_for_placed_then_enables_the_service() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let (data, units, bin, log) = (dir.path().join("data"), dir.path().join("units"), dir.path().join("bin"), dir.path().join("log"));
         std::fs::create_dir_all(data.join("bin")).unwrap();
         std::fs::create_dir_all(&units).unwrap();
         fake_systemctl(&bin, &log, false);
         let hird = data.join("bin/hird");
-        std::fs::write(&hird, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&hird, std::fs::Permissions::from_mode(0o700)).unwrap();
+        hird_executable::write_script(&hird, "#!/bin/sh\n", 0o700).unwrap();
         let (d, u) = (data.to_str().unwrap(), units.to_str().unwrap());
 
         std::fs::write(data.join("transfer-bad.result"), r#"{"opId":"bad","status":"failed","message":"disk full"}"#).unwrap();
@@ -1040,12 +1036,11 @@ ExecStart=:"/home/me/a b/bin/hird" hub
     #[cfg(unix)]
     #[test]
     fn migration_reloads_without_stopping_and_checks_the_effective_kill_mode() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         let fake = bin.join("systemctl");
-        std::fs::write(&fake, r#"#!/bin/sh
+        hird_executable::write_script(&fake, r#"#!/bin/sh
 dir=$(dirname "$(dirname "$0")")
 [ "$1" = --user ] || exit 1
 shift
@@ -1059,8 +1054,7 @@ case "$*" in
   'show -p KillMode --value hird-hub.service') cat "$dir/mode" ;;
   *) exit 1 ;;
 esac
-"#).unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+"#, 0o700).unwrap();
 
         let state = dir.path().join("state");
         let mode = dir.path().join("mode");
@@ -1128,14 +1122,12 @@ esac
     #[cfg(unix)]
     #[test]
     fn the_wsl_bridge_says_how_the_service_is_when_the_hub_does_not_answer() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let (data, bin, log) = (dir.path().join("data"), dir.path().join("bin"), dir.path().join("log"));
         std::fs::create_dir_all(data.join("bin")).unwrap();
         fake_systemctl(&bin, &log, false);
         let hird = data.join("bin/hird");
-        std::fs::write(&hird, "#!/bin/sh\necho 'hird hub-bridge: no hub' >&2\nexit 1\n").unwrap();
-        std::fs::set_permissions(&hird, std::fs::Permissions::from_mode(0o700)).unwrap();
+        hird_executable::write_script(&hird, "#!/bin/sh\necho 'hird hub-bridge: no hub' >&2\nexit 1\n", 0o700).unwrap();
         let path = format!("{}:/usr/bin:/bin", bin.display());
         let out = std::process::Command::new("sh").arg("-c").arg(wsl_bridge_script()).env("PATH", path).env("HIRD_DATA_DIR", &data).output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);

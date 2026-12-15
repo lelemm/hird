@@ -1687,6 +1687,7 @@ fn narrow_native_scale_and_user_zoom_keep_the_caption_inside_the_client() {
     for native_scale in [1.0, 1.25, 1.5, 2.0] {
         for zoom in [1.0, 1.25, 2.0] {
             let ctx = egui::Context::default();
+            crate::titlebar::set_compositor_managed(&ctx, false);
             let mut app = app(&ctx);
             crate::screenshot::setup(&mut app, "narrow-720-update");
             app.ui.layout_size = None;
@@ -2460,6 +2461,8 @@ fn shell_transcript_activity_keeps_the_thought_open_and_toggles_tool_file_and_tu
     let thread = threads::billing();
     app.open(&thread, None);
     app.ui.worked.toggle(&thread, &"b-t1".into());
+    // The lone command is its script group of one: open it so its row is drawn.
+    app.ui.expansion.toggle_run(&thread, &"b4".into());
     settle(&ctx, &mut app);
     let thought = (thread.clone(), "b2".into());
     let tool = (thread.clone(), "b4".into());
@@ -2517,6 +2520,7 @@ fn shell_tool_raw_payload_opens_only_from_the_row_context_menu() {
         if scene == "03" {
             app.open(&thread, None);
             app.ui.worked.toggle(&thread, &"b-t1".into());
+            app.ui.expansion.toggle_run(&thread, &"b4".into());
         } else {
             crate::screenshot::setup(&mut app, scene);
         }
@@ -2951,4 +2955,98 @@ fn shell_jump_paints_transcript_on_both_sides_of_the_button() {
             }
         }
     }
+}
+
+#[test]
+fn shell_mark_all_read_top_bar_and_header_context_menu() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let fix = threads::fix();
+    let notes = threads::notes();
+    let worker = threads::users();
+    let remote_worker = threads::billing();
+    settle(&ctx, &mut app);
+    assert!(!anchors::snapshot(&ctx).contains_key("sidebar.bar.markRead"), "hidden when nothing is unread");
+
+    for key in [&fix, &notes, &worker, &remote_worker] {
+        app.client.state.view.entry(key.clone()).or_default().unseen = true;
+    }
+    settle(&ctx, &mut app);
+    let mark_btn = hit(&ctx, "sidebar.bar.markRead");
+    let new_btn = hit(&ctx, "sidebar.bar.new");
+    assert!(mark_btn.right() <= new_btn.left() + 0.5, "open-envelope icon sits beside New in the top bar");
+
+    // Right-click Pinned (which holds orchestrator, itself read, with unread workers) -> marks its workers read too.
+    click(&ctx, &mut app, hit(&ctx, "sidebar.group.pinned").center(), PointerButton::Secondary);
+    click(&ctx, &mut app, hit(&ctx, "menu.item.section.markAllRead").center(), PointerButton::Primary);
+    settle(&ctx, &mut app);
+    assert!(!app.client.state.is_unseen(&worker), "Pinned header cleared its thread's local unread worker");
+    assert!(!app.client.state.is_unseen(&remote_worker), "Pinned header cleared its thread's cross-machine unread worker");
+    assert!(app.client.state.is_unseen(&fix), "other group stays unread");
+    assert!(app.client.state.is_unseen(&notes), "other group stays unread");
+
+    // Right-click the project group header containing `fix` and choose Mark all as read.
+    let group_id = hird_core::sidebar::section_of(&app.client.state, app.ui.grouping, &fix).unwrap();
+    click(&ctx, &mut app, hit(&ctx, &format!("sidebar.group.{group_id}")).center(), PointerButton::Secondary);
+    click(&ctx, &mut app, hit(&ctx, "menu.item.section.markAllRead").center(), PointerButton::Primary);
+    settle(&ctx, &mut app);
+    assert!(!app.client.state.is_unseen(&fix), "group header cleared its own unread thread");
+    assert!(app.client.state.is_unseen(&notes), "other group stays unread");
+
+    // Re-mark `fix`, then right-click its machine header to clear the whole machine.
+    app.client.state.view.entry(fix.clone()).or_default().unseen = true;
+    settle(&ctx, &mut app);
+    let machine_id = hird_core::sidebar::machine_fold_key(&fix.target);
+    click(&ctx, &mut app, hit(&ctx, &format!("sidebar.group.{machine_id}")).center(), PointerButton::Secondary);
+    click(&ctx, &mut app, hit(&ctx, "menu.item.section.markAllRead").center(), PointerButton::Primary);
+    settle(&ctx, &mut app);
+    assert!(!app.client.state.is_unseen(&fix), "machine header cleared its unread thread");
+    assert!(app.client.state.is_unseen(&notes), "other machine stays unread");
+
+    // Re-mark a worker, then click the top-bar open envelope button to mark everything as read.
+    app.client.state.view.entry(worker.clone()).or_default().unseen = true;
+    settle(&ctx, &mut app);
+    click(&ctx, &mut app, hit(&ctx, "sidebar.bar.markRead").center(), PointerButton::Primary);
+    settle(&ctx, &mut app);
+    assert!(!app.client.state.is_unseen(&notes));
+    assert!(!app.client.state.is_unseen(&worker));
+    assert!(!anchors::snapshot(&ctx).contains_key("sidebar.bar.markRead"), "button disappears once everything is read");
+}
+
+/// In a narrow sidebar the envelope never overlaps the `⋯`: from the minimum width up, it is
+/// either drawn clear of it or listed in the `⋯` menu, where it still marks everything read.
+#[test]
+fn shell_mark_all_read_never_overlaps_the_overflow_in_a_narrow_sidebar() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let fix = threads::fix();
+    app.client.state.view.entry(fix.clone()).or_default().unseen = true;
+    let mut folded = false;
+    let mut width = hird_core::strip::MIN_WIDTH;
+    while width <= hird_core::strip::DEFAULT_WIDTH {
+        app.ui.sidebar.width = width;
+        settle(&ctx, &mut app);
+        let snap = anchors::snapshot(&ctx);
+        let mark = snap.contains_key("sidebar.bar.markRead").then(|| hit(&ctx, "sidebar.bar.markRead"));
+        match mark {
+            Some(mark) => {
+                if snap.contains_key("sidebar.bar.overflow") {
+                    let over = hit(&ctx, "sidebar.bar.overflow");
+                    assert!(over.right() <= mark.left() + 0.5, "at {width}: ⋯ {over:?} overlaps envelope {mark:?}");
+                }
+            }
+            None => {
+                assert!(snap.contains_key("sidebar.bar.overflow"), "at {width}: envelope folded, so ⋯ is shown");
+                folded = true;
+            }
+        }
+        width += 5.0;
+    }
+    assert!(folded, "the minimum width folds the envelope into ⋯");
+    app.ui.sidebar.width = hird_core::strip::MIN_WIDTH;
+    settle(&ctx, &mut app);
+    click(&ctx, &mut app, hit(&ctx, "sidebar.bar.overflow").center(), PointerButton::Primary);
+    click(&ctx, &mut app, hit(&ctx, "menu.item.nav.markAllRead").center(), PointerButton::Primary);
+    settle(&ctx, &mut app);
+    assert!(!app.client.state.is_unseen(&fix), "Mark all as read in ⋯ clears everything");
 }
