@@ -287,3 +287,37 @@ fn black_to_wallpaper_can_replace_an_exact_tile_then_recover() {
     assert_eq!(fill[6], FULL);
     assert_eq!(dec.decode(&fill).unwrap().rgba, black);
 }
+
+/// On a slow link a tile that would go lossless goes as a JPEG while the screen moves, and
+/// refinement still makes it exact (decision `cast-slow-link`).
+#[test]
+fn lean_pictures_go_jpeg_and_refinement_still_makes_them_exact() {
+    let area = screen(64, 64);
+    let disc = |cx: f32| -> Vec<u8> {
+        let mut pixels = Vec::with_capacity(area.bytes());
+        for y in 0..64 {
+            for x in 0..64 {
+                let d = ((x as f32 - cx).hypot(y as f32 - 32.) - 24.).clamp(0., 1.);
+                let v = (40. + 215. * d) as u8;
+                pixels.extend([v, v, 255, 255]);
+            }
+        }
+        pixels
+    };
+    let mut usual = Encoder::default();
+    picture(&mut usual, area, &disc(30.), false);
+    assert_ne!(picture(&mut usual, area, &disc(36.), false)[6], JPEG, "a plain moved disc goes lossless");
+
+    let mut lean = Encoder::default();
+    let mut dec = Decoder::default();
+    lean.set_lean(true);
+    dec.decode(&picture(&mut lean, area, &disc(30.), false)).unwrap();
+    let moved = picture(&mut lean, area, &disc(36.), false);
+    assert_eq!(moved[6], JPEG, "lean: the same move goes JPEG");
+    dec.decode(&moved).unwrap();
+    assert!(lean.refinement().is_some(), "the tile is approximate");
+    let refined = picture(&mut lean, area, &disc(36.), true);
+    assert_ne!(refined[6], JPEG);
+    assert_eq!(dec.decode(&refined).unwrap().rgba, disc(36.), "refinement is exact even when lean");
+    assert!(lean.refinement().is_none());
+}

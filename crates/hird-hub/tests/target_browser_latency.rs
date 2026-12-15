@@ -8,7 +8,8 @@
 //! ```
 //!
 //! `HIRD_CAST_LINK` is `lan` (unshaped) or `mobile` (1 Mbit/s each way, 75–105 ms one way);
-//! `HIRD_CAST_VIEWPORT` is `desktop` (1280×800 @1) or `phone` (412×860 @3); `HIRD_CAST_ARGS`
+//! `HIRD_CAST_VIEWPORT` is `desktop` (1280×800 @1), `phone` (412×860 @3) or `phonepx` (1080×1700
+//! @1, the phone's own pixels as Android casts now); `HIRD_CAST_ARGS`
 //! adds browser switches (default `--headless=new`). The viewer sends a mouse move every 16 ms
 //! for 4 s and acknowledges each frame as it arrives (plus `HIRD_CAST_DRAW_MS`, default 8). The
 //! page paints a marker whose colour encodes the newest move; every JPEG and `frames.json` go to
@@ -222,7 +223,11 @@ fn cast_latency_through_the_real_hub() {
     };
     link.request_blocking(attach::names::HELLO, json!({ "build": BUILD }), Duration::from_secs(30)).expect("hello");
     let mut v = Viewer { link, next: 0 };
-    let viewport = if phone {
+    let phonepx = std::env::var("HIRD_CAST_VIEWPORT").is_ok_and(|v| v == "phonepx");
+    let viewport = if phonepx {
+        // The phone as Android casts now: the pane's own pixels at scale 1 (P748).
+        json!({ "width": 1080, "height": 1700, "scale": 1.0, "mobile": true, "touch": false })
+    } else if phone {
         json!({ "width": 412, "height": 860, "scale": 3.0, "mobile": true, "touch": false })
     } else {
         json!({ "width": 1280, "height": 800, "scale": 1.0, "mobile": false, "touch": false })

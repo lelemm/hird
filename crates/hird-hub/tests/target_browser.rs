@@ -164,31 +164,33 @@ fn a_cast_can_take_its_pictures_on_the_desktop_picture_path() {
     assert!(l <= 148 && r >= 172 && t <= 88 && b >= 112 && (r - l) <= 192 && (b - t) <= 192, "only the tiles around the change: {l},{t}..{r},{b}");
     wait_until("the hub acknowledged the second frame", || acked(2));
 
-    // Two undrawn: a third frame waits, and so does hirdd's acknowledgement of it, until one is drawn.
+    // A third goes too; with three undrawn a fourth waits for the viewer, yet `hirdd` is
+    // acknowledged once the hub has decoded its frame, so the browser captures the next meanwhile.
     daemon.originate_notification(names::TARGET_BROWSER_FRAME, json!({ "cast": "w1-c1", "seq": 3, "data": jpeg_b64(320, 200, Some((40, 40))), "width": 320, "height": 200 }));
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    assert!(window.link.try_recv_data().is_none(), "two pictures in flight");
-    assert!(!acked(3), "hirdd waits while the viewer cannot take more");
-    window.call(attach::names::DESKTOP_FRAME_ACK, json!({ "stream": stream })).expect("ack");
     take_picture(&window, stream, &mut decoder);
     wait_until("the hub acknowledged the third frame", || acked(3));
-
-    // A frame held when the stream goes is still acknowledged, so hirdd goes on.
     daemon.originate_notification(names::TARGET_BROWSER_FRAME, json!({ "cast": "w1-c1", "seq": 4, "data": jpeg_b64(320, 200, Some((100, 150))), "width": 320, "height": 200 }));
+    wait_until("the fourth frame acknowledged though the viewer is full", || acked(4));
     std::thread::sleep(std::time::Duration::from_millis(200));
-    assert!(!acked(4), "held while two are undrawn");
+    assert!(window.link.try_recv_data().is_none(), "three pictures in flight");
+    // A newer frame replaces the screen; the viewer's next picture carries the newest.
+    daemon.originate_notification(names::TARGET_BROWSER_FRAME, json!({ "cast": "w1-c1", "seq": 5, "data": jpeg_b64(320, 200, Some((260, 40))), "width": 320, "height": 200 }));
+    wait_until("the fifth frame acknowledged", || acked(5));
+    window.call(attach::names::DESKTOP_FRAME_ACK, json!({ "stream": stream })).expect("ack");
+    let (_, (l, _, r, _)) = take_picture(&window, stream, &mut decoder);
+    assert!(r >= 272, "the picture holds the newest frame's change: ..{r}");
+    assert!(l <= 112, "and the earlier one's, coalesced: {l}..");
 
     // Hiding the stream: the cast's frames go back to the window as JPEG frames, as before.
     window.call(attach::names::DESKTOP_HIDE, json!({ "stream": stream })).expect("hide");
-    wait_until("the held frame acknowledged", || acked(4));
     // The window gets the newest frame at once: a still page sends no other.
     let mut newest = Vec::new();
     wait_until("the newest frame at the window", || {
         newest.extend(notes(&window, names::TARGET_BROWSER_FRAME));
         !newest.is_empty()
     });
-    assert_eq!(newest[0]["params"]["seq"], 4);
-    daemon.originate_notification(names::TARGET_BROWSER_FRAME, json!({ "cast": "w1-c1", "seq": 5, "data": "AAAA", "width": 320, "height": 200 }));
+    assert_eq!(newest[0]["params"]["seq"], 5);
+    daemon.originate_notification(names::TARGET_BROWSER_FRAME, json!({ "cast": "w1-c1", "seq": 6, "data": "AAAA", "width": 320, "height": 200 }));
     let mut got = Vec::new();
     wait_until("the JPEG frame at the window again", || {
         got.extend(notes(&window, names::TARGET_BROWSER_FRAME));

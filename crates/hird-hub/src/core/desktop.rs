@@ -1091,7 +1091,7 @@ impl Core {
 
     pub(super) fn desktop_event(&mut self, event: Event) {
         match event {
-            Event::BrowserWake(stream) => self.browser_pictures(stream),
+            Event::BrowserWake(stream) => self.browser_pictures_decoded(stream),
             Event::Encoded(stream, generation, result) => {
                 let Some(v) = self.desktops.viewers.get_mut(&stream) else {
                     self.browser_pictures_encoded(stream, &generation, result);
@@ -1218,7 +1218,8 @@ impl Core {
                 continue;
             }
             if let Some(sender) = &mut v.tiles {
-                if sender.schedule(stream, &mut v.dirty, live.session.screen_reader(), &self.tx) {
+                let lean = v.pacing.as_ref().is_some_and(pacing::Pictures::lean);
+                if sender.schedule(stream, &mut v.dirty, live.session.screen_reader(), &self.tx, lean) {
                     continue;
                 }
                 v.tiles = None;

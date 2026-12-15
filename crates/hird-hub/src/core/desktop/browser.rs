@@ -17,9 +17,10 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Side of a tile compared between frames, as the encoder's grid.
 const TILE: usize = 64;
 
-/// Pictures sent and not yet drawn. Two keep a slow, long link busy while the viewer draws (as
-/// the JPEG frames' two in flight, P732); the link's own pace is the fragment credits.
-const IN_FLIGHT: u32 = 2;
+/// Pictures sent and not yet drawn. Three keep a slow, long link busy while the viewer draws
+/// (measured on 1 Mbit/s, 150–210 ms round trip: 7 → 10–12 pictures a second, and less waiting
+/// for a slot; decision `cast-slow-link`); the link's own pace is the fragment credits.
+const IN_FLIGHT: u32 = 3;
 
 /// One window's cast shown as desktop pictures.
 #[derive(Debug)]
@@ -31,8 +32,9 @@ pub(in crate::core) struct BrowserViewer {
     pub(super) tiles: tiles::Sender,
     pub(super) in_flight: u32,
     pub(super) dirty: Option<hird_rdp::Rect>,
-    /// `hirdd`'s frames taken but not yet acknowledged: held while the viewer cannot take more,
-    /// so `hirdd` paints no faster than the viewer draws.
+    /// `hirdd`'s frames taken but not yet decoded: acknowledged once one is, so `hirdd`
+    /// captures the next while a picture crosses the link, and the hub decodes no faster than
+    /// it can (a newer frame replaces one still waiting).
     held: Vec<u64>,
     /// The newest frame `hirdd` sent, for the window once the cast leaves this path: a still
     /// page sends no other.
@@ -127,7 +129,10 @@ impl Core {
                     next = worker_decode.ready.wait(next).unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
             };
-            if apply_jpeg(&worker_source, &jpeg) && tx.send(CoreEvent::Desktop(Event::BrowserWake(stream))).is_err() {
+            apply_jpeg(&worker_source, &jpeg);
+            // Decoded, changed or not: the frames taken so far are acknowledged, so `hirdd`
+            // captures the next while this one is sent.
+            if tx.send(CoreEvent::Desktop(Event::BrowserWake(stream))).is_err() {
                 return;
             }
         });
@@ -150,20 +155,24 @@ impl Core {
         Ok(to_value(&TargetBrowserPicturesResult { stream, paced_pictures: p.paced_pictures }))
     }
 
-    /// A frame of a cast shown as pictures: the hub takes it and decodes it off this thread, and
-    /// acknowledges it to `hirdd` (as the client would) once the viewer can take more. Returns
+    /// A frame of a cast shown as pictures: the hub takes it, decodes it off this thread, and
+    /// acknowledges it to `hirdd` (as the client would) once decoded, whatever the viewer is
+    /// doing, so the screen holds the newest frame when the viewer can take a picture. Returns
     /// whether the cast is one.
     pub(in crate::core) fn browser_pictures_frame(&mut self, target: &TargetId, params: &Value) -> bool {
         let Some(cast) = params.get("cast").and_then(Value::as_str) else { return false };
         let Some((&stream, v)) = self.desktops.browser.iter_mut().find(|(_, v)| &v.target == target && v.cast == cast) else { return false };
         if let Ok(frame) = serde_json::from_value::<TargetBrowserFrame>(params.clone()) {
-            if let Ok(jpeg) = base64::engine::general_purpose::STANDARD.decode(frame.data.as_bytes()) {
-                *lock(&v.decode.next) = Some(jpeg);
-                v.decode.ready.notify_one();
-            }
             v.held.push(frame.seq);
             v.last = Some(params.clone());
-            self.browser_pictures_release(stream);
+            match base64::engine::general_purpose::STANDARD.decode(frame.data.as_bytes()) {
+                // Acknowledged once decoded (or replaced by a newer frame before it was).
+                Ok(jpeg) => {
+                    *lock(&v.decode.next) = Some(jpeg);
+                    v.decode.ready.notify_one();
+                }
+                Err(_) => self.browser_pictures_release(stream),
+            }
         }
         true
     }
@@ -174,10 +183,10 @@ impl Core {
         v.in_flight < IN_FLIGHT && !v.pacing.as_ref().is_some_and(pacing::Pictures::queued)
     }
 
-    /// Acknowledges `hirdd`'s held frames once the viewer can take more.
+    /// Acknowledges `hirdd`'s frames taken so far.
     fn browser_pictures_release(&mut self, stream: StreamId) {
         let Some(v) = self.desktops.browser.get_mut(&stream) else { return };
-        if v.held.is_empty() || !Self::browser_viewer_ready(v) {
+        if v.held.is_empty() {
             return;
         }
         let (target, cast) = (v.target.clone(), v.cast.clone());
@@ -197,11 +206,19 @@ impl Core {
             return;
         }
         let reader = v.source.reader();
-        if !v.tiles.schedule(stream, &mut v.dirty, reader, &self.tx) {
+        let lean = v.pacing.as_ref().is_some_and(pacing::Pictures::lean);
+        if !v.tiles.schedule(stream, &mut v.dirty, reader, &self.tx, lean) {
             self.browser_pictures_close(stream);
             return;
         }
+    }
+
+    /// A frame was decoded into the screen: `hirdd` may capture the next (a newer frame
+    /// overwrites the screen; the viewer gets the changed tiles when it can take a picture),
+    /// and the viewer gets a picture if it can.
+    pub(in crate::core) fn browser_pictures_decoded(&mut self, stream: StreamId) {
         self.browser_pictures_release(stream);
+        self.browser_pictures(stream);
     }
 
     /// A picture was encoded for a browser viewer. Returns whether `stream` is one.

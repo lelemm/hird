@@ -3,11 +3,22 @@ use zstd::bulk::Compressor;
 
 use super::{Error, FULL, GROUP, Grid, JPEG, MAX_DATA, MAX_PAYLOAD, Rect, SIDE, TILE_BYTES, XOR};
 
-/// Sender state for one viewer.
+/// Sender state for one viewer. The second field: lean pictures (a slow link, P749).
 #[derive(Default, Debug)]
-pub struct Encoder(Grid);
+pub struct Encoder(Grid, bool);
+
+/// JPEG quality of a tile: the usual, and lean (a slow link, where pictures in motion should be
+/// cheap; refinement makes them exact once the screen is still).
+const QUALITY: u8 = 70;
+const LEAN_QUALITY: u8 = 45;
 
 impl Encoder {
+    /// On a slow link, any tile that is not a tiny change goes as a lower-quality JPEG while the
+    /// screen moves; refinement still makes it exact once it is still (P749).
+    pub fn set_lean(&mut self, lean: bool) {
+        self.1 = lean;
+    }
+
     /// One approximate tile to refresh losslessly (at most 16 KiB of input).
     pub fn refinement(&self) -> Option<Rect> {
         let id = self.0.tiles.iter().position(|t| !t.exact)?;
@@ -25,6 +36,7 @@ impl Encoder {
         rgba: &[u8],
         refine: bool,
     ) -> Result<Option<Vec<u8>>, Error> {
+        let lean = self.1;
         let grid = &mut self.0;
         let reset = grid.reset(width, height)?;
         if (reset && area != grid.screen)
@@ -98,7 +110,7 @@ impl Encoder {
             } else {
                 let plain = estimate(&source)?;
                 if !refine
-                    && xor.min(plain) > if flat { 1152 } else { 640 }
+                    && (lean || xor.min(plain) > if flat { 1152 } else { 640 })
                     && source.len() >= TILE_BYTES / 4
                     && source.as_chunks::<4>().0.iter().all(|p| p[3] == 255)
                 {
@@ -121,14 +133,14 @@ impl Encoder {
             count += 1;
             batch.ids.push(id);
             if batch.ids.len() == GROUP {
-                batch.flush(&mut output, &mut compressor)?;
+                batch.flush(&mut output, &mut compressor, if lean { LEAN_QUALITY } else { QUALITY })?;
             }
         }
         if count == 0 {
             return Ok(None);
         }
         for batch in &mut batches {
-            batch.flush(&mut output, &mut compressor)?;
+            batch.flush(&mut output, &mut compressor, if lean { LEAN_QUALITY } else { QUALITY })?;
         }
         output[4..6].copy_from_slice(&count.to_le_bytes());
         Ok(Some(output))
@@ -172,6 +184,7 @@ impl Batch {
         &mut self,
         output: &mut Vec<u8>,
         compressor: &mut Compressor<'_>,
+        quality: u8,
     ) -> Result<(), Error> {
         if self.ids.is_empty() {
             return Ok(());
@@ -180,7 +193,7 @@ impl Batch {
         let bytes = if self.mode == JPEG {
             let mut bytes = Vec::new();
             let side = u32::from(SIDE);
-            JpegEncoder::new_with_quality(&mut bytes, 70)
+            JpegEncoder::new_with_quality(&mut bytes, quality)
                 .encode(
                     &self.data,
                     side,

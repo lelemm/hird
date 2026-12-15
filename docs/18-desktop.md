@@ -490,6 +490,14 @@ The rest of this section is *Proposed*.
     from the current screen. Pending damage takes priority at each scheduling opportunity.
     A refinement already in flight costs at most one tile (16 KiB raw) and its acknowledgement.
     Refinement stops when every tile is exact. No client polling or repaint timer is needed.
+  - **Lean pictures on a slow link** (decision `cast-slow-link`, Proposed). A viewer with paced
+    pictures has its link's rate measured from the fragments' credits: credits of fragments
+    sent close together arrive spaced by the bottleneck's time to carry one. Under about
+    400 KB/s (3.2 Mbit/s) the viewer's pictures go lean until the rate is over 600 KB/s: any
+    tile that is not a tiny delta goes as a JPEG at quality 45 (70 otherwise) while the screen
+    moves, and refinement makes it exact once it is still, as for any approximate tile. On a
+    1 Mbit/s link this cut a browser cast's pictures from about 10 KB to about 2 KB. A LAN never
+    goes lean.
   - Each endpoint retains one extra RGBA reference per active viewer, 4 bytes per pixel plus
     tile metadata (7.91 MiB at 1920×1080, at most 256 MiB and 16,384 tiles at 8192²).
     This excludes transient crops, compressed pieces, the patch and display buffers. The

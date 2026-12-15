@@ -14,6 +14,8 @@ const QUIET: Duration = Duration::from_millis(600);
 struct Job {
     screen: hird_rdp::ScreenReader,
     dirty: Option<hird_rdp::Rect>,
+    /// A slow link: cheap pictures in motion (P749).
+    lean: bool,
 }
 
 #[derive(Default, Debug)]
@@ -50,6 +52,7 @@ impl Sender {
         dirty: &mut Option<hird_rdp::Rect>,
         screen: hird_rdp::ScreenReader,
         tx: &tokio::sync::mpsc::UnboundedSender<CoreEvent>,
+        lean: bool,
     ) -> bool {
         let now = Instant::now();
         if self.busy || (dirty.is_none() && !self.ready(now)) {
@@ -65,6 +68,7 @@ impl Sender {
                     let mut encoder = Encoder::default();
                     let mut size = (0, 0);
                     while let Ok(job) = recv.recv() {
+                        encoder.set_lean(job.lean);
                         let frames = encode(&mut encoder, &mut size, job);
                         let output = Output {
                             frames,
@@ -96,6 +100,7 @@ impl Sender {
                 .send(Job {
                     screen,
                     dirty: dirty.take(),
+                    lean,
                 })
                 .is_ok()
         })
