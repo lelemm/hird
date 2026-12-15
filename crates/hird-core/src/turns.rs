@@ -307,6 +307,140 @@ fn collapse_inner(t: &Transcript, key: &ThreadKey, blocks: &[Block], opened: &Op
     out
 }
 
+/// One open collapsible message grouper in a laid-out block list: its header block, the last
+/// block of its collapsible body (inclusive), and its nesting depth (`0` for a top-level
+/// grouper — an open `Worked` turn or a standalone open `Folded` activity/script group — and
+/// `1` for an open `Folded` group nested inside an open `Worked` turn).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenGroup {
+    /// Index of the header block (`Block::Worked` or `Block::Folded`) in `blocks`.
+    pub header: usize,
+    /// Index of the last block belonging to the group's collapsible body (strictly `> header`).
+    pub end: usize,
+    /// `0` for outer/standalone groupers, `1` for a `Folded` group nested inside an open `Worked`.
+    pub depth: u8,
+}
+
+/// Where an active sticky group header sits in scroll-content coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StickyHeader {
+    /// Index of the header block in `blocks`.
+    pub header: usize,
+    /// Nesting depth (`0` outer, `1` inner).
+    pub depth: u8,
+    /// Sticky top in scroll-content coordinates.
+    pub top: f32,
+    /// Height of the header block.
+    pub height: f32,
+    /// Top of the clip window for this header in scroll-content coordinates (`view_top` for
+    /// depth 0, or the depth-0 header's bottom for depth 1 so an inner header tucks cleanly
+    /// under its outer header as its body ends).
+    pub clip_top: f32,
+}
+
+/// Find every open collapsible message grouper (`Block::Worked` and open `Block::Folded`
+/// activity/script runs) in `blocks`, together with the inclusive end index of its collapsible
+/// body and its nesting depth.
+pub fn open_groups(blocks: &[Block], t: &Transcript) -> Vec<OpenGroup> {
+    let mut out = Vec::new();
+    let mut worked_end: Option<usize> = None;
+    for (i, b) in blocks.iter().enumerate() {
+        if worked_end.is_some_and(|end| i > end) {
+            worked_end = None;
+        }
+        match b {
+            Block::Worked { turn, expanded: true, .. } => {
+                let mut turn_end = i + 1;
+                while turn_end < blocks.len() {
+                    if matches!(blocks[turn_end], Block::Copy { .. }) {
+                        turn_end += 1;
+                        continue;
+                    }
+                    // TurnChanges (and any diffs grouped under it) sits outside the Worked fold.
+                    if matches!(blocks[turn_end], Block::TurnChanges { .. })
+                        || block_turn(&blocks[turn_end], t) != Some(turn)
+                    {
+                        break;
+                    }
+                    turn_end += 1;
+                }
+                let last_prose = (i + 1..turn_end).rev().find(|&k| matches!(blocks[k], Block::Prose { .. }));
+                if let Some(end) = (i + 1..turn_end).rev().find(|&k| {
+                    !matches!(blocks[k], Block::Copy { .. }) && Some(k) != last_prose && !always_shown(&blocks[k], t)
+                }) {
+                    out.push(OpenGroup { header: i, end, depth: 0 });
+                    worked_end = Some(end);
+                }
+            }
+            // An open fold is followed by its own run. Its first line may not be `first`: a
+            // file change moved under the turn's **Changed N files** leaves the run.
+            Block::Folded { first, last_index, .. }
+                if matches!(blocks.get(i + 1), Some(Block::Run { lines }) if lines.first().is_some_and(|l|
+                    t.index_of(first).is_some_and(|start| (start..=*last_index).contains(&l.index)))) =>
+            {
+                let depth = u8::from(worked_end.is_some_and(|end| i < end));
+                out.push(OpenGroup { header: i, end: i + 1, depth });
+            }
+            Block::TurnChanges { expanded: true, .. }
+                if matches!(blocks.get(i + 1), Some(Block::Run { lines }) if !lines.is_empty()) =>
+            {
+                out.push(OpenGroup { header: i, end: i + 1, depth: 0 });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Compute the sticky group headers (at most one per depth: outer `Worked` / top-level `Folded`
+/// and nested `Folded`) visible at scroll offset `view_top`.
+pub fn sticky_headers(groups: &[OpenGroup], tops: &[f32], heights: &[f32], view_top: f32) -> [Option<StickyHeader>; 2] {
+    let bounds = |g: &OpenGroup| {
+        let top = tops[g.header];
+        let height = heights[g.header];
+        let bottom = (tops[g.end] + heights[g.end]).max(top + height);
+        (top, height, bottom)
+    };
+    let mut out = [None, None];
+    let outer = groups.iter().find(|g| {
+        if g.depth != 0 {
+            return false;
+        }
+        let (top, _, bottom) = bounds(g);
+        top < view_top && bottom > view_top
+    });
+    if let Some(outer) = outer {
+        let (_, h0, b0) = bounds(outer);
+        let y0 = view_top.min(b0 - h0);
+        let slot1 = y0 + h0;
+        out[0] = Some(StickyHeader {
+            header: outer.header,
+            depth: 0,
+            top: y0,
+            height: h0,
+            clip_top: view_top,
+        });
+        if let Some(inner) = groups.iter().find(|g| {
+            if g.depth != 1 || g.header <= outer.header || g.end > outer.end {
+                return false;
+            }
+            let (top, _, bottom) = bounds(g);
+            top < slot1 && bottom > slot1
+        }) {
+            let (_, h1, b1) = bounds(inner);
+            let y1 = slot1.min(b1 - h1);
+            out[1] = Some(StickyHeader {
+                header: inner.header,
+                depth: 1,
+                top: y1,
+                height: h1,
+                clip_top: slot1.max(view_top),
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod label_tests {
     use super::worked_label;
@@ -664,5 +798,94 @@ mod tests {
         let focus = ItemId::new("c2");
         let b = collapse(&t, &key(), &bl, &Opened::default(), &Expansion::default(), Some(&focus));
         assert_eq!(kinds(&b)[1], "Worked for 26s (open)");
+    }
+
+    #[test]
+    fn open_groups_tracks_worked_and_nested_or_standalone_folded_runs() {
+        // Finished turn with 8 commands (> FOLD_AFTER) + final answer.
+        let mut items = vec![user("u1", "t1", 1000)];
+        for n in 1..=8 {
+            items.push(command(&format!("c{n}"), "t1", ItemStatus::Completed));
+        }
+        items.push(agent("a1", "t1", 1020));
+        // Active turn with 8 commands (no Worked wrapper; Folded is top-level).
+        items.push(user("u2", "t2", 2000));
+        for n in 1..=8 {
+            items.push(command(&format!("d{n}"), "t2", ItemStatus::Completed));
+        }
+        let mut t = transcript(items);
+        t.active_turn = Some(TurnId::new("t2"));
+        let state = state_with(&t);
+        let map = crate::attention::AttentionMap::compute(&state);
+
+        // Both collapsed: no open sticky groups.
+        let closed_exp = Expansion::default();
+        let closed_bl = crate::activity::blocks_with_wakes(&state, &map, &key(), &closed_exp);
+        let closed_bl = collapse(&t, &key(), &closed_bl, &Opened::default(), &closed_exp, None);
+        let closed_bl = crate::activity::with_open_run_headers(&state, &map, &key(), &closed_exp, closed_bl);
+        assert!(open_groups(&closed_bl, &t).is_empty());
+
+        // Open t1's Worked + t1's Folded (nested depth 1) + t2's standalone Folded (depth 0).
+        let mut opened = Opened::default();
+        opened.toggle(&key(), &TurnId::new("t1"));
+        let mut exp = Expansion::default();
+        exp.toggle_run(&key(), &ItemId::new("c1"));
+        exp.toggle_run(&key(), &ItemId::new("d1"));
+        let bl = crate::activity::blocks_with_wakes(&state, &map, &key(), &exp);
+        let bl = collapse(&t, &key(), &bl, &opened, &exp, None);
+        let bl = crate::activity::with_open_run_headers(&state, &map, &key(), &exp, bl);
+        // Layout: [User(u1), Worked(t1), Folded(c1), Run(c1..c8), Prose(a1), User(u2), Folded(d1), Run(d1..d8)]
+        let groups = open_groups(&bl, &t);
+        assert_eq!(groups, vec![
+            OpenGroup { header: 1, end: 3, depth: 0 }, // Worked stops before Prose(a1) at index 4
+            OpenGroup { header: 2, end: 3, depth: 1 }, // Folded(c1) nested inside Worked
+            OpenGroup { header: 6, end: 7, depth: 0 }, // Standalone Folded(d1)
+        ]);
+    }
+
+    #[test]
+    fn sticky_headers_pins_stacks_and_pushes_out_cleanly() {
+        let groups = vec![
+            OpenGroup { header: 1, end: 4, depth: 0 }, // Worked: top 100, h 28, body ends at 600
+            OpenGroup { header: 2, end: 3, depth: 1 }, // Nested Folded: top 130, h 28, body ends at 400
+        ];
+        let tops = [0.0, 100.0, 130.0, 158.0, 450.0];
+        let heights = [80.0, 28.0, 28.0, 242.0, 150.0]; // end of 3 = 400, end of 4 = 600
+
+        // Before reaching outer header: nothing sticky.
+        assert_eq!(sticky_headers(&groups, &tops, &heights, 100.0), [None, None]);
+
+        // Scrolled past outer header, before inner reaches slot1 (128): only outer sticks.
+        assert_eq!(sticky_headers(&groups, &tops, &heights, 101.0), [
+            Some(StickyHeader { header: 1, depth: 0, top: 101.0, height: 28.0, clip_top: 101.0 }),
+            None,
+        ]);
+
+        // Inside inner body: both stick (outer at 200..228, inner at 228..256).
+        assert_eq!(sticky_headers(&groups, &tops, &heights, 200.0), [
+            Some(StickyHeader { header: 1, depth: 0, top: 200.0, height: 28.0, clip_top: 200.0 }),
+            Some(StickyHeader { header: 2, depth: 1, top: 228.0, height: 28.0, clip_top: 228.0 }),
+        ]);
+
+        // Inner body nearing end (400): inner slides up behind outer (clipped at slot1 = 390).
+        assert_eq!(sticky_headers(&groups, &tops, &heights, 362.0), [
+            Some(StickyHeader { header: 1, depth: 0, top: 362.0, height: 28.0, clip_top: 362.0 }),
+            Some(StickyHeader { header: 2, depth: 1, top: 372.0, height: 28.0, clip_top: 390.0 }),
+        ]);
+
+        // Past inner body (slot1 = 400): inner gone, outer still pinned.
+        assert_eq!(sticky_headers(&groups, &tops, &heights, 372.0), [
+            Some(StickyHeader { header: 1, depth: 0, top: 372.0, height: 28.0, clip_top: 372.0 }),
+            None,
+        ]);
+
+        // Outer body nearing end (600): outer slides out smoothly.
+        assert_eq!(sticky_headers(&groups, &tops, &heights, 582.0), [
+            Some(StickyHeader { header: 1, depth: 0, top: 572.0, height: 28.0, clip_top: 582.0 }),
+            None,
+        ]);
+
+        // Past outer body (600): nothing sticky.
+        assert_eq!(sticky_headers(&groups, &tops, &heights, 600.0), [None, None]);
     }
 }
