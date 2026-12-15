@@ -71,7 +71,10 @@ fn check(w: &Window, step: &str) {
     let cached = crate::sidebar_cache::window_sections(app, &map, now);
     assert!(*cached == fresh, "{step}: the cached sidebar differs from a fresh projection");
     let held = w.app.ui.list_rect.zip(w.ctx.pointer_hover_pos()).is_some_and(|(r, p)| r.contains(p));
-    if !held {
+    // The hub's search results (`state.find`) replace the list: it is not drawn, and keeps
+    // the order it was last drawn in.
+    let drawn = app.client.state.find.is_none() && app.ui.sidebar_tab == hird_core::schedules::SidebarTab::default();
+    if !held && drawn {
         let order: Vec<_> = fresh.iter()
             .flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| crate::sidebar::settled_visible(app, s, &app.ui.search))).map(|r| r.key.clone()))
             .collect();
