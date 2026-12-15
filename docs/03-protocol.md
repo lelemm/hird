@@ -1235,6 +1235,9 @@ a client is attached. A journal position is a pair:
   An idle thread's records are read again from its replay file on the next subscribe, read,
   replay or append, with the same epoch and positions. If the file is not the one the daemon
   left, the epoch changes and clients rebuild, as after an unclean restart.
+  A first `thread/read` returns everything published before it arrived and waits only for
+  entries already reserved then, not for provider events still being handled
+  (`open-thread-slow-disk`); later events reach the subscriber live, after the page's position.
   A write that makes partial progress continues at the next byte. A failed append or fsync
   prevents further appends to that journal until recovery. Operation records and durable
   thread snapshots likewise require the full bytes before their fsync can support a reply.

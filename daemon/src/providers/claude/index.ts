@@ -716,8 +716,17 @@ export class ClaudeProvider implements HarnessProvider {
     }
   }
 
-  private save(): void {
-    this.persistence.replaceSync(this.stateFile, "claude/threads.json", JSON.stringify(this.settings));
+  /**
+   * Durable once the promise resolves. The write runs on the persistence queue, in submission
+   * order for this file, so a slow disk does not stop the event loop at every turn start.
+   */
+  private save(): Promise<void> {
+    return this.persistence.replace(this.stateFile, "claude/threads.json", JSON.stringify(this.settings));
+  }
+
+  /** For changes made where nothing can wait: the write is ordered with the others, a failure logged. */
+  private saveLater(): void {
+    void this.save().catch((e: unknown) => this.log(`could not save Claude Code thread settings: ${(e as Error).message}`));
   }
 
   private requireExecutable(): string {
@@ -732,7 +741,7 @@ export class ClaudeProvider implements HarnessProvider {
       if (!info) throw new Error(`no Claude Code session ${native} on this target`);
       s = { cwd: info.cwd ?? os.homedir(), stored: true };
       this.settings[native] = s;
-      this.save();
+      await this.save();
     }
     return s;
   }
@@ -1247,7 +1256,7 @@ export class ClaudeProvider implements HarnessProvider {
       const up = real(input.uploadsDir);
       if (s.uploads !== up) {
         s.uploads = up;
-        this.save();
+        this.saveLater();
       }
     }
     const dirs = new Set<string>([...(s?.readable ?? []), ...(s?.uploads ? [s.uploads] : []), ...(input.readable ?? [])]);
@@ -1390,9 +1399,10 @@ export class ClaudeProvider implements HarnessProvider {
     }
     live.query = sdk.query({ prompt: live.input, options });
     this.live.set(native, live);
+    let stored: Promise<void> | undefined;
     if (!resumed) {
       s.stored = true;
-      this.save();
+      stored = this.save();
     }
     live.pidKnown = live.query
       .initializationResult()
@@ -1413,6 +1423,7 @@ export class ClaudeProvider implements HarnessProvider {
     void consuming.then(() => this.consumers.delete(consuming), (error) => {
       this.log(`could not finish query ${live.native}: ${error}`);
     });
+    await stored;
     return live;
   }
 
@@ -1992,7 +2003,7 @@ export class ClaudeProvider implements HarnessProvider {
     const settings = this.settings[live.native];
     if (settings) {
       settings.mode = mode;
-      this.save();
+      this.saveLater();
     }
     void this.applied(live).then((applied) => this.emit({ type: "settingsChanged", thread: live.native, applied }));
   }
@@ -2313,7 +2324,7 @@ export class ClaudeProvider implements HarnessProvider {
       ...(params.fast ? { fast: true } : {}),
       ...(input.readable && input.readable.length > 0 ? { readable: [...input.readable] } : {}),
     };
-    this.save();
+    await this.save();
     if (params.spawnedBy) this.startingParents.set(native, params.spawnedBy);
     let live: Live;
     try {
@@ -2333,7 +2344,7 @@ export class ClaudeProvider implements HarnessProvider {
     if (overrides.effort) s.effort = overrides.effort;
     if (overrides.mode) s.mode = overrides.mode;
     if (typeof overrides.fast === "boolean") s.fast = overrides.fast;
-    this.save();
+    await this.save();
     let live = await this.ensureLive(thread, this.attachmentDirs(thread, input));
     live = await this.applySettings(live, s);
     if (input.mesh?.length) await live.pidKnown;
@@ -2359,7 +2370,7 @@ export class ClaudeProvider implements HarnessProvider {
     if (overrides.effort) s.effort = overrides.effort;
     if (overrides.mode) s.mode = overrides.mode;
     if (typeof overrides.fast === "boolean") s.fast = overrides.fast;
-    this.save();
+    await this.save();
     let live = await this.ensureLive(thread, []);
     live = await this.applySettings(live, s);
     if (live.turn || live.prompt || live.hasQueuedPeer()) throw new Error("a turn or peer command is already running in this Claude Code session");
@@ -2445,7 +2456,7 @@ export class ClaudeProvider implements HarnessProvider {
         }
       } else if (!fits) {
         s.effort = null;
-        this.save();
+        await this.save();
       }
     }
     const fast = s.fast === true;
@@ -2523,7 +2534,7 @@ export class ClaudeProvider implements HarnessProvider {
     const settings = await this.threadSettings(thread);
     await live.query.setPermissionMode(mode as PermissionMode);
     live.mode = live.reportedMode = settings.mode = mode;
-    this.save();
+    await this.save();
     this.emit({ type: "settingsChanged", thread, applied: await this.applied(live) });
   }
 
@@ -2884,7 +2895,7 @@ export class ClaudeProvider implements HarnessProvider {
       mode: opts.mode ?? src.mode ?? null,
       stored: true,
     };
-    this.save();
+    await this.save();
     void this.refreshInfo(res.sessionId);
     return res.sessionId;
   }
@@ -3112,7 +3123,7 @@ export class ClaudeProvider implements HarnessProvider {
     if (live) this.closeLive(live, "the thread was deleted");
     await (await this.sdk()).deleteSession(thread);
     delete this.settings[thread];
-    this.save();
+    await this.save();
   }
 
   /** Prefer a dictation-only Claude Code process when its control request is available. */

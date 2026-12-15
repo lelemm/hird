@@ -912,6 +912,12 @@ that was already running keeps the umask it started with until Codex restarts it
   reread checks the file's identity first; if another program changed it, the epoch is fenced
   and clients rebuild. After an unclean start, and on Windows, every journal is opened in full
   at start as before and dropped later when idle.
+- **Opening a thread on a slow disk** (`open-thread-slow-disk`, Proposed). A thread's first read
+  reads a cold journal off the event loop, does not wait for the provider events still being
+  handled (they follow live), and waits only for the journal entries reserved when it arrived,
+  never for a streaming turn's later syncs. Small state files written at every turn
+  (Claude Code's thread settings, the kept-thread list) go through the
+  persistence queue instead of an `fsync` on the event loop.
 - Approvals and questions stay **pending**. The agent waits; `hirdd` never answers for the user
   and never times a request out on its own — the one exception is a tool approval in a thread
   whose mode never asks, which `hirdd` approves and records as automatic

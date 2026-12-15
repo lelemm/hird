@@ -250,6 +250,7 @@ export class Journal {
   private unloadedStamp: string | null = null;
   private unloadedAckBytes = 0;
   private lastUse = Date.now();
+  private preloading?: Promise<PreRead | undefined>;
 
   private constructor(
     readonly dir: string,
@@ -467,15 +468,19 @@ export class Journal {
    * are not the ones the journal left (another program changed them), or they show a range
    * the metadata did not know, clients must rebuild: the epoch is fenced as on an unclean open.
    */
-  private ensureLoaded(): void {
+  private ensureLoaded(preread?: PreRead): void {
     this.lastUse = Date.now();
     if (this.loaded) return;
     this.assertOpen();
     const before = JSON.stringify(this.meta);
     try {
-      const changed = replayInode(this.eventsFile) !== this.unloadedStamp || fs.existsSync(this.fallbackFile);
-      const primary = recoveryBytes(this.eventsFile);
-      const fallback = recoveryBytes(this.fallbackFile);
+      const current = replayInode(this.eventsFile);
+      const fallbackExists = fs.existsSync(this.fallbackFile);
+      const changed = current !== this.unloadedStamp || fallbackExists;
+      // Bytes read off the event loop are used only while they are still the file's contents.
+      const usable = preread !== undefined && !fallbackExists && preread.stamp === current;
+      const primary = usable ? preread.primary : recoveryBytes(this.eventsFile);
+      const fallback = usable ? undefined : recoveryBytes(this.fallbackFile);
       if (!primary && !fallback && this.meta.headSeq > 0) throw new RecoveryError(this.eventsFile, "both journal data files are missing");
       this.bytes = 0;
       this.loadRecords(primary, fallback, false);
@@ -496,6 +501,21 @@ export class Journal {
       throw error;
     }
     if (JSON.stringify(this.meta) !== before) this.checkpointDirty = true;
+  }
+
+  /**
+   * Reads the records of an unloaded journal without blocking the event loop on the disk: the
+   * read runs on the I/O pool, and only the parse runs on the loop. A failed or outdated read
+   * leaves the journal unloaded; the next use then reads it as `ensureLoaded` always has.
+   */
+  async preload(): Promise<void> {
+    if (this.loaded || this.closed) return;
+    this.preloading ??= readStable(this.eventsFile).finally(() => { this.preloading = undefined; });
+    let read: PreRead | undefined;
+    try { read = await this.preloading; }
+    catch { return; }
+    if (this.loaded || this.closed || read === undefined) return;
+    this.ensureLoaded(read);
   }
 
   private dropRecords(): void {
@@ -1009,6 +1029,22 @@ export class Journal {
   async drain(): Promise<void> {
     await this.maintenanceTask;
     await this.drainAppends();
+  }
+
+  /**
+   * Waits until the entries reserved when it was called are published (or failed). Appends
+   * made later do not extend the wait: on a thread that keeps producing events, `drain` can
+   * wait for one sync after another for as long as the turn streams.
+   */
+  async drainReserved(): Promise<void> {
+    const last = this.pending.at(-1);
+    if (!last) return;
+    const through = lastSeqOf(last.entry);
+    while (!this.appendFailure && this.pending.length && this.pending[0]!.entry.seq <= through) {
+      const barrier = this.syncTask ?? this.maintenanceTask;
+      if (!barrier) return;
+      await barrier;
+    }
   }
 
   private async drainAppends(): Promise<void> {
@@ -1856,6 +1892,28 @@ export class Journal {
     if (this.closed) throw new Error(`journal ${this.dir} is closed`);
     this.assertOwner();
   }
+}
+
+interface PreRead {
+  /** The primary file's identity when it was read (null: there was none). */
+  stamp: string | null;
+  primary: Buffer | undefined;
+}
+
+/** Reads the primary replay file asynchronously; undefined if it changed during the read. */
+async function readStable(file: string): Promise<PreRead | undefined> {
+  const stampOf = (stat: fs.BigIntStats) => `${stat.dev}/${stat.ino}/${stat.size}/${stat.mtimeNs}/${stat.ctimeNs}`;
+  let before: fs.BigIntStats;
+  try { before = await fs.promises.lstat(file, { bigint: true }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { stamp: null, primary: undefined };
+    throw error;
+  }
+  if (!before.isFile()) return undefined;
+  const primary = await fs.promises.readFile(file);
+  const after = await fs.promises.lstat(file, { bigint: true });
+  if (BigInt(primary.length) !== before.size || stampOf(after) !== stampOf(before)) return undefined;
+  return { stamp: stampOf(before), primary };
 }
 
 function replayInode(file: string): string | null {
