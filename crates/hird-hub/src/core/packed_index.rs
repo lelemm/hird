@@ -27,7 +27,9 @@ fn cursor(token: &str) -> Option<(SyncToken, String, String)> {
     Some((SyncToken::new(t0), updated, id))
 }
 
-/// One page of `rows` (any order) after `after`, newest first.
+/// One page of `rows` (any order) after `after`, newest first: the reference that
+/// [`crate::cache::Cache::threads_page`] answers from the cache's index.
+#[cfg(test)]
 pub(super) fn page(mut rows: Vec<ThreadSummary>, after: Option<(&str, &str)>, max_bytes: usize) -> (Vec<ThreadSummary>, bool) {
     rows.sort_by(|a, b| b.updated_at.as_str().cmp(a.updated_at.as_str()).then_with(|| a.id.as_str().cmp(b.id.as_str())));
     let start = after.map_or(0, |(updated, id)| {
@@ -79,8 +81,8 @@ impl Core {
                 Some((t0, _, _)) => t0.clone(),
                 None => s.cache.sync_token(&target).map_err(|e| e.to_string())?.unwrap_or_default(),
             };
-            let rows = s.cache.threads(&target).map_err(|e| e.to_string())?;
-            let (rows, more) = page(rows, continued.as_ref().map(|(_, u, i)| (u.as_str(), i.as_str())), max_bytes);
+            let (rows, more) = s.cache.threads_page(&target, continued.as_ref().map(|(_, u, i)| (u.as_str(), i.as_str())), max_bytes)
+                .map_err(|e| e.to_string())?;
             let next = match (more, rows.last()) {
                 (true, Some(last)) => SyncToken::new(format!("{HUB_PAGE}{}", json!([snapshot.as_str(), last.updated_at.as_str(), last.id.as_str()]))),
                 _ => snapshot,
@@ -130,6 +132,37 @@ mod tests {
         let (second, more) = page(rest, Some(("2026-01-02", "c")), size * 2);
         assert_eq!(second.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["d", "a"]);
         assert!(!more);
+    }
+
+    #[test]
+    fn the_cache_pages_exactly_as_the_reference_from_any_cursor() {
+        use hird_protocol::ThreadId;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = crate::cache::Cache::open(&dir.path().join("cache.sqlite")).unwrap();
+        let target = TargetId::new("t");
+        // Ties on `updatedAt`, rows of different sizes, and another target's rows interleaved.
+        let rows: Vec<ThreadSummary> = (0..200).map(|i| {
+            let mut r = row(&format!("r{:03}", (i * 37) % 200), &format!("2026-01-{:02}", 1 + i % 9));
+            r.title = "t".repeat(i % 50);
+            r
+        }).collect();
+        cache.apply_index(&target, &rows, &[], &SyncToken::new("s1"), true).unwrap();
+        let other: Vec<ThreadSummary> = (0..20).map(|i| row(&format!("o{i}"), "2026-01-05")).collect();
+        cache.apply_index(&TargetId::new("u"), &other, &[], &SyncToken::new("s2"), true).unwrap();
+        // A removed row may still be a cursor.
+        let gone = rows[17].clone();
+        cache.apply_index(&target, &[], &[ThreadId::new(gone.id.as_str())], &SyncToken::new("s3"), false).unwrap();
+        let kept: Vec<ThreadSummary> = rows.iter().filter(|r| r.id != gone.id).cloned().collect();
+        let mut cursors: Vec<Option<(String, String)>> = vec![None];
+        cursors.extend(rows.iter().map(|r| Some((r.updated_at.as_str().to_owned(), r.id.as_str().to_owned()))));
+        cursors.push(Some(("2026-01-05".into(), "r0999".into())));
+        cursors.push(Some(("2027".into(), String::new())));
+        for max in [1, 200, 2048, 64 * 1024] {
+            for c in &cursors {
+                let after = c.as_ref().map(|(u, i)| (u.as_str(), i.as_str()));
+                assert_eq!(cache.threads_page(&target, after, max).unwrap(), page(kept.clone(), after, max), "{max} {c:?}");
+            }
+        }
     }
 
     /// Bytes of a fresh window's full listing, before and after P619, on a sample of real

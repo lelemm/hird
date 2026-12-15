@@ -1385,9 +1385,12 @@ Rules:
 - **Transcripts are cached lazily and bounded.** Only opened threads are stored, with a size cap
   and least-recently-used eviction. The sidebar index is always complete.
 - **Items and position commit together**, in one transaction
-  ([protocol](03-protocol.md#journal-and-replay)).
+  ([protocol](03-protocol.md#journal-and-replay)). A batch of a thread's events writes each
+  item it changed once, as it stands after the batch, so a streamed message is not rewritten
+  whole for every delta.
 - **Schema changes drop the cache.** There is no migration path to maintain; the cache carries
-  a version and is rebuilt from the targets when it changes.
+  a version and is rebuilt from the targets when it changes. An added index is not a schema
+  change: the hub creates it if missing (`cache-additive-index`).
 - **The cache is not a model authority.** See
   [models are never hardcoded](04-providers.md#models-are-never-hardcoded).
 - **Window-side choices (`ui_state`) are the hub's, shared by every window and client.** The
