@@ -127,3 +127,38 @@ added these notes. Five alternating runs per side, median wall ms.
 The canonical digests and the replayed event counts were equal on both sides. The streaming
 `load` probe (300 threads, ~8,500 events/s) did not change: daemon CPU 75.7 % before and 75.9 %
 after, median of three alternating runs.
+
+## Journals in memory: many threads with realistic histories
+
+`scale-journals` seeds a home with compacted journals (2 % near the 8 MiB ceiling, the rest
+exponential around 400 KiB; about 550 KiB per thread), starts and stops it once so every
+journal carries a clean seal, then measures one start: RSS and heap after garbage collection
+while idle, the first read and subscribe of three threads nothing has opened yet, memory after
+them and after they are idle again, and the clean stop. Run `measure` with `--expose-gc`; a
+build that keeps every journal in memory needs `--max-old-space-size` for 5,000 threads.
+
+```sh
+cd daemon
+node experiments/scale-journals.mjs seed dist/test-build /tmp/journals-1000 1000 7
+node --expose-gc --max-old-space-size=12000 experiments/scale-journals.mjs measure dist/test-build /tmp/journals-1000
+```
+
+### Journals in memory: results (2026-12-15)
+
+Node 22.23.5, Linux x86-64, homes on tmpfs (file reads come from memory; on disk the first
+read of a cold thread also pays I/O). Before is `3483ab57`, after is `lazy-journals`. Three
+alternating runs per side, medians. RSS includes about 95 MiB of the probe process itself
+(its baseline before the daemon starts).
+
+| Measure | 1,000 threads, 540 MiB | | 5,000 threads, 2,772 MiB | |
+| --- | ---: | ---: | ---: | ---: |
+| | before | after | before | after |
+| Start, ms | 2,061 | 355 | 11,273 | 1,412 |
+| Idle RSS, MiB | 733 | 161 | 3,286 | 219 |
+| Idle heap after GC, MiB | 608 | 32 | 3,033 | 79 |
+| Journals with records in memory, idle | 1,000 | 0 | 5,000 | 0 |
+| First `thread/read`, largest thread (7.9 MiB journal), ms | 138 | 184 | 184 | 173 |
+| First `thread/read`, median thread (~300 KiB), ms | 7.2 | 6.7 | 9.6 | 7.5 |
+| First `thread/read`, small thread (~60 KiB), ms | 1.1 | 1.3 | 1.1 | 1.5 |
+| Heap after those reads, once idle, MiB | 631 | 48 | 3,056 | 94 |
+| Clean stop, ms | 44 | 35 | 198 | 149 |

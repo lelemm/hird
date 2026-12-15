@@ -827,7 +827,19 @@ that was already running keeps the umask it started with until Codex restarts it
 - Before serving, `hirdd` reads the persisted thread records, journal, operation log and
   mailbox. An unreadable file, a file that changes during recovery, or a malformed complete
   record blocks startup. `hirdd serve`, the connection bridge, and `hirdd load` report the
-  affected file. The failed startup cannot certify a clean stop.
+  affected file. The failed startup cannot certify a clean stop. A journal sealed by a clean
+  stop whose seal still matches its files is the exception (`lazy-journals`): startup reads
+  only its metadata and the end of its file, and its records are checked when they are first
+  read; an error there fails that thread's operation and leaves the files as they are.
+- **Journals on demand** (`lazy-journals`, Proposed). A thread's journal records stay in
+  memory only while it is in use — a running turn, an open request, a subscriber, a write,
+  journal maintenance or a projection being built. Otherwise they leave memory after 60 s
+  unused, or sooner when more than 16 idle journals are resident (least recently used first);
+  the next use reads them again from the replay file. Leaving memory writes nothing and keeps
+  the journal's epoch, positions, cursors and request checkpoints, so no client notices. A
+  reread checks the file's identity first; if another program changed it, the epoch is fenced
+  and clients rebuild. After an unclean start, and on Windows, every journal is opened in full
+  at start as before and dropped later when idle.
 - Approvals and questions stay **pending**. The agent waits; `hirdd` never answers for the user
   and never times a request out on its own — the one exception is a tool approval in a thread
   whose mode never asks, which `hirdd` approves and records as automatic
@@ -1441,6 +1453,10 @@ measurements.
 | `hirdd` daemon bundle (sent on each HIRD update) | under 3 MB |
 | `hirdd` runtime (once per target per runtime version) | as small as the chosen runtime allows; shown with progress |
 | `hirdd` resident memory, idle | under 60 MB |
+
+Journal records count toward `hirdd`'s memory only for threads in use (`lazy-journals`): before,
+every journal opened at start stayed in memory (1 000 threads with 540 MiB of journals:
+about 730 MB resident). Measurements are in `daemon/experiments/README.md`.
 
 Stream compression ([P616](03-protocol.md#compressed-frames)) costs memory per connection,
 created only once negotiated and freed with the connection. Each sender sizes its zstd window for
