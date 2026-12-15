@@ -93,7 +93,8 @@ fn options(json: &str) -> Result<Options, String> {
         "demo" => Mode::Demo(match c.scenario.as_deref() {
             None | Some("fleet") => Scenario::Fleet,
             Some("fresh") => Scenario::Fresh,
-            Some(other) => return Err(format!("unknown demo scenario {other:?} (fleet or fresh)")),
+            Some("tools") => Scenario::ToolShowcase,
+            Some(other) => return Err(format!("unknown demo scenario {other:?} (fleet, fresh or tools)")),
         }),
         "hub" => Mode::Hub {
             expected_hub_id: c.expected_hub_id,

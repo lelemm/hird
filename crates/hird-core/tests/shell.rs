@@ -129,6 +129,13 @@ fn earlier_commands_are_this_threads_bang_messages_user_run_items_and_queued_one
         images: vec![],
         source: Some(hird_protocol::ToolCallSource::UserShell),
         duration_ms: Some(3),
+        active_title: None,
+        name: None,
+        holds_label: None,
+        quiet: false,
+        output_format: None,
+        output_redundant: false,
+        wake_schedule_id: None,
     };
     t.upsert(mk("c1", hird_protocol::ItemBody::ToolCall(tool("ls"))), rev);
     t.upsert(mk("c2", hird_protocol::ItemBody::ToolCall(tool("git log -1"))), rev);

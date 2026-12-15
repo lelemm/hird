@@ -61,6 +61,7 @@ fn scenario_name(scenario: Scenario) -> &'static str {
     match scenario {
         Scenario::Fleet => "fleet",
         Scenario::Fresh => "fresh",
+        Scenario::ToolShowcase => "tools",
     }
 }
 
@@ -69,8 +70,9 @@ pub(super) fn stdio_main(scenario: Option<&str>, theme: Option<&str>) -> ExitCod
     let scenario = match scenario {
         Some("fleet") => Scenario::Fleet,
         Some("fresh") => Scenario::Fresh,
+        Some("tools") => Scenario::ToolShowcase,
         _ => {
-            eprintln!("HIRD: expected a demo scenario (fleet or fresh)");
+            eprintln!("HIRD: expected a demo scenario (fleet, fresh or tools)");
             return ExitCode::FAILURE;
         }
     };

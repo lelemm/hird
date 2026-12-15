@@ -232,7 +232,8 @@ fn always_shown(b: &Block, t: &Transcript) -> bool {
     match b {
         Block::User { .. } | Block::Task { .. } | Block::Wake { .. } | Block::Handoff { .. } | Block::Compaction { .. } | Block::TurnChanges { .. } => true,
         Block::Run { lines } => match lines.as_slice() {
-            [line] => t.items().get(line.index).is_some_and(|item| line.stays_visible(item)),
+            // A thought splits the groups of a run but folds into the turn's "Worked for".
+            [line] => line.mark != crate::activity::LineMark::Thought && t.items().get(line.index).is_some_and(|item| line.stays_visible(item)),
             _ => false,
         },
         Block::Card { index } => t.items().get(*index).is_some_and(|i| match &i.body {
@@ -589,7 +590,7 @@ mod tests {
                 tool.output = "--- a/test.txt\n+++ b/test.txt\n@@ -1 +1 @@\n-before\n+after\n".into();
             }
             if has_preview {
-                tool.images.push(ToolImage { upload_id: UploadId::new("preview"), name: "image.png".into() });
+                tool.images.push(ToolImage { upload_id: UploadId::new("preview"), name: "image.png".into(), incidental: false });
             }
             let mut items = vec![user("u", "t1", 1000)];
             items.extend((0..7).map(|n| command(&format!("before-{n}"), "t1", ItemStatus::Completed)));
@@ -660,7 +661,7 @@ mod tests {
     fn a_running_turn_stays_expanded() {
         let mut t = transcript(worked_turn());
         t.active_turn = Some(TurnId::new("t1"));
-        assert_eq!(kinds(&shown(&t, &Opened::default())), ["user", "run2", "prose", "run1", "prose"]);
+        assert_eq!(kinds(&shown(&t, &Opened::default())), ["user", "run1", "run1", "prose", "run1", "prose"]);
         // Something still under way keeps it open even without a live turn.
         let mut items = worked_turn();
         items.push(command("c3", "t1", ItemStatus::InProgress));
@@ -679,14 +680,15 @@ mod tests {
     #[test]
     fn the_line_counts_the_activity_rows_it_folds() {
         let t = transcript(worked_turn());
-        // Two runs and an interim message are folded: the message is not a step.
+        // A thought, a command, another command and an interim message are folded (a thought
+        // splits its run): the message is not a step.
         let state = state_with(&t);
         let map = crate::attention::AttentionMap::compute(&state);
         let expansion = Expansion::default();
         let blocks = crate::activity::blocks(&state, &map, &key(), &expansion);
         let (blocks, counts) = collapse_with_step_counts(&t, &key(), &blocks, &Opened::default(), &expansion, None);
         let Block::Worked { turn, .. } = &blocks[1] else { panic!() };
-        assert_eq!(counts[turn], 2);
+        assert_eq!(counts[turn], 3);
     }
 
     #[test]
@@ -694,7 +696,7 @@ mod tests {
         let t = transcript(worked_turn());
         let mut o = Opened::default();
         o.toggle(&key(), &TurnId::new("t1"));
-        assert_eq!(kinds(&shown(&t, &o)), ["user", "Worked for 26s (open)", "run2", "prose", "run1", "prose"]);
+        assert_eq!(kinds(&shown(&t, &o)), ["user", "Worked for 26s (open)", "run1", "run1", "prose", "run1", "prose"]);
         o.toggle(&key(), &TurnId::new("t1"));
         assert_eq!(kinds(&shown(&t, &o)), ["user", "Worked for 26s", "prose"]);
         o.open_all(&key(), &t);

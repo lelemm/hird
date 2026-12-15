@@ -218,7 +218,14 @@ fn normalise(value: &Value) -> Value {
                     // DesktopProbeResult and DesktopCertificate omit their empty lists.
                     let empty_desktop_list = v.as_array().is_some_and(Vec::is_empty)
                         && ((key.as_str() == "methods" && map.contains_key("reach")) || (key.as_str() == "dnsNames" && map.contains_key("sha256")));
-                    !v.is_null() && key.as_str() != "zzIgnoredField" && !empty_tool_images && !empty_desktop_list
+                    // An explicit `false` of a tool-call flag is its omitted default (D185 fields).
+                    let default_tool_flag = v.as_bool() == Some(false)
+                        && matches!(key.as_str(), "quiet" | "outputRedundant" | "incidental");
+                    !v.is_null()
+                        && key.as_str() != "zzIgnoredField"
+                        && !empty_tool_images
+                        && !empty_desktop_list
+                        && !default_tool_flag
                 })
                 .map(|(key, v)| (key.clone(), normalise(v)))
                 .collect(),

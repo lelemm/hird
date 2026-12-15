@@ -21,6 +21,13 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
 /** The name of HIRD's MCP server, as both harnesses see it (src/mesh/tools.ts). */
 export const MESH_SERVER = SERVER_NAME;
+/** The name HIRD's server carried before the rename: old threads still call it `yaac`. */
+export const LEGACY_MESH_SERVER = "yaac";
+
+/** True for HIRD's own MCP server, under its current or its legacy name. */
+export function isMeshServer(server: unknown): boolean {
+  return server === MESH_SERVER || server === LEGACY_MESH_SERVER;
+}
 
 function firstLine(text: string): string {
   return (text.split("\n").find((l) => l.trim()) ?? "").trim();
@@ -82,6 +89,7 @@ const MESH_KIND: Record<string, AgentCallKind> = {
   list_threads: "list",
   find_thread: "list",
   search_threads: "list",
+  decide_worker_plan: "message",
 };
 
 /** The messages a `wait` handed over: `--- result from L (address A, id M):` then the text. */
@@ -143,6 +151,10 @@ export function meshAgentCall(tool: string, args: Json, result: string | null, i
       break;
     case "notify_when_done":
       call.peers = addr(args.to);
+      break;
+    case "decide_worker_plan":
+      call.peers = addr(args.thread);
+      call.title = args.proceed === false ? "declined" : "approved";
       break;
     case "list_threads":
     case "find_thread":
@@ -208,14 +220,20 @@ export function meshAgentCall(tool: string, args: Json, result: string | null, i
     case "notify_when_done":
       call.outcome = "registered";
       break;
+    case "decide_worker_plan":
+      call.outcome = "delivered";
+      break;
   }
   return clean(call);
 }
 
-/** `mcp__hird__send_message` → `send_message`; null for any other tool. */
+/** `mcp__hird__send_message` (or the legacy `mcp__yaac__…`) → `send_message`; null for any other tool. */
 export function meshToolOf(claudeName: string): string | null {
-  const prefix = `mcp__${MESH_SERVER}__`;
-  return claudeName.startsWith(prefix) ? claudeName.slice(prefix.length) : null;
+  for (const server of [MESH_SERVER, LEGACY_MESH_SERVER]) {
+    const prefix = `mcp__${server}__`;
+    if (claudeName.startsWith(prefix)) return claudeName.slice(prefix.length);
+  }
+  return null;
 }
 
 // ── Claude Code's sub-agent tools ────────────────────────────────────────────────────────
@@ -247,6 +265,8 @@ export function claudeAgentCall(name: string, input: Json, result: string | null
   if (mesh) return meshAgentCall(mesh, obj(input.arguments ?? input), result, isError);
   const s = obj(structured);
   switch (name) {
+    case "ListAgents":
+      return clean({ kind: "list", ...(result !== null && !isError ? { result } : {}), ...(result !== null && isError ? { outcome: "failed" as const, detail: firstLine(result) } : {}) });
     case "Agent":
     case "Task": {
       const call: AgentCall = {
@@ -380,4 +400,125 @@ export function codexAgentCall(it: Json): AgentCall | null {
     }
   }
   return clean(call);
+}
+
+
+// ── Other harnesses' agent tools, by name ────────────────────────────────────────────────
+
+/** Codex's `collaboration.*` tools and Agy's own agent tools, read as one `agentCall` each. */
+const NAMED_KIND: Record<string, AgentCallKind> = {
+  spawn_agent: "spawn",
+  invoke_subagent: "spawn",
+  swarm: "spawn",
+  send_message: "message",
+  send_input: "message",
+  followup_task: "message",
+  send_message_to_thread: "message",
+  list_agents: "list",
+  wait_agent: "wait",
+  interrupt_agent: "stop",
+  close_agent: "stop",
+  manage_subagents: "list",
+};
+
+/** Whether a bare tool name (no MCP server) is one of the named agent tools. */
+export function isNamedAgentTool(name: string): boolean {
+  return Object.hasOwn(NAMED_KIND, name);
+}
+
+function firstStr(o: Json, ...keys: string[]): string | null {
+  for (const k of keys) {
+    const v = str(o[k]);
+    if (v) return v;
+  }
+  return null;
+}
+
+/**
+ * A named agent tool (Codex `collaboration.spawn_agent`, Agy `invoke_subagent`, …) as an
+ * `agentCall`. The argument names are those the harnesses use; nothing that is absent is guessed.
+ */
+export function namedAgentCall(name: string, args: Json, result: string | null, isError = false): AgentCall | null {
+  let kind = NAMED_KIND[name];
+  if (!kind) return null;
+  if (name === "manage_subagents") {
+    const action = (firstStr(args, "action", "Action") ?? "list").toLowerCase();
+    kind = /kill|stop|close|interrupt|cancel/.test(action) ? "stop" : /send|message|follow/.test(action) ? "message" : "list";
+  }
+  const call: AgentCall = { kind };
+  const target = firstStr(args, "target", "agent_id", "agentId", "thread_id", "threadId", "id", "Id", "TaskId", "SubagentId");
+  if (kind === "wait") {
+    const many = arr(args.targets ?? args.agent_ids ?? args.ids).filter((x): x is string => typeof x === "string");
+    call.peers = (many.length ? many : target ? [target] : []).map((agentId) => ({ agentId }));
+  } else if (kind === "spawn") {
+    call.title = firstStr(args, "description", "Description", "name", "Name", "agent_type", "agentType", "role", "Role");
+    call.model = firstStr(args, "model", "Model");
+  } else if (target) call.peers = [{ agentId: target }];
+  call.text = firstStr(args, "message", "prompt", "Prompt", "task", "Task", "text", "Message", "Objective");
+  if (name === "swarm") call.background = true;
+  if (result === null) return clean(call);
+  if (isError) {
+    call.outcome = "failed";
+    call.detail = firstLine(result);
+    return clean(call);
+  }
+  switch (kind) {
+    case "spawn": call.outcome = "started"; break;
+    case "message": call.outcome = "delivered"; break;
+    case "stop": call.outcome = "stopped"; break;
+    case "wait": call.outcome = result.trim() ? "returned" : "nothingYet"; if (result.trim()) call.result = result.trim(); break;
+    case "list": call.result = result; break;
+  }
+  return clean(call);
+}
+
+/** A Codex `subAgentActivity` item: something one of this thread's sub-agents did. */
+export function subAgentActivityCall(it: Json): AgentCall | null {
+  const id = str(it.agentThreadId);
+  const name = str(it.agentPath)?.split("/").filter(Boolean).pop();
+  const peer: AgentRef = { ...(id ? { agentId: id } : {}), ...(name ? { name } : {}) };
+  const peers = id || name ? [peer] : [];
+  switch (str(it.kind)) {
+    case "started": return clean({ kind: "spawn", peers, model: str(it.model), effort: str(it.reasoningEffort), outcome: "started" });
+    case "interacted": return clean({ kind: "message", peers, outcome: "delivered" });
+    case "interrupted": return clean({ kind: "stop", peers, outcome: "stopped" });
+    case "completed": return clean({ kind: "wait", peers, outcome: "returned" });
+  }
+  return null;
+}
+
+// ── Titles, running and finished ─────────────────────────────────────────────────────────
+
+const quote = (s: string) => `"${s.length > 60 ? `${s.slice(0, 59)}…` : s}"`;
+
+/**
+ * The running and the finished title of an agent call. `title` keeps the wording older windows
+ * already read (`agentCallTitle`), `activeTitle` is its running form. `tool` is the mesh tool
+ * name, when the call is one of HIRD's own, for the calls that read better by name.
+ */
+export function agentCallTitles(c: AgentCall, harnessOwn: boolean, tool?: string | null): { activeTitle: string; title: string } {
+  const peers = (c.peers ?? []).map(refLabel).join(", ");
+  const what = c.title ?? peers;
+  if (tool === "search_threads") {
+    const q = c.text ? ` ${quote(c.text)}` : "";
+    return { activeTitle: `Searching threads${q}`, title: `Searched threads${q}` };
+  }
+  if (tool === "decide_worker_plan") {
+    const who = peers || "a worker";
+    return c.title === "declined"
+      ? { activeTitle: `Requesting changes on ${who}`, title: `Requested changes on ${who}` }
+      : { activeTitle: `Approving plan for ${who}`, title: `Approved plan for ${who}` };
+  }
+  const title = agentCallTitle(c, harnessOwn);
+  switch (c.kind) {
+    case "spawn": return { activeTitle: `Starting ${harnessOwn ? "subagent " : ""}${what || "an agent"}`.replace(/\s+/g, " ").trim(), title };
+    case "message": return { activeTitle: `Messaging ${peers || "an agent"}`, title };
+    case "resume": return { activeTitle: `Resuming ${peers || "an agent"}`, title };
+    case "wait": return { activeTitle: title, title: peers ? `Waited for ${peers}` : "Waited for messages" };
+    case "read": return { activeTitle: `Reading ${peers || "a thread"}`, title };
+    case "stop": return { activeTitle: peers ? `Stopping ${peers}` : "Stopping every worker", title };
+    case "notify": return { activeTitle: `Registering notice to ${peers || "an agent"}`, title };
+    case "list": return { activeTitle: "Looking up agents", title };
+  }
+  return { activeTitle: title, title };
 }

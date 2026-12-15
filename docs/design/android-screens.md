@@ -367,6 +367,11 @@ A10d the budget notice. A10e the bypass confirmation. A10f the scope confirmatio
   "Changed 3 files · show all", "Thought for 4s", an open reasoning row, and a failed command
   breaking the run with its red cross. Also **Interrupted**. Tap a step to open or hide its
   details. Touch and hold for **Copy** and the raw tool data action when available.
+- Tool rows follow the shared presentation (unified-tool-presentation, thoughts-split-groups): **Details** shows at rest only on
+  rows that open to something new. A row whose opening would only repeat its line shows no
+  **Details**, is not tappable and stays compact; touch and hold still gives **Copy** and
+  **Show raw**. Open details render `outputFormat: markdown` as markdown. A visible thought
+  splits folded runs and script groups instead of sitting inside them.
 - A user message with **Pasted text · 42 lines** (collapsed, then opened, with its copy
   button), a command chip `/model opus`, and the **Context** disclosure.
 - Notice lines from Claude Code ("Subagent schema-check reported back").

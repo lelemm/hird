@@ -11,7 +11,7 @@ use hird_core::transcript::Transcript;
 use hird_core::{public_extension, turns, wake};
 use hird_protocol::{
     AgentCallKind, AgentCallOutcome, ApprovalAnswer, InputPart, Item, ItemBody, ItemStatus, MeshPeer, QuestionAnswer,
-    QuestionAnswers, RequestBody, RequestItem, RequestResponse, RequestState, TextRole, ToolKind, TurnId,
+    QuestionAnswers, RequestBody, RequestItem, RequestResponse, RequestState, TextRole, TurnId,
 };
 
 fn inline_identity(action: &mut Value, agent: &agentcall::InlineAgent) {
@@ -544,28 +544,26 @@ fn render(app: &HirdApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
         }
         ItemBody::ToolCall(t) => {
             let line = hird_core::activity::line_of(&app.client.state, map, key, 0, item).expect("tool activity");
+            // The open body holds only what the collapsed row does not already say (the same
+            // rules as the egui renderer): the command when it is more than the title, the
+            // working directory when it is not the thread's, output that is not an echo.
             let mut parts = Vec::new();
-            if t.tool == ToolKind::Command {
-                let command = t.input.as_ref()
-                    .and_then(|input| input.get("command"))
-                    .and_then(Value::as_str)
-                    .filter(|command| !command.is_empty())
-                    .unwrap_or(&t.title);
-                if !command.is_empty() {
-                    parts.push(json!({ "kind": "command", "text": command }));
-                }
+            if let Some(command) = activity::command_detail(t) {
+                parts.push(json!({ "kind": "command", "text": command }));
             }
-            if !t.output.is_empty() {
-                parts.push(json!({ "kind": "code", "text": t.output }));
+            if let Some(output) = activity::tool_output_detail(t) {
+                let kind = if t.output_format == Some(hird_protocol::ToolOutputFormat::Markdown) { "markdown" } else { "code" };
+                parts.push(json!({ "kind": kind, "text": activity::strip_ansi(output) }));
             }
-            tool_output_details(t, &mut parts);
+            tool_output_details(t, item.status == ItemStatus::Failed, &mut parts);
             tool_images(app, key, item, t, &mut parts);
+            let thread_cwd = app.client.state.summary(key).map(|s| s.cwd.as_str());
             json!({
                 "kind": "tool", "icon": line.failed.then_some("failed").or(line.in_progress.then_some("running")),
                 "lead": hird_core::message::one_line(&line.text),
                 "tone": if line.failed { "error" } else { "muted" },
                 "parts": parts,
-                "receipt": t.cwd, "copyText": line.text,
+                "receipt": activity::cwd_detail(t, thread_cwd), "copyText": line.text,
             })
         }
         ItemBody::ProposedPlan(p) => json!({
@@ -701,13 +699,18 @@ fn row_id(item: &Item) -> ItemId {
     item.id.clone()
 }
 
-fn tool_output_details(tool: &hird_protocol::ToolCallItem, parts: &mut Vec<Value>) {
+fn tool_output_details(tool: &hird_protocol::ToolCallItem, failed: bool, parts: &mut Vec<Value>) {
     if let Some(text) = activity::raw_truncation(tool) {
         parts.push(json!({ "kind": "text", "text": text, "tone": "muted" }));
     }
+    // Failure is the item's status (`hirdd` decides it per harness); the exit code only
+    // decorates it.
     if let Some(exit) = tool.exit_code {
-        let (text, tone) = if exit == 0 { ("Success".to_owned(), "success") }
-            else { (format!("Failed (exit {exit})"), "error") };
+        let (text, tone) = match (failed, exit) {
+            (false, _) => ("Success".to_owned(), "success"),
+            (true, 0) => ("Failed".to_owned(), "error"),
+            (true, exit) => (format!("Failed (exit {exit})"), "error"),
+        };
         parts.push(json!({ "kind": "text", "text": text, "tone": tone }));
     }
 }
@@ -765,7 +768,7 @@ fn render_file(app: &HirdApp, key: &ThreadKey, item: &Item, line: &ActivityLine,
             let mut parts = vec![json!({ "kind": "diff", "text": text, "blocks": {
                 "copyText": file.text, "prefixWidth": prefix,
             } })];
-            tool_output_details(tool, &mut parts);
+            tool_output_details(tool, item.status == ItemStatus::Failed, &mut parts);
             row["parts"] = json!(parts);
             if hidden > 0 {
                 let label = format!("Show the rest ({hidden} more lines)");
@@ -845,15 +848,22 @@ impl Projection<'_> {
                 let Some(mut row) = render(self.app, self.map, self.key, self.transcript, item, self.markdown, line.is_none()) else {
                     return;
                 };
+                let thread_cwd = self.app.client.state.summary(self.key).map(|s| s.cwd.as_str());
+                let held = line.and_then(|line| activity::holds_with_cwd(Some(self.transcript), thread_cwd, item, line));
+                // A tool call (an agent call too) opens only when its body says more than its
+                // row (D150 strict disclosure): a heading or pills that repeat the row do not count.
+                let tool = matches!(item.body, ItemBody::ToolCall(_));
                 if let Some(line) = line
                     && !matches!(item.body, ItemBody::Reasoning(_))
                     && matches!(string(&row, "kind"), "activity" | "call" | "tool")
-                    && (row["parts"].as_array().is_some_and(|parts| !parts.is_empty())
+                    && (if tool { held.is_some() } else {
+                        row["parts"].as_array().is_some_and(|parts| !parts.is_empty())
                         || row["pills"].as_array().is_some_and(|pills| !pills.is_empty())
                         || ["detail", "message", "result", "receipt", "heading"].iter()
-                            .any(|field| row[*field].as_str().is_some_and(|text| !text.is_empty())))
+                            .any(|field| row[*field].as_str().is_some_and(|text| !text.is_empty()))
+                    })
                 {
-                    let holds = activity::holds(item, line).unwrap_or_else(|| activity::GENERIC_HOLDS.to_owned());
+                    let holds = held.unwrap_or_else(|| activity::GENERIC_HOLDS.to_owned());
                     row["stepLabel"] = json!(activity::step_label(&holds, line.expanded));
                     row["holds"] = json!(holds);
                     row["activityOpen"] = json!(line.expanded);
@@ -1924,6 +1934,7 @@ pub(super) fn diff(old: &Value, new: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hird_protocol::ToolKind;
 
     #[test]
     fn android_projects_a_browser_permission_card_and_answers_it() {
@@ -2661,7 +2672,7 @@ mod tests {
 
         let ItemBody::ToolCall(tool) = &mut item.body else { unreachable!() };
         tool.exit_code = Some(2);
-        tool.images.push(hird_protocol::ToolImage { upload_id: hird_protocol::UploadId::new("u_tool_image"), name: "Result image".into() });
+        tool.images.push(hird_protocol::ToolImage { upload_id: hird_protocol::UploadId::new("u_tool_image"), name: "Result image".into(), incidental: false });
         item.status = ItemStatus::Failed;
         let row = render(&app, &map, &key, transcript, &item, &mut markdown, false).unwrap();
         assert_eq!(row["parts"][3], json!({ "kind": "text", "text": "Failed (exit 2)", "tone": "error" }));
@@ -2804,11 +2815,12 @@ mod tests {
         let view = view(&app, &map, &mut markdown);
         let ids: Vec<_> = view["rows"].as_array().unwrap().iter().map(|row| format!("{} {}", row["id"], row["lead"])).collect();
         let row = view["rows"].as_array().unwrap().iter().find(|row| row["id"] == "~run:parser-3").cloned().unwrap_or_else(|| panic!("{ids:#?}"));
-        assert_eq!(row["lead"], "Ran 5 bash scripts");
+        // The 6 s thought splits the scripts (P752): this group is the four before it.
+        assert_eq!(row["lead"], "Ran 4 bash scripts");
         assert_eq!(row["failures"], "1 failed");
         assert_eq!(row["icon"], "terminal");
         assert_eq!(row["tone"], "muted");
-        assert_eq!(row["copyText"], "Ran 5 bash scripts · 1 failed");
+        assert_eq!(row["copyText"], "Ran 4 bash scripts · 1 failed");
         assert_eq!(row["groupOpen"], false);
     }
 
@@ -2858,7 +2870,7 @@ mod tests {
         assert_eq!(error, node_error + 2);
         assert_eq!(rows[error]["tone"], "error");
         assert_eq!(rows[error - 1]["actionId"], "command-1");
-        assert_eq!(rows[error - 1]["lead"], "7 steps · 7 commands");
+        assert_eq!(rows[error - 1]["lead"], "7 steps · 7 tools");
         assert_eq!(rows[error - 1]["tone"], "muted");
         assert_eq!(rows[error + 1]["actionId"], "command-9");
         assert_eq!(rows[error - 1]["groupOpen"], false);

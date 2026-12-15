@@ -15,6 +15,7 @@ mod text_find;
 pub mod voice;
 mod diffs;
 mod sidepane;
+mod tool_showcase;
 mod fleet;
 mod forge;
 mod long;
@@ -54,6 +55,8 @@ pub enum Scenario {
     Fleet,
     /// A fresh install: only this computer, no threads (screens 07–09).
     Fresh,
+    /// The fleet plus "Tool layouts showcase": one example of every tool-call layout.
+    ToolShowcase,
 }
 
 /// A later moment of the story.
@@ -174,6 +177,8 @@ pub mod threads {
     pub fn handshake() -> ThreadKey { fleet::k(fleet::HANDSHAKE) }
     /// Try the new parser (a temporary project).
     pub fn parser() -> ThreadKey { fleet::k(fleet::PARSER) }
+    /// Tool layouts showcase (only in `Scenario::ToolShowcase`).
+    pub fn tool_showcase() -> ThreadKey { fleet::k(super::tool_showcase::SHOWCASE) }
     /// Claude Code's Explore subagent of search-service, running (after `Scene::HarnessSubagents`, D151).
     pub fn subagent_explore() -> ThreadKey { fleet::k(fleet::SUB_EXPLORE) }
     /// Its general-purpose subagent, done.
@@ -285,6 +290,7 @@ impl DemoHub {
         let fleet = match scenario {
             Scenario::Fleet => Fleet::standard(now),
             Scenario::Fresh => Fleet::fresh(now),
+            Scenario::ToolShowcase => Fleet::tool_showcase(now),
         };
         Self { inner: Rc::new(RefCell::new(Inner { explanations: Default::default(), catalog_fixture: None, hello_fixture: None, always: true, auto_settle_on_pr_merge: false, notifications: Default::default(), feed: None, feed_seen: Default::default(), tunnels: Default::default(), next_tunnel: 10_000, fleet, ready: VecDeque::new(), scheduled: VecDeque::new(), counter: 0, drafts: Default::default(), blobs: Default::default(), created: Vec::new(), distros: Ok(demo_distros()), older_pages: VecDeque::new(), log: VecDeque::new(), lose_next: false, terminals: terminal::Terminals::default(), voices: voice::Voices::default(), target_browser: Default::default() })) }
     }
@@ -2412,7 +2418,7 @@ impl Inner {
         self.emit_now(&users, ThreadEvent::ItemCompleted(ItemEvent { item: done("u7", turn, user("Show me the new auth flow and check the login page still renders.", &[], &[])) }));
         let mut shot = tool(ToolKind::Command, "Took a screenshot of /login", Some(0), "Saved login.png (240 × 150)");
         if let ItemBody::ToolCall(t) = &mut shot {
-            t.images = vec![hird_protocol::ToolImage { upload_id: sidepane::LOGIN_UPLOAD.into(), name: "login.png".into() }];
+            t.images = vec![hird_protocol::ToolImage { upload_id: sidepane::LOGIN_UPLOAD.into(), name: "login.png".into(), incidental: false }];
         }
         self.emit_now(&users, ThreadEvent::ItemCompleted(ItemEvent { item: done("u9", turn, shot) }));
         self.emit_now(&users, ThreadEvent::ItemCompleted(ItemEvent { item: done("u10", turn, tool(ToolKind::FileChange, "Edited 3 files", None, diffs::USERS)) }));

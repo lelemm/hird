@@ -16,9 +16,10 @@ import type { AgentCall, AgentRef, Item, PlanStep, ToolKind, TurnId } from "../.
 import { isImageBlock, resultImages, type StoreToolImage } from "../tool-images.js";
 import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import { ASK_TOOL, normaliseQuestions } from "./questions.js";
-import { editDiff, editedPath } from "./diff.js";
+import { editDiff } from "./diff.js";
 import { cleanToolOutput, isInterruptedMarker, promptItem, unwrapToolError, type PromptFlags } from "./markup.js";
-import { agentCallTitle, claudeAgentCall, meshToolOf } from "../agentcalls.js";
+import { agentCallTitles, claudeAgentCall, meshToolOf } from "../agentcalls.js";
+import { applyPresented, presentTool } from "../tool-presentation.js";
 import { catalogSkillId } from "../../mesh/tools.js";
 
 export { promptItem };
@@ -157,10 +158,22 @@ function rawResultText(content: unknown): string {
     .join("\n");
 }
 
-export function toolCallItem(id: string, turnId: TurnId, name: string, input: Json, cwd: string | null): Item {
+/** What the presentation of a Claude tool call needs besides the call itself. */
+export interface PresentCtx {
+  cwd: string | null;
+  /** Background commands' output files the harness reported (path → label) and the tasks (id → label). */
+  outputPaths?: ReadonlyMap<string, string>;
+  tasks?: ReadonlyMap<string, string>;
+}
+
+export function toolCallItem(id: string, turnId: TurnId, name: string, input: Json, cwd: string | null, ctx: Omit<PresentCtx, "cwd"> = {}): Item {
   const d = describeTool(name, input);
   const item = { id, turnId, status: "inProgress", kind: "toolCall", tool: d.tool, title: d.title, input: { name, ...input }, ...(cwd && d.tool === "command" ? { cwd } : {}) } as Item;
-  return withAgentCall(item, name, input, null);
+  const called = withAgentCall(item, name, input, null);
+  return applyPresented(called, presentTool({
+    harness: "claude", name, input, cwd, running: true, failed: false,
+    agentCall: (called as { agentCall?: AgentCall }).agentCall ?? null, ...ctx,
+  }));
 }
 
 /** Communication with another agent (D150): the call read as an `agentCall`, and a readable title. */
@@ -171,7 +184,8 @@ function withAgentCall(item: Item, name: string, input: Json, result: string | n
     delete it.agentCall;
     return item;
   }
-  return { ...item, agentCall: call, title: agentCallTitle(call, !meshToolOf(name)) } as Item;
+  const titles = agentCallTitles(call, !meshToolOf(name), meshToolOf(name));
+  return { ...item, agentCall: call, title: titles.title, activeTitle: titles.activeTitle } as Item;
 }
 
 export function planItem(id: string, turnId: TurnId, input: Json): Item {
@@ -187,7 +201,7 @@ export function otherBlockItem(id: string, turnId: TurnId, block: Block): Item {
  * Completes a tool call with its result. A file change carries its change as a unified diff
  * (D86), from the tool's structured result when the SDK gives one (`tool_use_result`).
  */
-export function withResult(item: Item, result: Block, structured?: unknown, storeImage?: StoreToolImage): Item {
+export function withResult(item: Item, result: Block, structured?: unknown, storeImage?: StoreToolImage, ctx: PresentCtx = { cwd: null }): Item {
   const failed = result.is_error === true;
   let done = { ...item, status: failed ? "failed" : "completed", output: resultText(result.content) } as Item & { tool?: string; input?: Json; title?: string; output?: string; agentCall?: unknown };
   const images = resultImages(storeImage, result.content);
@@ -196,22 +210,27 @@ export function withResult(item: Item, result: Block, structured?: unknown, stor
     const { name, ...input } = done.input;
     done = withAgentCall(done, str(name) ?? "", input, done.output ?? "", structured, failed) as typeof done;
   }
+  let created: boolean | null = null;
+  if (!failed && done.tool === "fileChange" && done.input) {
+    const name = str(done.input.name) ?? "";
+    const diff = editDiff(name, done.input, structured);
+    if (diff) done.output = diff;
+    created = name === "Write" && ((structured as Json | undefined)?.type === "create" || (diff?.startsWith("--- /dev/null") ?? false));
+  }
+  if (done.input && str(done.input.name)) {
+    const { name, ...input } = done.input;
+    done = applyPresented(done, presentTool({
+      harness: "claude", name: str(name) ?? "", input, cwd: ctx.cwd, running: false, failed,
+      output: done.output ?? "", structured, hasImages: images.length > 0, created,
+      agentCall: (done.agentCall as AgentCall | undefined) ?? null, outputPaths: ctx.outputPaths, tasks: ctx.tasks,
+    })) as typeof done;
+  }
   // Confirmed by the tool's own successful result, never by the request alone.
   if (!failed && done.input) {
     const name = str(done.input.name) ?? "";
     const skill = name === "Skill" ? str(done.input.skill)
       : meshToolOf(name) === "load_skill" ? catalogSkillId(done.input.id) : null;
     if (skill) done = { ...done, title: "Skill loaded", skill: { name: skill } } as typeof done;
-  }
-  if (!failed && done.tool === "fileChange" && done.input) {
-    const name = str(done.input.name) ?? "";
-    const diff = editDiff(name, done.input, structured);
-    if (diff) done.output = diff;
-    const p = editedPath(done.input);
-    if (p) {
-      const created = name === "Write" && ((structured as Json | undefined)?.type === "create" || (diff?.startsWith("--- /dev/null") ?? false));
-      done.title = `${created ? "Created" : "Edited"} ${p}`;
-    }
   }
   return done as Item;
 }
@@ -297,7 +316,7 @@ export function historyItems(
           if (at !== undefined && items[at]!.kind === "toolCall") {
             const range = opts.imageRange;
             const storeImage = !range || (at >= range.start && at < range.end) ? opts.storeImage : undefined;
-            items[at] = withResult(items[at]!, b, structured, storeImage);
+            items[at] = withResult(items[at]!, b, structured, storeImage, { cwd });
           }
         }
         continue;
@@ -345,7 +364,7 @@ export function historyItems(
         case "web_search_tool_result":
         case "web_fetch_tool_result": {
           const at = byId.get(str(b.tool_use_id) ?? "");
-          if (at !== undefined) items[at] = withResult(items[at]!, { content: JSON.stringify(b.content) });
+          if (at !== undefined) items[at] = withResult(items[at]!, { content: JSON.stringify(b.content) }, undefined, undefined, { cwd });
           else put(otherBlockItem(id, turnId, b));
           break;
         }
@@ -406,6 +425,8 @@ export class LiveTranslator {
     private readonly emit: (ev: ItemEvent) => void,
     private readonly cwd: string | null,
     private readonly storeImage?: StoreToolImage,
+    /** The background commands the session knows: their output files and tasks, by label. */
+    private readonly known?: () => Omit<PresentCtx, "cwd">,
   ) {}
 
   begin(turnId: TurnId): void {
@@ -446,7 +467,7 @@ export class LiveTranslator {
         if (ob.name === ASK_TOOL || ob.name === TODO_TOOL || TASK_WRITES.has(ob.name)) this.skipTools.add(id);
         else if (!this.started.has(id)) {
           // Never over what is known: its complete message may have come first.
-          const item = toolCallItem(id, this.turnId, ob.name, ob.input, this.cwd);
+          const item = toolCallItem(id, this.turnId, ob.name, ob.input, this.cwd, this.known?.());
           this.tools.set(id, item);
           this.start(item);
         }
@@ -508,7 +529,7 @@ export class LiveTranslator {
       return;
     }
     const prev = this.tools.get(id);
-    const item = toolCallItem(id, prev?.turnId ?? this.turnId, name, input, this.cwd);
+    const item = toolCallItem(id, prev?.turnId ?? this.turnId, name, input, this.cwd, this.known?.());
     this.tools.set(id, item);
     if (this.started.has(id)) this.emit({ type: "itemUpdated", item });
     else this.start(item);
@@ -578,7 +599,8 @@ export class LiveTranslator {
     const name = call.title ?? peer.name ?? description ?? agentType;
     if (name && !peer.name) peer.name = name;
     const next: AgentCall = { ...call, peers: [peer], ...(name && !call.title ? { title: name } : {}) };
-    const updated = { ...item, agentCall: next, title: agentCallTitle(next, true) } as Item;
+    const titles = agentCallTitles(next, true);
+    const updated = { ...item, agentCall: next, title: titles.title, activeTitle: titles.activeTitle } as Item;
     this.tools.set(toolUseId, updated);
     if (this.started.has(toolUseId)) this.emit({ type: "itemUpdated", item: updated });
   }
@@ -599,7 +621,7 @@ export class LiveTranslator {
     const item = this.tools.get(id);
     if (!item) return;
     this.tools.delete(id);
-    this.complete(withResult(item, b, structured, this.storeImage));
+    this.complete(withResult(item, b, structured, this.storeImage, { cwd: this.cwd, ...this.known?.() }));
   }
 
   /**

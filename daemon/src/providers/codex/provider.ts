@@ -881,7 +881,7 @@ export class CodexProvider implements HarnessProvider {
       }
       const event = {
         type: ended ? "itemCompleted" : "itemUpdated",
-        thread: st.native, item: mapItem(raw, turnId, ended ? "completed" : "inProgress", this.skillPaths, this.ctx.storeToolImage),
+        thread: st.native, item: mapItem(raw, turnId, ended ? "completed" : "inProgress", this.skillPaths, this.ctx.storeToolImage, st.cwd),
         persisted: (error?: unknown) => resolve(error === undefined),
       } as const;
       if (!this.emit(event) || (this.ctx.persistence && !await journaled)) return false;
@@ -3238,7 +3238,7 @@ export class CodexProvider implements HarnessProvider {
           const output = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : undefined;
           this.commands.item(native, item.id, turnId, method === "item/started", output);
         }
-        const mapped = mapItem(item, turnId, method === "item/started" ? "inProgress" : "completed", this.skillPaths, this.ctx.storeToolImage);
+        const mapped = mapItem(item, turnId, method === "item/started" ? "inProgress" : "completed", this.skillPaths, this.ctx.storeToolImage, st.cwd);
         // The native client supplied an input ID and is not this adapter (isOwnInput above).
         // Session origin or user-role content alone also occurs on generated prompts.
         if (mapped.kind === "userMessage" && typeof item.clientId === "string" && item.clientId

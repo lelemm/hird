@@ -31,7 +31,8 @@ import type {
   TurnId,
 } from "../../protocol/generated/types.js";
 import { catalogSkillId } from "../../mesh/tools.js";
-import { agentCallTitle, meshAgentCall, MESH_SERVER } from "../agentcalls.js";
+import { isMeshServer, meshAgentCall } from "../agentcalls.js";
+import { applyPresented, presentTool } from "../tool-presentation.js";
 import { lineHunks } from "../claude/diff.js";
 import { accountKey, nowIso, wholePercent, type RateLimitReport } from "../ratelimits.js";
 import { isImageBlock, resultImages, type StoreToolImage } from "../tool-images.js";
@@ -334,11 +335,34 @@ function mapToolStatus(status: string | undefined): ItemStatus {
   }
 }
 
+/**
+ * `agy` wraps a command's result in `Created At: …` / `Completed At: …` lines and a
+ * `Command exited with code N.` header. The wrapper is bookkeeping: the body is what the command
+ * printed (a command with no output has an empty body).
+ */
+export function stripAgyWrapper(text: string): { body: string; exitCode: number | null; wrapped: boolean } {
+  const lines = text.split("\n");
+  let i = 0;
+  let wrapped = false;
+  let exitCode: number | null = null;
+  for (; i < lines.length; i++) {
+    const line = lines[i]!.trim();
+    const exit = /^Command exited with code (-?\d+)\.?$/.exec(line);
+    if (/^(?:Created|Completed) At: /.test(line)) wrapped = true;
+    else if (exit) {
+      wrapped = true;
+      exitCode = Number(exit[1]);
+    } else break;
+  }
+  if (!wrapped) return { body: text, exitCode: null, wrapped: false };
+  return { body: lines.slice(i).join("\n").replace(/^\n+/, ""), exitCode, wrapped };
+}
+
 function extractToolContent(
   content: AcpToolCallContent[] | undefined,
   rawOutput: unknown,
   storeImage?: StoreToolImage,
-): { text: string; diff: string | null; images: ReturnType<typeof resultImages> } {
+): { text: string; diff: string | null; images: ReturnType<typeof resultImages>; exitCode: number | null; paths: string[] } {
   const texts: string[] = [];
   const diffs: string[] = [];
   const imageBlocks: unknown[] = [];
@@ -368,7 +392,9 @@ function extractToolContent(
     else text = JSON.stringify(rawOutput);
   }
   const images = imageBlocks.length > 0 ? resultImages(storeImage, imageBlocks) : [];
-  return { text, diff: diffs.length > 0 ? diffs.join("") : null, images };
+  const wrapper = stripAgyWrapper(text);
+  const paths = (content ?? []).flatMap((e) => ((e as Json | undefined)?.type === "diff" && str((e as Json).path) ? [str((e as Json).path)!] : []));
+  return { text: wrapper.body, diff: diffs.length > 0 ? diffs.join("") : null, images, exitCode: wrapper.exitCode, paths };
 }
 
 export function mapToolCallItem(
@@ -388,7 +414,7 @@ export function mapToolCallItem(
 
   const extracted = extractToolContent(payload.content, payload.rawOutput, storeImage);
   const output = extracted.diff ?? (extracted.text || prev?.output || "");
-  const exitCode = num(obj(payload.rawOutput).exit_code) ?? num(obj(payload.rawOutput).exitCode) ?? prev?.exitCode ?? null;
+  const exitCode = num(obj(payload.rawOutput).exit_code) ?? num(obj(payload.rawOutput).exitCode) ?? extracted.exitCode ?? prev?.exitCode ?? null;
 
   let title = payload.title || prev?.title || name || "Tool call";
   if (name === "call_mcp_tool") {
@@ -412,16 +438,26 @@ export function mapToolCallItem(
   };
 
   // HIRD mesh MCP tools → structured agentCall cards & catalog skill loads.
-  if (name === "call_mcp_tool" && str(mergedArgs.ServerName) === MESH_SERVER) {
-    const toolName = str(mergedArgs.ToolName) ?? "";
-    const toolArgs = obj(mergedArgs.Arguments);
-    const call = meshAgentCall(toolName, toolArgs, status === "inProgress" ? null : output, status === "failed");
-    if (call) {
-      item = { ...item, agentCall: call, title: agentCallTitle(call, false) };
-    } else if (status === "completed" && toolName === "load_skill") {
-      const skill = catalogSkillId(toolArgs.id);
-      if (skill) item = { ...item, title: "Skill loaded", skill: { name: skill } };
-    }
+  const mcpServer = name === "call_mcp_tool" ? str(mergedArgs.ServerName) : null;
+  const mcpTool = name === "call_mcp_tool" ? (str(mergedArgs.ToolName) ?? "") : null;
+  const toolArgs = obj(mergedArgs.Arguments);
+  if (mcpServer && isMeshServer(mcpServer) && mcpTool !== null) {
+    const call = meshAgentCall(mcpTool, toolArgs, status === "inProgress" ? null : output, status === "failed");
+    if (call) item = { ...item, agentCall: call };
+  }
+  const summary = str(mergedArgs.toolSummary) ?? str(mergedArgs.ToolSummary) ?? str(mergedArgs.tool_summary);
+  const presented = presentTool({
+    harness: "agy", name: mcpTool ?? name ?? payload.kind ?? "", server: mcpServer, tool: mcpTool,
+    input: mcpServer ? toolArgs : mergedArgs, cwd: str(mergedArgs.Cwd) ?? cwd, running: status === "inProgress", failed: status === "failed",
+    output: extracted.diff ? "" : output, exitCode, hasImages: item.images !== undefined && item.images.length > 0,
+    agentCall: item.agentCall ?? null, kind: payload.kind ?? null, summary, paths: extracted.paths,
+  });
+  item = applyPresented(item, presented);
+  // A command that succeeded and printed nothing has said everything in its title.
+  if (status === "completed" && tool === "command" && exitCode === 0 && !extracted.text.trim() && !item.outputRedundant) item = { ...item, outputRedundant: true };
+  if (mcpServer && isMeshServer(mcpServer) && mcpTool === "load_skill" && status === "completed") {
+    const skill = catalogSkillId(toolArgs.id);
+    if (skill) item = { ...item, title: "Skill loaded", skill: { name: skill } };
   }
 
   return item;
@@ -485,7 +521,7 @@ export function isHirdMeshToolPermission(params: AcpPermissionRequestParams): bo
   const tc = params.toolCall;
   if (!tc || tc.name !== "call_mcp_tool") return false;
   const args = obj(tc.args ?? tc.rawInput);
-  return str(args.ServerName) === MESH_SERVER;
+  return isMeshServer(args.ServerName);
 }
 
 export function pickAllowOnceOption(options: AcpPermissionOption[] | undefined): string | null {

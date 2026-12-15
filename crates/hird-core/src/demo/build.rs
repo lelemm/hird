@@ -49,6 +49,13 @@ pub(crate) fn tool(kind: ToolKind, title: &str, exit: Option<i32>, output: &str)
         images: vec![],
         source: None,
         duration_ms: None,
+        active_title: None,
+        name: None,
+        holds_label: None,
+        quiet: false,
+        output_format: None,
+        output_redundant: false,
+        wake_schedule_id: None,
     })
 }
 
@@ -69,6 +76,13 @@ pub(crate) fn agent_tool(kind: ToolKind, title: &str, input: serde_json::Value, 
         images: vec![],
         source: None,
         duration_ms: None,
+        active_title: None,
+        name: None,
+        holds_label: None,
+        quiet: false,
+        output_format: None,
+        output_redundant: false,
+        wake_schedule_id: None,
     })
 }
 
