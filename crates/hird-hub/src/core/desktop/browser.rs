@@ -65,9 +65,38 @@ impl Drop for BrowserViewer {
 /// `cast-lossless-at-rest`). A new JPEG is compared with it, not with the screen: after a
 /// lossless picture the screen is exact, and a JPEG of the same page differs from it by its
 /// noise in every textured tile, though only what the page changed between the two JPEGs is new.
+///
+/// A lossless picture can show what no JPEG did (a toast that came and went while the
+/// screencast was quiet). Its tiles that differ from the last JPEG by more than noise are
+/// `stale`: the next JPEG counts them as changed even where it matches the JPEG before, so
+/// content that went away does not stay on the screen.
 #[derive(Debug, Default)]
 pub(in crate::core) struct Applied {
     jpeg: Option<(u16, u16, Vec<u8>)>,
+    stale: Vec<(usize, usize)>,
+}
+
+/// Mean difference per channel over an 8 × 8 block above which a lossless picture shows
+/// something its JPEG did not: a JPEG of quality 70 stays well under it, even around text.
+const REAL_CHANGE: u32 = 24;
+
+/// Whether `new` shows, in the tile at `(tx, ty)`, more than `old`'s compression noise.
+fn really_differs(old: &[u8], new: &[u8], w: usize, h: usize, (tx, ty): (usize, usize)) -> bool {
+    (ty..(ty + TILE).min(h)).step_by(8).any(|by| {
+        (tx..(tx + TILE).min(w)).step_by(8).any(|bx| {
+            let (mut sum, mut n) = (0u32, 0u32);
+            for y in by..(by + 8).min(h) {
+                for x in bx..(bx + 8).min(w) {
+                    let i = (y * w + x) * 4;
+                    for c in 0..3 {
+                        sum += u32::from(old[i + c].abs_diff(new[i + c]));
+                        n += 1;
+                    }
+                }
+            }
+            n > 0 && sum / n > REAL_CHANGE
+        })
+    })
 }
 
 /// Decodes `picture` (a JPEG, or the PNG of a settled page) into `source`'s screen and marks the
@@ -98,7 +127,18 @@ pub(in crate::core) fn apply_picture(source: &hird_rdp::ScreenSource, applied: &
             (Some((_, _, old)), true) => old.as_slice(),
             _ => screen.rgba.as_slice(),
         };
-        let tiles = changed_tiles(base, &pixels, usize::from(w), usize::from(h));
+        let (wu, hu) = (usize::from(w), usize::from(h));
+        let mut tiles = changed_tiles(base, &pixels, wu, hu);
+        if jpeg {
+            // What a lossless picture showed and no JPEG did goes away with this one.
+            for tile in std::mem::take(&mut applied.stale) {
+                if !tiles.contains(&tile) {
+                    tiles.push(tile);
+                }
+            }
+        } else if let Some((_, _, old)) = &previous {
+            applied.stale = tiles.iter().copied().filter(|&t| really_differs(old, &pixels, wu, hu, t)).collect();
+        }
         let Some(area) = bounds(&tiles, usize::from(w), usize::from(h)) else { return false };
         for &(tx, ty) in &tiles {
             for y in ty..(ty + TILE).min(usize::from(h)) {
@@ -426,6 +466,28 @@ mod tests {
         // The caret blinks back: again only its tile, from the JPEG before.
         assert!(apply_picture(&source, &mut applied, &jpeg(320, 200, text)));
         assert_eq!(source.with_screen(|s| s.take_dirty()), Some(dirty));
+    }
+
+    /// A toast a lossless picture caught and no JPEG showed: once it goes, the next JPEG takes
+    /// it off the screen though it matches the JPEG before (decision `cast-lossless-at-rest`).
+    #[test]
+    fn what_only_a_lossless_picture_showed_goes_with_the_next_jpeg() {
+        let source = hird_rdp::ScreenSource::default();
+        let mut applied = Applied::default();
+        let text = |x: u32, y: u32| if (x / 3 + y / 5) % 4 == 0 { [20, 20, 20] } else { [250, 250, 250] };
+        let toast = |x: u32, y: u32| if (20..120).contains(&x) && (20..50).contains(&y) { [40, 90, 200] } else { text(x, y) };
+        assert!(apply_picture(&source, &mut applied, &jpeg(320, 200, text)));
+        source.with_screen(|s| s.take_dirty());
+        assert!(apply_picture(&source, &mut applied, &png(320, 200, toast)), "the lossless picture shows the toast");
+        source.with_screen(|s| s.take_dirty());
+        // The toast went: the JPEG is the one before, tile for tile.
+        assert!(apply_picture(&source, &mut applied, &jpeg(320, 200, text)));
+        let dirty = source.with_screen(|s| s.take_dirty()).expect("the toast's tiles");
+        assert!(dirty.left == 0 && dirty.top == 0 && dirty.right >= 128 && dirty.bottom <= 128, "the toast's tiles only: {dirty:?}");
+        let px = source.with_screen(|s| { let i = (35 * 320 + 60) * 4; [s.rgba[i], s.rgba[i + 1], s.rgba[i + 2]] });
+        assert_ne!(px, [40, 90, 200], "the toast is gone from the screen");
+        // Then it is a JPEG after a JPEG again: nothing changed, nothing stale.
+        assert!(!apply_picture(&source, &mut applied, &jpeg(320, 200, text)));
     }
 
     #[test]
