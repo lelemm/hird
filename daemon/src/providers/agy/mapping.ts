@@ -439,25 +439,37 @@ export function toolCallName(payload: AcpToolCallPayload, previous?: Item): stri
 
 /**
  * The steps of an `update_steps` call, or null when its arguments carry none yet. Each step is
- * `{ title, status }`, status `pending` | `in_progress` | `completed`.
+ * `{ title, status }`, status `pending` | `in_progress` | `done` (agy 1.5.30 writes `done`, not
+ * ACP's `completed`); `steps` may come as a JSON string, as agy's own transcript stores it.
  */
 export function stepsToolPlan(payload: AcpToolCallPayload): PlanStep[] | null {
   const args = payload.args ?? (payload.rawInput && typeof payload.rawInput === "object" && !Array.isArray(payload.rawInput) ? (payload.rawInput as Json) : undefined);
-  const steps = args?.steps;
+  let steps: unknown = args?.steps;
+  if (typeof steps === "string") {
+    try { steps = JSON.parse(steps); } catch { return null; }
+  }
   if (!Array.isArray(steps)) return null;
   return steps.flatMap((s): PlanStep[] => {
     const step = obj(s);
     const text = str(step.title) ?? str(step.content) ?? str(step.text);
     if (!text) return [];
-    const status = str(step.status);
-    return [{ text, state: status === "completed" ? "completed" : status === "in_progress" ? "inProgress" : "pending" }];
+    return [{ text, state: stepState(str(step.status)) }];
   });
+}
+
+/** A checklist status word as a plan step's state; anything unknown is pending. */
+function stepState(status: string | null | undefined): PlanStep["state"] {
+  switch (status?.toLowerCase().replace(/[\s-]/g, "_")) {
+    case "done": case "completed": case "complete": return "completed";
+    case "in_progress": case "inprogress": case "active": case "running": return "inProgress";
+    default: return "pending";
+  }
 }
 
 export function mapPlanItem(id: string, turnId: TurnId, entries: AcpPlanEntry[] | undefined): Item {
   const steps: PlanStep[] = (entries ?? []).map((e) => ({
     text: str(e.content) ?? "",
-    state: e.status === "completed" ? "completed" : e.status === "in_progress" ? "inProgress" : "pending",
+    state: stepState(e.status),
   }));
   return { id, turnId, status: "completed", kind: "plan", steps };
 }

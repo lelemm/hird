@@ -1601,6 +1601,57 @@ test("history: unknown blocks are kept as generic tool calls, TodoWrite is a pla
   assert.equal((items[3] as { tool: string }).tool, "other");
 });
 
+test("the Task tools are one plan per turn, live and in history (shapes of Claude Code 2.1.332)", async () => {
+  const { LiveTranslator } = await import("../src/providers/claude/translate.js");
+  const use = (id: string, name: string, input: Record<string, unknown>) => ({ type: "tool_use", id, name, input });
+  const res = (id: string, text: string) => [{ type: "tool_result", tool_use_id: id, content: text }];
+  const calls: Array<[Record<string, unknown>, unknown[], unknown]> = [
+    [use("c1", "TaskCreate", { subject: "alpha", description: "a" }), res("c1", "Task #1 created successfully: alpha"), { task: { id: "1", subject: "alpha" } }],
+    [use("c2", "TaskCreate", { subject: "beta", description: "b" }), res("c2", "Task #2 created successfully: beta"), undefined],
+    [use("c3", "TaskCreate", { subject: "gamma", description: "c" }), res("c3", "Task #3 created successfully: gamma"), { task: { id: "3", subject: "gamma" } }],
+    [use("u1", "TaskUpdate", { taskId: "1", status: "completed" }), res("u1", "Updated task #1 status"), { success: true, taskId: "1" }],
+    [use("u2", "TaskUpdate", { taskId: "2", status: "in_progress", subject: "beta!" }), res("u2", "Updated task #2 status"), { success: true }],
+    [use("u3", "TaskUpdate", { taskId: "3", status: "deleted" }), res("u3", "Updated task #3 deleted"), { success: true }],
+  ];
+  const want = [{ text: "alpha", state: "completed" }, { text: "beta!", state: "inProgress" }];
+
+  // History: the writes are hidden; TaskList stays a tool call and resyncs the list.
+  const msg = (type: "user" | "assistant", uuid: string, content: unknown, extra: Record<string, unknown> = {}): SessionMessage =>
+    ({ type, uuid, session_id: "s", message: { id: `m-${uuid}`, role: type, content }, parent_tool_use_id: null, parent_agent_id: null, ...extra }) as SessionMessage;
+  const stored: SessionMessage[] = [msg("user", "t1", [{ type: "text", text: "go" }])];
+  calls.forEach(([u, r, structured], n) => {
+    stored.push(msg("assistant", `a${n}`, [u]));
+    stored.push(msg("user", `r${n}`, r, structured === undefined ? {} : { toolUseResult: structured }));
+  });
+  const items = historyItems(stored, null);
+  assert.deepEqual(items.map((i) => [i.id, i.kind]), [["user:t1", "userMessage"], ["tasks:t1", "plan"]]);
+  assert.deepEqual((items[1] as { steps: unknown }).steps, want);
+  const listed = historyItems([
+    ...stored,
+    msg("user", "t2", [{ type: "text", text: "again" }]),
+    msg("assistant", "l", [use("l1", "TaskList", {})]),
+    msg("user", "rl", res("l1", "#2 [completed] beta!"), { toolUseResult: { tasks: [{ id: "2", subject: "beta!", status: "completed", blockedBy: [] }] } }),
+  ], null);
+  assert.deepEqual(listed.slice(2).map((i) => [i.id, i.kind]), [["user:t2", "userMessage"], ["l1", "toolCall"], ["tasks:t2", "plan"]]);
+  assert.deepEqual((listed[4] as { steps: unknown }).steps, [{ text: "beta!", state: "completed" }]);
+
+  // Live: one plan item, started then updated; no tool call for the writes.
+  const events: Array<{ type: string; item?: any }> = [];
+  const tr = new LiveTranslator((ev) => events.push(ev as never), null);
+  tr.begin("t1");
+  calls.forEach(([u, r, structured], n) => {
+    tr.assistant({ id: `m${n}`, content: [u] }, `a${n}`);
+    tr.user(r, `r${n}`, null, structured);
+  });
+  assert.ok(events.every((e) => e.item?.kind === "plan" && e.item.id === "tasks:t1"));
+  assert.deepEqual(events.map((e) => e.type), ["itemStarted", "itemUpdated", "itemUpdated", "itemUpdated", "itemUpdated", "itemUpdated"]);
+  assert.deepEqual(events.at(-1)!.item.steps, want);
+  // A failed write changes nothing.
+  tr.assistant({ id: "mx", content: [use("x", "TaskUpdate", { taskId: "1", status: "pending" })] }, "ax");
+  tr.user([{ type: "tool_result", tool_use_id: "x", content: "no such task", is_error: true }], "rx", null);
+  assert.equal(events.length, 6);
+});
+
 // ── File changes as unified diffs (D86) ──────────────────────────────────────────────────
 
 test("file changes carry unified diffs: an edit (structured patch, live), a multi-edit and a new file (history)", async () => {

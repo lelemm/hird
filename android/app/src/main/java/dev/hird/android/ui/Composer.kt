@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -195,30 +196,65 @@ fun DraftSentence(composer: JsonObject, send: (String, Any?) -> Unit, modifier: 
     open?.let { o -> ActionSheet(o.label, o.children, { open = null }) { act(it) } }
 }
 
-/** The thread's open plan (`todoList`); the heading folds it, remembered per conversation. */
+/**
+ * The thread's open plan (`todoList`) as a card: the title, the count and a progress rule. Folded
+ * (the default, to keep the transcript in view) it shows the step under way on one line; open, every
+ * step. The heading toggles it, remembered per conversation.
+ */
 @Composable
 private fun TodoList(list: JsonObject?, key: String, type: HirdType) {
     list ?: return
     val c = LocalHird.current
     val metrics = LocalMetrics.current
-    var open by remember(key) { mutableStateOf(true) }
-    Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = metrics.s), verticalAlignment = Alignment.CenterVertically) {
-        T(list["title"].str, type.composerAction, weight = FontWeight.SemiBold)
-    }
-    if (!open) return
-    Column(Modifier.fillMaxWidth().heightIn(max = metrics.touch * 3).verticalScroll(rememberScrollState())) {
-        for (s in list["steps"].objects) {
-            val state = s["state"].str
-            Row(Modifier.fillMaxWidth().padding(start = metrics.xs, bottom = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
-                val (glyph, color) = when (state) {
-                    "done" -> "✓" to c.muted
-                    "active" -> "●" to c.accent
-                    else -> "○" to c.muted
-                }
-                T(glyph, type.small, color, modifier = Modifier.padding(end = metrics.s))
-                T(s["text"].str, type.small, if (state == "active") c.text else c.muted, maxLines = 2)
+    var open by remember(key) { mutableStateOf(false) }
+    val steps = list["steps"].objects
+    val done = list["done"].int ?: steps.count { it["state"].str == "done" }
+    val total = (list["total"].int ?: steps.size).coerceAtLeast(1)
+    val current = steps.firstOrNull { it["state"].str == "active" } ?: steps.firstOrNull { it["state"].str != "done" }
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = metrics.xs)
+            .clip(RoundedCornerShape(8.dp)).background(c.raised)
+            .border(1.dp, c.rule, RoundedCornerShape(8.dp)),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().clickable { open = !open }
+                .semantics { contentDescription = list["title"].str + if (open) ", open" else ", folded" }
+                .padding(horizontal = metrics.s + metrics.xs, vertical = metrics.s),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                T("Todo list", type.composerAction, weight = FontWeight.SemiBold)
+                T("$done of $total done", type.small, c.muted, modifier = Modifier.padding(start = metrics.s).weight(1f), maxLines = 1)
             }
+            Box(Modifier.fillMaxWidth().padding(top = metrics.xs).height(2.dp).clip(RoundedCornerShape(1.dp)).background(c.input)) {
+                Box(Modifier.fillMaxWidth(done.toFloat() / total).height(2.dp).background(c.accent))
+            }
+            if (!open) current?.let { TodoStep(it, type, maxLines = 1, modifier = Modifier.padding(top = metrics.xs)) }
         }
+        if (!open) return@Column
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = metrics.touch * 4).verticalScroll(rememberScrollState())
+                .padding(start = metrics.s + metrics.xs, end = metrics.s + metrics.xs, bottom = metrics.s),
+        ) {
+            for (s in steps) TodoStep(s, type, maxLines = 2, modifier = Modifier.padding(bottom = metrics.xs))
+        }
+    }
+}
+
+/** One step: its mark, its text — strong while pending or under way, struck through once done. */
+@Composable
+private fun TodoStep(step: JsonObject, type: HirdType, maxLines: Int, modifier: Modifier = Modifier) {
+    val c = LocalHird.current
+    val metrics = LocalMetrics.current
+    val state = step["state"].str
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        val (glyph, color) = when (state) {
+            "done" -> "✓" to c.muted
+            "active" -> "●" to c.accent
+            else -> "○" to c.muted
+        }
+        T(glyph, type.small, color, modifier = Modifier.padding(end = metrics.s))
+        val style = if (state == "done") type.small.copy(textDecoration = TextDecoration.LineThrough) else type.small
+        T(step["text"].str, style, if (state == "done") c.muted else c.text, maxLines = maxLines, weight = if (state == "active") FontWeight.SemiBold else null)
     }
 }
 

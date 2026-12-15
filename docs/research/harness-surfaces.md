@@ -244,6 +244,27 @@ a third-party program to converse through it. This is why the Claude daemon back
 slot in the [provider design](../04-providers.md#daemon-backend-reserved) and an
 [open decision](../decisions.md).
 
+### Claude Code Task tools (verified 2026-12-15)
+
+Checked against the installed Claude Code **2.1.332** (`claude -p --output-format stream-json`,
+with and without `--include-partial-messages`, and a HIRD thread's stored session):
+
+- **Which tools exist.** Task tools are offered only to older models (the Sonnet 4.x and Haiku 4.5
+  family, a Bedrock application inference profile, or no model) unless
+  `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` (env, or `env` in a `settings.json`). When offered, they are
+  the **Task tools** `TaskCreate`, `TaskUpdate`, `TaskList`, `TaskGet` (deferred, loaded through
+  `ToolSearch`); `TodoWrite` replaces them only with `CLAUDE_CODE_ENABLE_TASKS=0`. On current
+  models with neither variable set, the agent has no checklist tool at all.
+- **Shapes.** `TaskCreate { subject, description, activeForm? }` → text
+  `Task #1 created successfully: <subject>`, `toolUseResult { task: { id, subject, description } }`.
+  `TaskUpdate { taskId, status?, subject?, … }` (`pending`, `in_progress`, `completed`, `deleted`)
+  → `Updated task #1 status`, `{ success, taskId, updatedFields, statusChange? }`. `TaskList {}` →
+  `#2 [pending] deux` lines, `{ tasks: [{ id, subject, status, blockedBy }] }`. Each call changes
+  one task, unlike `TodoWrite`'s whole list; parallel calls in one message are common.
+- **In HIRD.** The writes are hidden and the session's task board becomes one plan item per turn,
+  `tasks:<turn id>`, the same id live and in history; `TaskList` stays a tool call and resyncs the
+  board (todo-beside-composer).
+
 ## How to re-verify
 
 ```sh
@@ -1532,8 +1553,10 @@ under `/tmp` deleted afterwards via `agy conversations clean --yes <id>`:
   `inFlightPrompts` and finishes the turn only once the last prompt settles; `session/cancel`
   cancels it.
 - **Checklist (`update_steps`):** the agent's task list arrives as a `tool_call` named
-  `update_steps` with `args.steps: [{ title, status }]` (`pending`, `in_progress`,
-  `completed`), the whole list on every call, not as an ACP `plan` update. HIRD maps it to the
+  `update_steps` with `args.steps: [{ title, status }]` (`pending`, `in_progress`, and `done` for
+  a finished step — not ACP's `completed`; seen in a live session on 2026-12-15), the whole list
+  on every call, not as an ACP `plan` update. Agy's own transcript stores `steps` as a JSON
+  string; HIRD accepts either. HIRD maps it to the
   turn's `plan` item, live and in `session/load` replay, and never shows it as a tool call.
 - **Background commands:** `run_command` takes `CommandLine`, `WaitMsBeforeAsync` and, for a
   process meant to keep running, `IsDaemon: true`. Such a call stays `in_progress` when

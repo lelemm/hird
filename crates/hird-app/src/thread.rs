@@ -58,10 +58,35 @@ fn set_column_margin(ctx: &egui::Context, pill: bool) {
 
 
 pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: ChatWidth, alignment: ChatAlignment, contents: impl FnOnce(&mut egui::Ui) -> Option<Rect>) -> Option<ChatWidth> {
+    composer_column_to(ui, preferred, alignment, None, contents).0
+}
+
+/// Where the thread's Todo list fits beside its composer this frame: the composer's narrowed
+/// right edge and the columns shown. `None` puts the list above the composer.
+fn todo_beside(ui: &egui::Ui, preferred: ChatWidth, alignment: ChatAlignment, columns: usize) -> Option<hird_core::todo_list::Beside> {
+    let bounds = ui.available_rect_before_wrap();
+    if hird_core::shell_layout::reflow_chat(bounds.width()) {
+        return None;
+    }
+    let margin = column_margin(ui.ctx());
+    let column = column_with(bounds, preferred, alignment, margin);
+    let min = hird_core::design::shell::COLUMN_MIN.min(column.width());
+    hird_core::todo_list::beside(column.left(), column.right(), bounds.right() - margin, columns, min)
+}
+
+/// As [`composer_column`], the composer ending at `right` when given (the Todo list beside it).
+/// Also returns the composer's own rect, when it drew one.
+fn composer_column_to(ui: &mut egui::Ui, preferred: ChatWidth, alignment: ChatAlignment, right: Option<f32>, contents: impl FnOnce(&mut egui::Ui) -> Option<Rect>) -> (Option<ChatWidth>, Option<Rect>) {
     let viewport = ui.available_width();
     let margin = column_margin(ui.ctx());
     let bounds = ui.available_rect_before_wrap();
     let column = column_with(bounds, preferred, alignment, margin);
+    // A drag starts from the chat's own width, which the transcript keeps.
+    let chat_width = column.width();
+    let column = match right {
+        Some(r) => column.with_max_x(r.clamp(column.left(), column.right())),
+        None => column,
+    };
     let width = column.width();
     let spacing = column.left() - bounds.left();
     let visible = bounds.intersect(column).intersect(ui.clip_rect());
@@ -78,7 +103,13 @@ pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: ChatWidth, alignment
             }
             contents(ui)
         }).inner
-    }).inner?;
+    }).inner;
+    let Some(editor) = editor else { return (None, None) };
+    (resize_grips(ui, editor, chat_width, preferred, alignment, viewport, margin), Some(editor))
+}
+
+/// The grips on the composer's edges: drag to resize the chat, double-click for full width.
+fn resize_grips(ui: &mut egui::Ui, editor: Rect, width: f32, preferred: ChatWidth, alignment: ChatAlignment, viewport: f32, margin: f32) -> Option<ChatWidth> {
     let mut delta = 0.0;
     let mut toggle = false;
     for (x, direction, side) in [(editor.left(), -1.0, "left"), (editor.right(), 1.0, "right")] {
@@ -215,7 +246,10 @@ fn body(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key: &ThreadKe
 fn transcript_and_composer(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key: &ThreadKey, now: i64, actions: &mut Vec<Action>) -> bool {
     let p = app.p;
     let mut contents = |ui: &mut egui::Ui| {
-        if let Some(width) = composer_column(ui, app.ui.chat_width, app.ui.chat_alignment, |ui| {
+        // The Todo list beside the composer, which narrows for it; above it when there is no room.
+        let todo = crate::composer::todo_columns(ui, app, key);
+        let beside = todo.and_then(|cols| todo_beside(ui, app.ui.chat_width, app.ui.chat_alignment, cols));
+        let (width, editor) = composer_column_to(ui, app.ui.chat_width, app.ui.chat_alignment, beside.map(|b| b.composer_right), |ui| {
             let focus = app.ui.focus_wake.take_if(|(thread, _)| thread == key);
             if let Some(wake) = hird_core::wake::sticky(&app.client.state, key) {
                 let focus = focus.is_some_and(|(_, id)| id == wake.id);
@@ -227,7 +261,11 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut HirdApp, map: &Attention
                     if ui.button("Cancel").clicked(){crate::planning::command(app,key,"planning.cancelChanges",&serde_json::Value::Null);}
                 });
             }
-            crate::composer::todo_list(ui, app, key);
+            if let Some(cols) = todo.filter(|_| beside.is_none()) {
+                let shown = hird_core::todo_list::columns_above(ui.available_width(), cols);
+                crate::composer::todo_list(ui, app, key, shown);
+                ui.add_space(hird_core::design::space::XS);
+            }
             crate::composer::running_commands(ui, app, key, actions);
             for error in app.client.errors.iter().filter(|e| e.key.as_ref() == Some(key)) {
                 crate::shell::error_notice(ui, app, error, actions);
@@ -255,8 +293,15 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut HirdApp, map: &Attention
                 }
                 None => crate::composer::bottom(ui, app, map, key, actions),
             }
-        }) {
+        });
+        if let Some(width) = width {
             app.ui.chat_width = width;
+        }
+        if let (Some(b), Some(editor)) = (beside, editor) {
+            use hird_core::todo_list::{BESIDE_GAP, card_width};
+            let left = b.composer_right + BESIDE_GAP;
+            let place = Rect::from_min_max(pos2(left, editor.top()), pos2(left + card_width(b.columns), ui.max_rect().bottom().max(editor.bottom())));
+            ui.scope_builder(UiBuilder::new().max_rect(place), |ui| crate::composer::todo_list(ui, app, key, b.columns));
         }
     };
     let height_limit = ui.available_height();

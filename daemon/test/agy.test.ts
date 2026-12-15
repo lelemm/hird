@@ -19,7 +19,7 @@ import {
   type Exec,
 } from "../src/providers/agy/acp.js";
 import { AGY_KIND, AgyProvider, agyStoreKey } from "../src/providers/agy/index.js";
-import { HistoryReplayCollector } from "../src/providers/agy/mapping.js";
+import { HistoryReplayCollector, stepsToolPlan } from "../src/providers/agy/mapping.js";
 import type { MeshAttachment, MeshHooks, ProviderEvent, ProviderFactory, ProviderInput } from "../src/providers/types.js";
 import { startDaemon, TestClient, tmpHome, until } from "./helpers.js";
 
@@ -538,6 +538,23 @@ describe("AgyProvider (agy acp)", () => {
     const plan = c.items[1];
     assert.ok(plan?.kind === "plan");
     assert.deepEqual(plan.steps, [{ text: "One", state: "completed" }]);
+  });
+
+  it("counts agy's done steps as completed, steps sent as a list or a JSON string", () => {
+    // agy 1.5.30 marks a finished step `done`, not `completed` (seen in a live transcript, 2026-12-15).
+    const list = [
+      { status: "done", title: "Create worktree" },
+      { status: "in_progress", title: "Add helper" },
+      { status: "pending", title: "Run tests" },
+    ];
+    const want = [
+      { text: "Create worktree", state: "completed" },
+      { text: "Add helper", state: "inProgress" },
+      { text: "Run tests", state: "pending" },
+    ];
+    assert.deepEqual(stepsToolPlan({ toolCallId: "s", name: "update_steps", args: { steps: list } }), want);
+    assert.deepEqual(stepsToolPlan({ toolCallId: "s", name: "update_steps", args: { steps: JSON.stringify(list) } }), want);
+    assert.equal(stepsToolPlan({ toolCallId: "s", name: "update_steps", args: { steps: "[not json" } }), null);
   });
 
   it("lists a command still running after its turn as a background command until it exits", async () => {
