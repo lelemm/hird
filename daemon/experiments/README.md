@@ -85,3 +85,25 @@ encoding. Median operation wall time decreased from 29.37 ms to 0.071 ms.
 All preview strings matched exactly; the correctness test separately covers
 UTF-8 boundaries and unpaired surrogates. This is the preview operation only,
 not full receipt, hashing, spool writes or decoding of that output.
+
+## Scale probes: long journals, many threads, many projects
+
+Each probe takes a compiled test tree (`node node_modules/typescript/bin/tsc -p
+tsconfig.test.json` in `daemon/`, giving `daemon/dist/test-build`), uses a temporary directory
+(`EXP_TMP`, default the system one) and prints one JSON line. They are on demand only: no CI,
+no thresholds. To compare two revisions, compile each into its own tree and alternate runs.
+
+```sh
+cd daemon
+node experiments/scale-compact.mjs dist/test-build 2000 20              # fold 2,000 streamed messages
+node experiments/scale-replay.mjs dist/test-build 2000 20 subscribe     # catch up 44k events from seq 0
+node experiments/scale-replay.mjs dist/test-build 2000 20 read          # thread/read of the same thread
+node experiments/scale-index.mjs dist/test-build 5000                   # full paged thread/sync
+node experiments/scale-startup.mjs dist/test-build 5000 40              # start + full sync, 5,000 threads in 40 projects
+node experiments/scale-canonical.mjs dist/test-build 20000              # canonical JSON of a message mix
+```
+
+`scale-replay` creates its thread through the fake provider, then appends the long turn to the
+journal on disk while the daemon is stopped, so nothing is compacted before the client
+subscribes (the hub was away during a long turn). `scale-canonical` prints a digest of its
+encoded messages: equal digests mean byte-identical output.
