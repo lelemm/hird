@@ -154,11 +154,15 @@ pub fn stays_plain(frame: &[u8]) -> bool {
         return false;
     }
     let payload = &frame[LENGTH_PREFIX + 1..];
-    match std::str::from_utf8(payload) {
-        Ok(text) => SECRET_METHODS.iter().any(|m| text.contains(m)),
-        // Not text: cannot tell, so keep it out of the context.
-        Err(_) => true,
-    }
+    // Not text: cannot tell, so keep it out of the context.
+    std::str::from_utf8(payload).is_err() || secret_finders().iter().any(|m| m.find(payload).is_some())
+}
+
+/// [`SECRET_METHODS`] as vectorised substring searches, built once: every frame a sender
+/// writes is searched, so a plain `str::contains` per method was a visible part of the cost.
+fn secret_finders() -> &'static [memchr::memmem::Finder<'static>; SECRET_METHODS.len()] {
+    static FINDERS: std::sync::OnceLock<[memchr::memmem::Finder<'static>; SECRET_METHODS.len()]> = std::sync::OnceLock::new();
+    FINDERS.get_or_init(|| SECRET_METHODS.map(|m| memchr::memmem::Finder::new(m.as_bytes())))
 }
 
 enum Deflater {
@@ -726,6 +730,45 @@ mod tests {
             let got = decoder(algorithm).decode(&wire).unwrap();
             assert_eq!(got.len(), 5);
             assert_eq!(got[1], Frame::Message(secret[5..].to_vec()));
+        }
+    }
+
+    /// [`stays_plain`] as it was before its search was vectorised, kept as the reference.
+    fn stays_plain_reference(frame: &[u8]) -> bool {
+        if frame.get(LENGTH_PREFIX) == Some(&KIND_DATA) {
+            return frame.get(LENGTH_PREFIX + 1..LENGTH_PREFIX + 5) == Some(&[0, 0, 0, 0][..]);
+        }
+        if frame.get(LENGTH_PREFIX) != Some(&KIND_MESSAGE) {
+            return false;
+        }
+        match std::str::from_utf8(&frame[LENGTH_PREFIX + 1..]) {
+            Ok(text) => SECRET_METHODS.iter().any(|m| text.contains(m)),
+            Err(_) => true,
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn stays_plain_matches_the_reference(
+            before in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64),
+            ascii in "[a-z\"/{}:,]{0,40}",
+            method in 0..5usize,
+            cut in 0..20usize,
+            after in "[a-zé\"/{}:,]{0,40}",
+            kind in proptest::sample::select(vec![KIND_MESSAGE, KIND_DATA, KIND_COMPRESSED, 0x7f]),
+        ) {
+            // A whole method, a cut-off one, or none, between text and possibly invalid bytes.
+            let needle = SECRET_METHODS.get(method).map_or("", |m| &m[..m.len().saturating_sub(cut % 3)]);
+            for payload in [
+                [ascii.as_bytes(), needle.as_bytes(), after.as_bytes()].concat(),
+                [&before[..], needle.as_bytes(), after.as_bytes()].concat(),
+                [needle.as_bytes(), &before[..]].concat(),
+            ] {
+                let mut frame = vec![0; LENGTH_PREFIX];
+                frame.push(kind);
+                frame.extend_from_slice(&payload);
+                proptest::prop_assert_eq!(stays_plain(&frame), stays_plain_reference(&frame));
+            }
         }
     }
 
