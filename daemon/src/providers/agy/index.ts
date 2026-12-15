@@ -42,6 +42,7 @@ export const agyProviderFactory: ProviderFactory = {
       executable,
       env: agyChildEnv(base, cfg, executable),
       homeDir,
+      stateDir: ctx.stateDir,
       idleMs: intVar(cfg[AGY_IDLE_MS_VAR] ?? base[AGY_IDLE_MS_VAR], DEFAULT_AGY_IDLE_MS),
       maxLive: intVar(cfg[AGY_MAX_LIVE_VAR] ?? base[AGY_MAX_LIVE_VAR], DEFAULT_AGY_MAX_LIVE) || DEFAULT_AGY_MAX_LIVE,
       storeToolImage: ctx.storeToolImage,

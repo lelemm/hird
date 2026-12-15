@@ -1518,13 +1518,30 @@ under `/tmp` deleted afterwards via `agy conversations clean --yes <id>`:
   (`model`, `thought_level`, `mode`), and `_meta.antigravity.tier`. Calling
   `session/set_config_option` for `model` returns the selected model's `thought_level` options
   immediately without LLM calls; `probe()` closes and cleans its throwaway session via
-  `agy conversations clean --yes <id>`.
+  `agy conversations clean --yes <id>` (on default home only). `--dangerously-skip-permissions`
+  is a process-wide `agy acp` flag rather than a per-session ACP mode, so HIRD provides
+  per-thread `Bypass permissions` (`fullAccess`) by selecting ACP `auto` and letting `hirdd`
+  automatically approve remaining tool prompts (P342).
 - **Turns & streaming:** `session/prompt` accepts `text` and base64 `image` blocks, returns
   `{ stopReason, usage }`, and streams `session/update` notifications (`agent_thought_chunk`,
   `agent_message_chunk`, `tool_call`, `tool_call_update` with `diff` / `content`, `plan`,
   `session_info_update`, `usage_update` with `used`, `size`, and `_meta.antigravity.turnUsage`,
   `config_option_update`, `available_commands_update`). Sending `session/prompt` during an
-  active turn steers it; `session/cancel` cancels it.
+  active turn steers it — crucially, `agy acp` resolves the prior `session/prompt` immediately
+  and continues streaming the turn under the new `session/prompt`, so `AgyProvider` tracks
+  `inFlightPrompts` and finishes the turn only once the last prompt settles; `session/cancel`
+  cancels it.
+- **Checklist (`update_steps`):** the agent's task list arrives as a `tool_call` named
+  `update_steps` with `args.steps: [{ title, status }]` (`pending`, `in_progress`,
+  `completed`), the whole list on every call, not as an ACP `plan` update. HIRD maps it to the
+  turn's `plan` item, live and in `session/load` replay, and never shows it as a tool call.
+- **Background commands:** `run_command` takes `CommandLine`, `WaitMsBeforeAsync` and, for a
+  process meant to keep running, `IsDaemon: true`. Such a call stays `in_progress` when
+  `session/prompt` returns `end_turn`; its `tool_call_update` with `status: "completed"`,
+  `rawOutput.exit_code` and the output arrives later, outside any turn, when the process exits
+  (`sleep 25` measured on 1.5.30). A non-daemon call with a short `WaitMsBeforeAsync` was still
+  awaited to the end in ACP. The process is a child of `agy acp`: closing the session or the
+  process ends it. ACP has no method to read its output or stop it alone.
 - **Permissions & questions:** `session/request_permission` arrives with `toolCall` and
   `options` (`allow_once`, `reject_once`, …), answered with `{ outcome: { outcome: "selected",
   optionId } }`. `ask_question` arrives via ACP `elicitation/create` (`mode: "form"`) with
@@ -1538,5 +1555,6 @@ under `/tmp` deleted afterwards via `agy conversations clean --yes <id>`:
 - **History, fork, delete, usage:** `session/load` replays history via `session/update`
   (`user_message_chunk`, `agent_thought_chunk`, `tool_call`, `agent_message_chunk`);
   `session/resume` resumes without replay; `session/fork` creates a native fork;
-  `agy conversations clean --yes <id>` deletes a conversation; `agy usage --json` reports
-  `5h` and `weekly` quota buckets per model group.
+  `agy conversations clean --yes <id>` deletes a conversation and `agy usage --json` reports
+  `5h` and `weekly` quota buckets per model group — both subcommands reject `--gemini-dir` /
+  `--app-data-dir` (default home only).

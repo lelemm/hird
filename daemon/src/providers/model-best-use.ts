@@ -10,11 +10,12 @@ const GUIDES = new Map([
   ["codex", "https://developers.openai.com/api/docs/guides/model-selection.md"],
   ["claude", "https://platform.claude.com/docs/en/about-claude/models/choosing-a-model.md"],
 ]);
+const MODEL_BEST_USE_KINDS = new Set(["codex", "claude", "agy"]);
 const MAX_GUIDE_BYTES = 512 * 1024;
 const FETCH_RETRY_MS = 15 * 60_000;
 
 export function hasModelBestUse(kind: string): boolean {
-  return GUIDES.has(kind);
+  return MODEL_BEST_USE_KINDS.has(kind);
 }
 
 /** The catalog filter applies only when reporting models to agents. */

@@ -364,6 +364,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
             }
             v["planning"]=crate::planning::composer(app,&key);
             v["runningCommands"] = command_strip(app, &key);
+            v["todoList"] = todo_strip(app, &key);
             notices.extend(
                 app.client.errors.iter().filter(|e| e.key.as_ref() == Some(&key)).map(|e| {
                     let id = format!("error:{}", e.id);
@@ -655,6 +656,19 @@ fn shell_view(state: &hird_core::state::AppState, key: &ThreadKey, mode: &header
     let mut history = hird_core::compose::shell_history(state, key);
     history.reverse();
     json!({ "prompt": mode.prompt, "cwd": mode.cwd, "history": history })
+}
+
+/// The **Todo list** above the composer: `{ title, steps: [{ text, state }] }`, `state`
+/// `done` | `active` | `pending`; null when the thread has no open plan. Android keeps the
+/// collapsed state itself.
+fn todo_strip(app: &HirdApp, key: &ThreadKey) -> Value {
+    let Some(list) = app.client.state.transcripts.get(key).and_then(hird_core::todo_list::latest) else {
+        return Value::Null;
+    };
+    json!({
+        "title": list.heading(),
+        "steps": list.steps.iter().map(|s| json!({ "text": s.text, "state": hird_core::todo_list::mark(s) })).collect::<Vec<_>>(),
+    })
 }
 
 fn command_strip(app: &HirdApp, key: &ThreadKey) -> Value {

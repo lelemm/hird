@@ -87,6 +87,7 @@ private fun ComposerContent(composer: JsonObject, send: (String, Any?) -> Unit, 
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         ComposerNotices(composer, send)
+        TodoList(composer["todoList"].obj(), key, type)
         RunningCommands(composer["runningCommands"].obj(), type, act)
         Queue(composer, act)
 
@@ -192,6 +193,33 @@ fun DraftSentence(composer: JsonObject, send: (String, Any?) -> Unit, modifier: 
         sentence["detail"].text?.let { T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.padding(top = 8.dp)) }
     }
     open?.let { o -> ActionSheet(o.label, o.children, { open = null }) { act(it) } }
+}
+
+/** The thread's open plan (`todoList`); the heading folds it, remembered per conversation. */
+@Composable
+private fun TodoList(list: JsonObject?, key: String, type: HirdType) {
+    list ?: return
+    val c = LocalHird.current
+    val metrics = LocalMetrics.current
+    var open by remember(key) { mutableStateOf(true) }
+    Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = metrics.s), verticalAlignment = Alignment.CenterVertically) {
+        T(list["title"].str, type.composerAction, weight = FontWeight.SemiBold)
+    }
+    if (!open) return
+    Column(Modifier.fillMaxWidth().heightIn(max = metrics.touch * 3).verticalScroll(rememberScrollState())) {
+        for (s in list["steps"].objects) {
+            val state = s["state"].str
+            Row(Modifier.fillMaxWidth().padding(start = metrics.xs, bottom = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
+                val (glyph, color) = when (state) {
+                    "done" -> "✓" to c.muted
+                    "active" -> "●" to c.accent
+                    else -> "○" to c.muted
+                }
+                T(glyph, type.small, color, modifier = Modifier.padding(end = metrics.s))
+                T(s["text"].str, type.small, if (state == "active") c.text else c.muted, maxLines = 2)
+            }
+        }
+    }
 }
 
 @Composable

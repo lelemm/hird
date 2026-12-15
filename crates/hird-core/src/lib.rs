@@ -73,6 +73,7 @@ pub mod public_extension;
 pub mod requests;
 pub mod row_view;
 pub mod running_commands;
+pub mod todo_list;
 pub mod shell_block;
 pub mod shell_layout;
 pub mod schedules;
