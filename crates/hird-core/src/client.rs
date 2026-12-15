@@ -5273,8 +5273,11 @@ impl Client {
     /// attached to a real hub. An empty query clears the results.
     pub fn find(&mut self, query: &str) {
         let q = query.trim().to_owned();
+        // Called on every frame: a write only when it changes something (`Tracked`).
         if q.is_empty() {
-            self.state.find = None;
+            if self.state.find.is_some() {
+                self.state.find = None;
+            }
             return;
         }
         if self.state.find.as_ref().is_some_and(|f| f.query == q) {

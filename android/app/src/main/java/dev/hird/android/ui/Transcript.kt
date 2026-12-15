@@ -331,8 +331,30 @@ internal fun activityCanExpand(row: JsonObject): Boolean {
         listOf("detail", "message", "result", "receipt", "heading").any { row[it].text != null }
 }
 
+/** A thought: the brain mark, then its words in muted prose; no title, nothing to open. */
+@Composable
+private fun ThoughtRow(row: JsonObject) {
+    val c = LocalHird.current
+    val type = LocalType.current
+    val m = LocalMetrics.current
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(m.controlRadius))
+            .background(if (row["highlighted"].flag()) c.selected else Color.Transparent)
+            .padding(start = if (row["foldRun"].text != null) m.xl else m.hair, top = m.xs, bottom = m.xs),
+        horizontalArrangement = Arrangement.spacedBy(m.xs), verticalAlignment = Alignment.Top,
+    ) {
+        val line = with(androidx.compose.ui.platform.LocalDensity.current) { type.ui.lineHeight.toDp() }
+        Box(Modifier.heightIn(min = line), contentAlignment = Alignment.Center) { ActivityIcon("brain", null) }
+        Box(Modifier.weight(1f)) { Blocks(row["messageBlocks"], row["message"].str, type.ui, c.muted) }
+    }
+}
+
 @Composable
 private fun ActivityRow(row: JsonObject, state: RowState, submit: (ActionItem, Boolean) -> Unit) {
+    if (row["thought"].flag()) {
+        ThoughtRow(row)
+        return
+    }
     val c = LocalHird.current
     val type = LocalType.current
     val m = LocalMetrics.current

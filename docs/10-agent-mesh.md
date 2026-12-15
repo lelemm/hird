@@ -401,14 +401,18 @@ to prefer the HIRD PR tools over direct forge CLI calls (gh or az).
 
 All seven accept an optional `cwd` pointing to a directory inside a worktree of the thread's
 Git repository, as an absolute path or relative to the thread's registered working directory.
-Without it, the tools use the thread's registered checkout, not the working directory of a shell
-command. Agents that create or enter a different worktree must pass its path on **every** PR
+Without it, the tools use the checkout the thread is listed in — its placement (a move,
+`set_worktree`, or a `pr_create` below) while that folder exists, else its registered checkout —
+not the working directory of a shell command. Agents that create or enter a different worktree must pass its path on **every** PR
 call (including listing before creation or after an uncertain outcome). The daemon resolves
 the selected Git root and checks its canonical Git common directory against the thread's
 repository; invalid or unrelated paths are rejected without falling back to the original.
 Listing, default PR lookup, preparation and push/create use that same checkout context.
-Each response identifies the checkout and branch. This does not move the thread or change its
-sidebar PR badge. Without a number, a tool means the selected branch's open pull request.
+Each response identifies the checkout and branch. Only a successful `pr_create` from a checkout
+other than the one the thread is listed in moves where the thread is listed — to that checkout,
+exactly as `set_worktree` would, working directory unchanged — so the row's PR badge shows the
+new pull request (pr-create-places-thread); the response says so. A thread in no project is not
+moved. The other tools never move the thread. Without a number, a tool means the selected branch's open pull request.
 
 For example, `pr_list({cwd: ".wt/my-change"})` followed by
 `pr_create({cwd: ".wt/my-change", title: "My change"})` lists and creates from that worktree.

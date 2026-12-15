@@ -877,10 +877,11 @@ fn item_units(blocks: &[Block], t: &Transcript, index: usize) -> Vec<(Unit, Vec<
                         let (a, r) = hird_core::diff::counts(d.added, d.removed);
                         text = format!("{text}  {a} {r}");
                     }
-                    let mut parts = vec![text];
-                    if l.expanded && let Some(thought) = thought_text(item) {
-                        parts.extend(md(thought));
-                    }
+                    // A thought is its words alone (no title line).
+                    let parts = match thought_text(item).filter(|_| l.mark == LineMark::Thought) {
+                        Some(thought) => md(thought),
+                        None => vec![text],
+                    };
                     out.push((unit, parts));
                 }
             }
@@ -930,7 +931,8 @@ fn guess(cache: &mut std::collections::HashMap<u64, (u64, f32, f32)>, ident: u64
                 let entry = cache.entry(thought_id.finish()).or_default();
                 if entry.0 != rev || (entry.1 - m.width).abs() >= 0.5 {
                     let body = markdown::guess_height(thought, m.width - 30.0, m.char_w, size::PROSE, m.gap);
-                    *entry = (rev, m.width, body + 10.0);
+                    // The thought's words replace its row (no title line).
+                    *entry = (rev, m.width, body + 8.0 - hird_core::design::row::ACTIVITY);
                 }
                 height += entry.2;
             }
@@ -3185,6 +3187,9 @@ const BODY_MARGIN: Margin = Margin { left: 24, right: 0, top: 4, bottom: 8 };
 fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Transcript, l: &ActivityLine, unit: Unit, now: i64, prose_gap: f32, actions: &mut Vec<Action>) -> Rect {
     let p = v.p;
     let item = &t.items()[l.index];
+    if l.mark == LineMark::Thought && let Some(text) = thought_text(item) {
+        return thought_line(ui, v, key, item, l, unit, text, prose_gap, actions);
+    }
     let state_mark = if l.failed { Some(Mark::Failed) } else { None };
     let thread_cwd = v.state.summary(key).map(|s| s.cwd.as_str());
     let holds = hird_core::activity::holds_with_cwd(Some(t), thread_cwd, item, l);
@@ -3279,6 +3284,31 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
         raw_tool_detail(ui, v, unit, &l.id, tool);
     }
     resp.rect.with_max_y(ui.next_widget_position().y.max(resp.rect.bottom()))
+}
+
+/// A thought: the brain mark in the step's slot, then its words as muted prose — no title,
+/// nothing to open (thoughts-split-groups).
+#[allow(clippy::too_many_arguments)]
+fn thought_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, item: &hird_protocol::Item, l: &ActivityLine, unit: Unit, text: &str, prose_gap: f32, actions: &mut Vec<Action>) -> Rect {
+    use hird_core::design::{icon, space, text as type_};
+    let p = v.p;
+    let top = ui.next_widget_position();
+    let fill = if l.highlighted { p.selected } else { egui::Color32::TRANSPARENT };
+    let r = egui::Frame::NONE.fill(fill).corner_radius(4).inner_margin(Margin { left: 0, right: 0, top: 4, bottom: 4 }).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = space::S;
+            crate::ux::status_glyph(ui, icon::BRAIN, p.text2, type_::UI.line);
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = prose_gap;
+                v.step_prose(ui, unit, key, item, text, actions);
+            });
+        });
+    });
+    let rect = r.response.rect.with_min_y(top.y);
+    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.{}", l.id), crate::anchors::Anchor { visual: rect, hit: None, text: None });
+    rect
 }
 
 #[allow(clippy::too_many_arguments)]

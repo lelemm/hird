@@ -203,14 +203,19 @@ export class Forge {
   }
 
   /** Resolves a thread to its checkout, branch, and forge. MCP callers can explicitly
-   * select another worktree of the same repository without changing the thread. */
+   * select another worktree of the same repository without changing the thread. Without
+   * one, the checkout is where the thread is listed: its placement (a move, `set_worktree`,
+   * or `pr_create` from another checkout — pr-create-places-thread) while that folder exists,
+   * else the folder it works in. */
   async forThread(threadId: string, cwdOverride?: string): Promise<ThreadForge> {
     const rt = this.core.thread(threadId);
     if (!rt || rt.deleted) throw new RpcError("thread_not_found", `no thread ${threadId}`);
-    const cwd = cwdOverride === undefined ? rt.record.cwd : path.resolve(rt.record.cwd, cwdOverride);
+    const placed = cwdOverride === undefined ? rt.record.placement?.worktree ?? null : null;
+    const placedHere = !!placed && fs.existsSync(placed);
+    const cwd = cwdOverride !== undefined ? path.resolve(rt.record.cwd, cwdOverride) : placedHere ? placed! : rt.record.cwd;
     if (!fs.existsSync(cwd)) throw new RpcError("invalid_params", `${cwd} no longer exists`);
     // A selected directory must be resolved by Git, not by the cached thread checkout.
-    const root = cwdOverride === undefined
+    const root = cwdOverride === undefined && !placedHere
       ? rt.record.repo?.root ?? (await this.gitOut(cwd, ["rev-parse", "--show-toplevel"]))
       : await this.gitOut(cwd, ["rev-parse", "--show-toplevel"]);
     if (cwdOverride !== undefined) {
@@ -227,6 +232,21 @@ export class Forge {
     if (!root) return { rt, cwd, root: cwd, branch: null, ctx: { root: cwd, remote: "origin", defaultBranch: null, origin: null, parsed: null, repo: null, adapter: null, at: this.now() } };
     const branch = (await this.gitOut(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])) || null;
     return { rt, cwd, root, branch, ctx: await this.context(root) };
+  }
+
+  /** `pr_create` from another checkout (pr-create-places-thread): list the thread there, as
+   * `set_worktree` would, so its row's badge shows the new pull request. Best effort: the pull
+   * request exists either way. */
+  async placeAfterCreate(t: ThreadForge): Promise<boolean> {
+    const s = this.core.summaryOf(t.rt);
+    const listedAt = s.placement?.worktree ?? t.rt.record.repo?.root ?? null;
+    if (listedAt && path.resolve(listedAt) === path.resolve(t.root)) return false;
+    try {
+      await this.core.agentSetWorktree(t.rt, t.root);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private context(root: string, fresh = false): Promise<RepoCtx> {
