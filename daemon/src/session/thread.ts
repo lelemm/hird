@@ -456,7 +456,8 @@ export class ThreadRuntime {
   }
 
   openJournal(opts: JournalOptions, fresh: boolean): Journal {
-    if (!this.journal) this.journal = Journal.open(path.join(this.dir, "journal"), opts, fresh);
+    // A cleanly sealed journal is opened without its records; they are read on first use.
+    if (!this.journal) this.journal = Journal.openDeferred(path.join(this.dir, "journal"), opts, fresh);
     return this.journal;
   }
 

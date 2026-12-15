@@ -622,7 +622,8 @@ nothing would ever end, and Stop could not end it either.
 - **A turn's opening is on disk first.** Its `turnStarted` and its prompt (the user's message
   or the agent messages) are fsynced in the journal: one fsync per turn. On restart, a turn the
   journal shows started and not ended is reconciled like a running one, even if the runtime
-  file lost it. A definite "none" ends it as interrupted and expires its pending harness
+  file lost it. Startup reads that from the end of the journal file, back to the last turn
+  boundary, without loading the rest (`lazy-journals`). A definite "none" ends it as interrupted and expires its pending harness
   requests. If the status is unknown, the turn and its pending requests stay open and the
   transcript says that hirdd could not verify the turn.
 
