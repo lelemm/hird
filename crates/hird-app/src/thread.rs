@@ -3186,7 +3186,8 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
     let p = v.p;
     let item = &t.items()[l.index];
     let state_mark = if l.failed { Some(Mark::Failed) } else { None };
-    let holds = hird_core::activity::holds(item, l);
+    let thread_cwd = v.state.summary(key).map(|s| s.cwd.as_str());
+    let holds = hird_core::activity::holds_with_cwd(Some(t), thread_cwd, item, l);
     let raw_tool = match &item.body {
         ItemBody::ToolCall(tool) if l.diff.is_none_or(|d| d.file == 0) && hird_core::activity::has_raw_tool_payload(tool) => Some(tool),
         _ => None,
@@ -3331,18 +3332,37 @@ fn activity_detail(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Tra
                 if let Some(command) = hird_core::activity::command_detail(tc) {
                     code_surface(ui, &mut sc, &p, &bounded(command), command, ui.scope_id().with(("in-copy", &item.id)));
                 }
-                if let Some(cwd) = &tc.cwd {
-                    sc.text(ui, cwd.as_str(), small.clone(), p.text2);
+                // The working directory only when it is not the thread's own.
+                if let Some(cwd) = hird_core::activity::cwd_detail(tc, v.state.summary(key).map(|s| s.cwd.as_str())) {
+                    sc.text(ui, cwd, small.clone(), p.text2);
                 }
                 if let Some(output) = hird_core::activity::tool_output_detail(tc) {
-                    let out = bounded(output);
-                    code_surface(ui, &mut sc, &p, &out, output, ui.scope_id().with(("out-copy", &item.id)));
+                    // Terminal colour codes are dropped from what is shown; Copy keeps the bytes.
+                    let out = bounded(&hird_core::activity::strip_ansi(output));
+                    if tc.output_format == Some(hird_protocol::ToolOutputFormat::Markdown) {
+                        // Output `hirdd` wrote itself (a PR's checks, a fetched page's summary):
+                        // headings, lists and paragraphs, not one run-on line. Only open rows
+                        // parse it, and `bounded` caps its size.
+                        let parsed = markdown::parse(&out);
+                        let refs: Vec<&markdown::Block> = parsed.iter().collect();
+                        markdown::show(ui, &mut sc, &refs, &p, p.text, hird_core::design::text::UI.size);
+                    } else {
+                        code_surface(ui, &mut sc, &p, &out, output, ui.scope_id().with(("out-copy", &item.id)));
+                    }
                 }
                 if tc.output_truncated {
                     sc.text(ui, &format!("Output is longer ({} bytes); the rest is on the target.", tc.output_bytes.unwrap_or(0)), small.clone(), p.text2);
                 }
+                // Failure is the item's status (`hirdd` decides it per harness); the exit code
+                // only decorates it.
+                let failed = item.status == hird_protocol::ItemStatus::Failed;
                 if let Some(c) = tc.exit_code {
-                    let label = if c == 0 { "Success".to_owned() } else { format!("Failed (exit {c})") };
+                    let label = match (failed, c) {
+                        (false, _) => "Success".to_owned(),
+                        (true, 0) => "Failed".to_owned(),
+                        (true, c) => format!("Failed (exit {c})"),
+                    };
+                    let c = i32::from(failed);
                     use hird_core::design::{icon, text};
                     body_line(ui, text::CAPTION.line, |ui| {
                         crate::ux::status_glyph(ui, if c == 0 { icon::CHECK } else { icon::ERROR }, if c == 0 { p.done } else { p.failed }, text::CAPTION.line);
@@ -4716,6 +4736,7 @@ mod tests {
             tool: ToolKind::Command, title: title.to_owned(), input: None, output: String::new(),
             output_truncated: false, output_bytes: None, exit_code: Some(0), cwd: None,
             agent_call: None, workflow: None, skill: None, images: Vec::new(), source: None, duration_ms: None,
+            active_title: None, name: None, holds_label: None, quiet: false, output_format: None, output_redundant: false, wake_schedule_id: None,
         });
         let prose = |text: &str| ItemBody::AgentMessage(hird_protocol::AgentMessageItem { text: text.to_owned() });
 
@@ -4830,6 +4851,7 @@ mod tests {
                 output: String::new(), output_truncated: false, output_bytes: None,
                 exit_code: Some(0), cwd: None, agent_call: None, workflow: None,
                 skill: None, images: Vec::new(), source: None, duration_ms: None,
+            active_title: None, name: None, holds_label: None, quiet: false, output_format: None, output_redundant: false, wake_schedule_id: None,
             }));
         }
         let trailing = (1..=25).map(|i| format!("Following line {i} after the script group.")).collect::<Vec<_>>().join("\n\n");
@@ -4902,6 +4924,7 @@ mod tests {
             tool: ToolKind::Command, title: title.to_owned(), input: None, output: String::new(),
             output_truncated: false, output_bytes: None, exit_code: Some(0), cwd: None,
             agent_call: None, workflow: None, skill: None, images: Vec::new(), source: None, duration_ms: None,
+            active_title: None, name: None, holds_label: None, quiet: false, output_format: None, output_redundant: false, wake_schedule_id: None,
         });
         let prose = |text: &str| ItemBody::AgentMessage(hird_protocol::AgentMessageItem { text: text.to_owned() });
 

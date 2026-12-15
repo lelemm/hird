@@ -38,6 +38,20 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("script-group", "script-group"),
     ("todo-list", "todo-list"),
     ("todo-list-full", "todo-list-full"),
+    ("tool-showcase-1", "tool-showcase-1"),
+    ("tool-showcase-2", "tool-showcase-2"),
+    ("tool-showcase-3", "tool-showcase-3"),
+    ("tool-showcase-4", "tool-showcase-4"),
+    ("tool-showcase-open-1", "tool-showcase-open-1"),
+    ("tool-showcase-open-2", "tool-showcase-open-2"),
+    ("tool-showcase-open-3", "tool-showcase-open-3"),
+    ("tool-showcase-open-4", "tool-showcase-open-4"),
+    ("tool-showcase-open-5", "tool-showcase-open-5"),
+    ("tool-showcase-open-6", "tool-showcase-open-6"),
+    ("tool-showcase-open-7", "tool-showcase-open-7"),
+    ("tool-showcase-open-8", "tool-showcase-open-8"),
+    ("tool-showcase-open-9", "tool-showcase-open-9"),
+    ("tool-showcase-open-10", "tool-showcase-open-10"),
     ("target-browser-suggest", "target-browser-suggest"),
     ("schedules-list", "schedules-list"),
     ("schedules-draft", "schedules-draft"),
@@ -723,6 +737,9 @@ pub(crate) fn scene_size(id: &str) -> Option<[f32; 2]> {
     if let Some((width, _)) = id.strip_prefix("feedback-").and_then(|id| id.split_once('-')) {
         let width: f32 = width.parse().ok()?;
         return Some([width, if width <= 960.0 { 600.0 } else { 900.0 }]);
+    }
+    if id.starts_with("tool-showcase") {
+        return Some([1280.0, 800.0]);
     }
     if id.starts_with("ux-states-") {
         Some(SHEET_SIZE)
@@ -1995,7 +2012,13 @@ pub(crate) fn family_archive_demo(app: &mut HirdApp, blocked: bool) {
 }
 
 fn setup_scene(app: &mut HirdApp, id: &str) {
-    let scenario = if matches!(id, "07" | "08" | "09") { Scenario::Fresh } else { Scenario::Fleet };
+    let scenario = if matches!(id, "07" | "08" | "09") {
+        Scenario::Fresh
+    } else if id.starts_with("tool-showcase") {
+        Scenario::ToolShowcase
+    } else {
+        Scenario::Fleet
+    };
     app.reset_demo(scenario);
     app.files.large_paste = None;
     app.files.notice = None;
@@ -2461,6 +2484,29 @@ git diff --check
             if full {
                 app.ui.chat_width = hird_core::shell_layout::ChatWidth::Full;
             }
+        }
+        id if id.starts_with("tool-showcase") => {
+            // Every tool-call layout (the unified presentation): pages of the showcase thread,
+            // collapsed, or with every tool line open.
+            let k = threads::tool_showcase();
+            app.open(&k, None);
+            let (open, page) = match id.strip_prefix("tool-showcase-open-") {
+                Some(page) => (true, page),
+                None => (false, id.trim_start_matches("tool-showcase-")),
+            };
+            app.ui.worked.toggle(&k, &"ts-t1".into());
+            if open {
+                let map = hird_core::attention::AttentionMap::compute(&app.client.state);
+                hird_core::activity::expand_all(&app.client.state, &map, &k, &mut app.ui.expansion);
+            }
+            // Each page starts at a caption (a top-level row: an item inside a fold or a
+            // script group is not a scroll target).
+            const COLLAPSED: [&str; 4] = ["ts-03", "ts-23", "ts-49", "ts-66"];
+            const OPEN: [&str; 10] = ["ts-03", "ts-13", "ts-23", "ts-36", "ts-41", "ts-45", "ts-52", "ts-61", "ts-68", "ts-72"];
+            let pages: &[&str] = if open { &OPEN } else { &COLLAPSED };
+            let n = page.parse::<usize>().unwrap_or(1).clamp(1, pages.len());
+            app.ui.scroll_to = Some(pages[n - 1].into());
+            app.ui.scroll_end = false;
         }
         "script-group" => {
             // P752: the turn's shell commands folded into one line, one of them failed.
@@ -3661,6 +3707,13 @@ fn bang(app: &mut HirdApp, id: &str, play: &dyn Fn(&mut HirdApp, Scene)) {
             images: Vec::new(),
             source: Some(ToolCallSource::UserShell),
             duration_ms: ms,
+            active_title: None,
+            name: None,
+            holds_label: None,
+            quiet: false,
+            output_format: None,
+            output_redundant: false,
+            wake_schedule_id: None,
         })
     };
     let mut rev = 1_000_000;

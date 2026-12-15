@@ -345,7 +345,7 @@ class Live {
     this.translator = new LiveTranslator(event => {
       emit(event);
       this.workflows.observe(event);
-    }, cwd, storeImage);
+    }, cwd, storeImage, () => this.commands.known());
   }
 
   hasQueuedPeer(): boolean {

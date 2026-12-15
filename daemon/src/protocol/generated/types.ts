@@ -10370,6 +10370,11 @@ export interface TokenUsage {
  */
 export interface ToolCallItem {
   /**
+   * The running form of `title`, without a trailing `…` (for example `Reading src/thread.rs`,
+   * where `title` holds the finished `Read src/thread.rs`). Absent: `title` is used throughout.
+   */
+  activeTitle?: string | null;
+  /**
    * The call is communication with another agent (D150): what it did, to whom, and how it
    * went, read from the call by `hirdd`. Absent for every other tool. A window that does
    * not know this field shows the tool call as an ordinary one, under its readable title.
@@ -10388,6 +10393,11 @@ export interface ToolCallItem {
    */
   exitCode?: number | null;
   /**
+   * Optional structured right-hand disclosure label (`14 matches`, `8 files`), filled only from
+   * structured harness or HIRD data.
+   */
+  holdsLabel?: string | null;
+  /**
    * Image results stored on this target and read on demand through `upload/read`.
    */
   images?: ToolImage[];
@@ -10395,6 +10405,11 @@ export interface ToolCallItem {
    * The tool's input, as structured data.
    */
   input?: unknown;
+  /**
+   * The stable canonical tool identifier (`hird.settle_thread`, `Bash`, `Read`, ...). Used only
+   * for legacy migrations and telemetry, never to choose a layout.
+   */
+  name?: string | null;
   /**
    * Output text. `itemDelta` with field `output` appends here. Bounded: a large output is
    * a head, with `outputTruncated` set.
@@ -10405,9 +10420,23 @@ export interface ToolCallItem {
    */
   outputBytes?: number | null;
   /**
+   * How `output` is rendered. Absent: `code`.
+   */
+  outputFormat?: ToolOutputFormat | null;
+  /**
+   * Set by `hirdd` on a self-contained acknowledgement: the disclosure hides the redundant
+   * body, while the raw `output` stays available under **Show raw**.
+   */
+  outputRedundant?: boolean;
+  /**
    * The output above is a bounded head of a longer one.
    */
   outputTruncated?: boolean;
+  /**
+   * Internal harness plumbing: omitted from the normal transcript while running and on
+   * success, shown on failure, always kept in the journal.
+   */
+  quiet?: boolean;
   /**
    * The call loaded a skill's instructions, and the harness confirmed it: set by `hirdd`
    * only on a completed call (Claude Code's `Skill` tool result; for Codex, a successful read
@@ -10428,6 +10457,11 @@ export interface ToolCallItem {
    */
   tool: ToolKind;
   /**
+   * The structured wake schedule id of a `wake_me_in` call, so it can be absorbed without
+   * reading the output text.
+   */
+  wakeScheduleId?: string | null;
+  /**
    * Structured workflow progress at this tool call. Older readers can display its title.
    */
   workflow?: WorkflowCard | null;
@@ -10445,6 +10479,11 @@ export type ToolCallSource = "userShell";
  */
 export interface ToolImage {
   /**
+   * An incidental `observe: true` browser action image: it folds into the run rather than
+   * splitting it.
+   */
+  incidental?: boolean;
+  /**
    * Display label.
    */
   name: string;
@@ -10460,6 +10499,13 @@ export interface ToolImage {
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
 export type ToolKind = "command" | "fileChange" | "mcp" | "image" | "webSearch" | "subagent" | "other";
+
+/**
+ * How an open tool call's output body should be rendered.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ToolOutputFormat = "code" | "markdown";
 
 /**
  * One entry of a `readThread` reply.

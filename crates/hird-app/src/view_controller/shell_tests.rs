@@ -25,7 +25,8 @@ fn run(id: &str, turn: &str, status: ItemStatus, command: &str, output: &str, ex
     item(id, turn, status, ItemBody::ToolCall(ToolCallItem {
         tool: ToolKind::Command, title: command.into(), input: None, output: output.into(), output_truncated: false,
         output_bytes: None, exit_code: exit, cwd: Some("/home/dev/api".into()), agent_call: None, workflow: None, skill: None,
-        images: Vec::new(), source: Some(ToolCallSource::UserShell), duration_ms: ms,
+        images: Vec::new(), source: Some(ToolCallSource::UserShell), duration_ms: ms, active_title: None, name: None, holds_label: None, quiet: false,
+        output_format: None, output_redundant: false, wake_schedule_id: None,
     }))
 }
 

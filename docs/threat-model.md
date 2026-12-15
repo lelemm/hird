@@ -367,6 +367,11 @@ inspection executes catalog files, and neither alters a loaded revision.
 ### Untrusted content in the UI
 
 - Markdown and transcripts do no network fetches; links open only on an explicit click.
+- `ToolCallItem.outputFormat: markdown` (unified-tool-presentation) is set only by `hirdd` for outputs it authors
+  (PR tools, `propose_schedule`) and for `WebFetch` summaries, size-bounded like
+  `code_surface`. It uses the same markdown link safety boundary as agent prose: no fetches,
+  links open only on an explicit click. It is never enabled for raw shell stdout or
+  third-party MCP outputs, which stay as code.
 - Isolated HTML tabs keep their opaque origin. JavaScript and Network start **off** per tab;
   with Network off the context uses an unreachable proxy; `file:` and internal schemes are
   blocked; only the snapshot is served. `browser_eval` on an isolated tab needs JavaScript on.

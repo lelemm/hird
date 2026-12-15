@@ -114,6 +114,16 @@ open_enum! {
     }
 }
 
+open_enum! {
+    /// How an open tool call's output body should be rendered.
+    pub enum ToolOutputFormat fallback Unknown {
+        /// Monospace code surface (default when absent).
+        Code = "code",
+        /// Formatted markdown (only for hirdd-authored outputs and WebFetch summaries).
+        Markdown = "markdown",
+    }
+}
+
 /// `toolCall`: a tool invocation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -164,6 +174,33 @@ pub struct ToolCallItem {
     /// How long it ran, in milliseconds, when the harness says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// The running form of `title`, without a trailing `…` (for example `Reading src/thread.rs`,
+    /// where `title` holds the finished `Read src/thread.rs`). Absent: `title` is used throughout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_title: Option<String>,
+    /// The stable canonical tool identifier (`hird.settle_thread`, `Bash`, `Read`, ...). Used only
+    /// for legacy migrations and telemetry, never to choose a layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Optional structured right-hand disclosure label (`14 matches`, `8 files`), filled only from
+    /// structured harness or HIRD data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds_label: Option<String>,
+    /// Internal harness plumbing: omitted from the normal transcript while running and on
+    /// success, shown on failure, always kept in the journal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
+    /// How `output` is rendered. Absent: `code`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_format: Option<ToolOutputFormat>,
+    /// Set by `hirdd` on a self-contained acknowledgement: the disclosure hides the redundant
+    /// body, while the raw `output` stays available under **Show raw**.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub output_redundant: bool,
+    /// The structured wake schedule id of a `wake_me_in` call, so it can be absorbed without
+    /// reading the output text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_schedule_id: Option<String>,
 }
 
 open_enum! {
@@ -217,6 +254,10 @@ pub struct ToolImage {
     pub upload_id: UploadId,
     /// Display label.
     pub name: String,
+    /// An incidental `observe: true` browser action image: it folds into the run rather than
+    /// splitting it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incidental: bool,
 }
 
 /// A skill whose instructions a tool call loaded.
@@ -681,5 +722,66 @@ mod exit_code_tests {
         assert_eq!(read(serde_json::json!({ "code": -1 })), Some(-1));
         assert_eq!(read(serde_json::json!({ "code": null })), None);
         assert_eq!(read(serde_json::json!({})), None);
+    }
+}
+
+#[cfg(test)]
+mod tool_call_layout_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_legacy_tool_call_reads_with_every_new_field_defaulted() {
+        let t: ToolCallItem = serde_json::from_value(json!({ "tool": "command", "title": "Run ls" })).unwrap();
+        assert_eq!(t.active_title, None);
+        assert_eq!(t.name, None);
+        assert_eq!(t.holds_label, None);
+        assert!(!t.quiet);
+        assert_eq!(t.output_format, None);
+        assert!(!t.output_redundant);
+        assert_eq!(t.wake_schedule_id, None);
+        let v = serde_json::to_value(&t).unwrap();
+        for k in ["activeTitle", "name", "holdsLabel", "quiet", "outputFormat", "outputRedundant", "wakeScheduleId"] {
+            assert!(v.get(k).is_none(), "{k} must be omitted when unset");
+        }
+    }
+
+    #[test]
+    fn a_tool_call_with_every_new_field_round_trips() {
+        let v = json!({
+            "tool": "other", "title": "Read src/thread.rs", "output": "",
+            "outputTruncated": false,
+            "activeTitle": "Reading src/thread.rs", "name": "Read", "holdsLabel": "14 matches",
+            "quiet": true, "outputFormat": "markdown", "outputRedundant": true,
+            "wakeScheduleId": "w_1"
+        });
+        let t: ToolCallItem = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(t.active_title.as_deref(), Some("Reading src/thread.rs"));
+        assert_eq!(t.name.as_deref(), Some("Read"));
+        assert_eq!(t.holds_label.as_deref(), Some("14 matches"));
+        assert!(t.quiet && t.output_redundant);
+        assert_eq!(t.output_format, Some(ToolOutputFormat::Markdown));
+        assert_eq!(t.wake_schedule_id.as_deref(), Some("w_1"));
+        assert_eq!(serde_json::to_value(&t).unwrap(), v);
+    }
+
+    #[test]
+    fn an_unknown_output_format_is_kept() {
+        let t: ToolCallItem =
+            serde_json::from_value(json!({ "tool": "other", "title": "x", "outputFormat": "diff" })).unwrap();
+        assert_eq!(t.output_format, Some(ToolOutputFormat::Unknown("diff".into())));
+        assert_eq!(serde_json::to_value(&t).unwrap()["outputFormat"], "diff");
+        assert_eq!(serde_json::from_value::<ToolOutputFormat>(json!("code")).unwrap(), ToolOutputFormat::Code);
+    }
+
+    #[test]
+    fn a_tool_image_reads_without_incidental_and_round_trips_with_it() {
+        let legacy: ToolImage = serde_json::from_value(json!({ "uploadId": "u1", "name": "a.png" })).unwrap();
+        assert!(!legacy.incidental);
+        assert!(serde_json::to_value(&legacy).unwrap().get("incidental").is_none());
+        let v = json!({ "uploadId": "u1", "name": "a.png", "incidental": true });
+        let img: ToolImage = serde_json::from_value(v.clone()).unwrap();
+        assert!(img.incidental);
+        assert_eq!(serde_json::to_value(&img).unwrap(), v);
     }
 }

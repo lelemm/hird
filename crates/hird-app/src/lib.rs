@@ -242,6 +242,10 @@ fn run_window(args: &[String]) -> ExitCode {
                         demo = Some(Scenario::Fresh);
                         i += 1;
                     }
+                    Some("tools") => {
+                        demo = Some(Scenario::ToolShowcase);
+                        i += 1;
+                    }
                     Some("fleet") => i += 1,
                     _ => {}
                 }

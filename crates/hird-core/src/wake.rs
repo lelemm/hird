@@ -282,7 +282,12 @@ pub fn row(item: &Item, zone: Zone) -> Option<Row> {
 
 pub(crate) fn tool_schedule(item: &Item) -> Option<&str> {
     let ItemBody::ToolCall(tool) = &item.body else { return None };
-    if tool.tool != hird_protocol::ToolKind::Mcp || !matches!(tool.title.as_str(), "hird.wake_me_in" | "hird: wake_me_in") {
+    // The structured id first; the output text only for a call recorded before it existed.
+    if let Some(id) = tool.wake_schedule_id.as_deref().filter(|id| !id.is_empty()) {
+        return Some(id);
+    }
+    let wake_tool = tool.name.as_deref() == Some("hird.wake_me_in") || matches!(tool.title.as_str(), "hird.wake_me_in" | "hird: wake_me_in");
+    if tool.tool != hird_protocol::ToolKind::Mcp || !wake_tool {
         return None;
     }
     let (_, tail) = tool.output.split_once("Wake schedule ID: ")?;
@@ -436,5 +441,22 @@ mod tests {
         })).unwrap();
         assert!(matches!(row(&delivery, Zone::new(0)), Some(Row::Delivery { label, schedule })
             if label == "Woken by HIRD · 1 of 3 · 16:42" && schedule == item_id("one")));
+    }
+
+    #[test]
+    fn a_wake_call_gives_its_schedule_id_structured_first_then_from_its_output() {
+        let call = |wire: serde_json::Value| -> Item {
+            let mut v = serde_json::json!({ "id": "w", "turnId": "t", "kind": "toolCall", "status": "completed", "tool": "mcp", "title": "Woke" });
+            v.as_object_mut().unwrap().extend(wire.as_object().unwrap().clone());
+            serde_json::from_value(v).unwrap()
+        };
+        let structured = call(serde_json::json!({ "wakeScheduleId": "w_1", "output": "Wake schedule ID: other" }));
+        assert_eq!(tool_schedule(&structured), Some("w_1"));
+        let by_name = call(serde_json::json!({ "name": "hird.wake_me_in", "output": "Wake schedule ID: w-2." }));
+        assert_eq!(tool_schedule(&by_name), Some("w-2"));
+        let by_title = call(serde_json::json!({ "title": "hird: wake_me_in", "output": "Wake schedule ID: w3" }));
+        assert_eq!(tool_schedule(&by_title), Some("w3"));
+        // Another tool that happens to print the same words is not a wake.
+        assert_eq!(tool_schedule(&call(serde_json::json!({ "output": "Wake schedule ID: w4" }))), None);
     }
 }

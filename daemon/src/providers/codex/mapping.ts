@@ -3,6 +3,7 @@ import { hookGroupId } from "../hook-notices.js";
 // Models, efforts, and modalities are copied from what the harness reports.
 
 import type {
+  AgentCall,
   ApprovalDecision,
   DecisionKind,
   EffortInfo,
@@ -23,7 +24,8 @@ import type { NativeThreadInfo, RaisedRequest } from "../types.js";
 import { userItem, withoutSkillCatalog } from "../markup.js";
 import { base64Image, imagePath, isImageBlock, resultImages, type StoreToolImage } from "../tool-images.js";
 import { CODEX_MARKUP, textWithElements } from "./markup.js";
-import { agentCallTitle, codexAgentCall, meshAgentCall, MESH_SERVER } from "../agentcalls.js";
+import { agentCallTitles, codexAgentCall, isMeshServer, meshAgentCall, subAgentActivityCall } from "../agentcalls.js";
+import { applyPresented, presentTool } from "../tool-presentation.js";
 import { catalogSkillId } from "../../mesh/tools.js";
 import { INTERACTIVE_SOURCES, type Model, type Thread, type ThreadItem, type ThreadTokenUsage, type TokenUsageBreakdown } from "./wire.js";
 
@@ -256,7 +258,7 @@ export function skillRead(it: Record<string, unknown>, status: ItemStatus, skill
  * a `toolCall` of type `other` (or a `notice` where it is out-of-band information).
  * `final` is the status to assume when Codex gives none (completed for history).
  */
-export function mapItem(raw: ThreadItem, turnId: string, final: ItemStatus, skills?: ReadonlyMap<string, string>, storeImage?: StoreToolImage): Item {
+export function mapItem(raw: ThreadItem, turnId: string, final: ItemStatus, skills?: ReadonlyMap<string, string>, storeImage?: StoreToolImage, threadCwd?: string | null): Item {
   const it = raw as Record<string, unknown>;
   const id = String(raw.id);
   const base = { id, turnId };
@@ -298,22 +300,37 @@ export function mapItem(raw: ThreadItem, turnId: string, final: ItemStatus, skil
         (item as { output?: string }).output = output;
         (item as { outputBytes?: number }).outputBytes = Buffer.byteLength(output);
       }
-      const skill = skills ? skillRead(it, item.status, skills) : null;
-      if (skill) Object.assign(item, { title: "Read skill instructions", skill: { name: skill } });
-      return item;
+      const interaction = it.source === "unifiedExecInteraction";
+      const typedCommand = str(it.command) ?? "";
+      const presented = presentTool({
+        harness: "codex", name: interaction ? "write_stdin" : "exec_command",
+        input: { command: it.source === "userShell" ? (arr(it.commandActions).map((a) => str(obj(a).command)).find((c): c is string => !!c) ?? typedCommand) : typedCommand },
+        cwd: str(it.cwd) ?? threadCwd ?? null, running: item.status === "inProgress", failed: item.status === "failed",
+        output: output ?? "", exitCode: item.exitCode ?? null, actions: arr(it.commandActions), source: str(it.source),
+      });
+      const shown = applyPresented(item, presented);
+      // A search that found nothing exits 1: that is an answer, not a failure.
+      if (shown.status === "failed" && shown.kind === "toolCall" && shown.title.endsWith(" · no matches") && shown.exitCode === 1) shown.status = "completed";
+      const skill = skills ? skillRead(it, shown.status, skills) : null;
+      if (skill) Object.assign(shown, { title: "Read skill instructions", activeTitle: "Reading skill instructions", skill: { name: skill } });
+      return shown;
     }
     case "fileChange": {
       const changes = fileChanges(it.changes);
-      const title = changes.length === 1 ? `Edit ${changes[0]!.path}` : `Edit ${changes.length} files`;
-      return {
+      const status = itemStatus(it.status, final);
+      const item = {
         ...base,
-        status: itemStatus(it.status, final),
+        status,
         kind: "toolCall",
         tool: "fileChange",
-        title,
+        title: changes.length === 1 ? `Edit ${changes[0]!.path}` : `Edit ${changes.length} files`,
         input: { changes },
         output: changes.map((c) => c.diff ?? "").filter(Boolean).join("\n"),
-      };
+      } as Item;
+      return applyPresented(item, presentTool({
+        harness: "codex", name: "apply_patch", input: {}, cwd: threadCwd ?? null, changes,
+        running: status === "inProgress", failed: status === "failed",
+      }));
     }
     case "mcpToolCall": {
       const status = itemStatus(it.status, final);
@@ -329,62 +346,96 @@ export function mapItem(raw: ThreadItem, turnId: string, final: ItemStatus, skil
         output,
         ...(images.length ? { images } : {}),
       } as Item;
+      const failed = status === "failed" || obj(it.result).isError === true;
+      const running = status === "inProgress";
+      let result = item;
       // HIRD's own mesh tools (D150): read as communication with another agent.
-      if (str(it.server) === MESH_SERVER) {
+      if (isMeshServer(it.server)) {
+        const call = meshAgentCall(str(it.tool) ?? "", obj(it.arguments), running ? null : output, failed);
+        if (call) result = { ...item, agentCall: call } as Item;
+      }
+      result = applyPresented(result, presentTool({
+        harness: "codex", name: str(it.tool) ?? "tool", server: str(it.server) ?? "mcp", tool: str(it.tool) ?? "tool", input: obj(it.arguments),
+        cwd: threadCwd ?? null, running, failed, output, hasImages: images.length > 0,
+        agentCall: (result as { agentCall?: AgentCall }).agentCall ?? null,
+      }));
+      if (isMeshServer(it.server)) {
         const skill = it.tool === "load_skill" ? catalogSkillId(obj(it.arguments).id) : null;
         if (skill && status === "completed" && !it.error && obj(it.result).isError !== true) {
-          return { ...item, title: "Skill loaded", skill: { name: skill } } as Item;
+          return { ...result, title: "Skill loaded", skill: { name: skill } } as Item;
         }
-        const done = status !== "inProgress";
-        const call = meshAgentCall(str(it.tool) ?? "", obj(it.arguments), done ? output : null, status === "failed" || obj(it.result).isError === true);
-        if (call) return { ...item, agentCall: call, title: agentCallTitle(call, false) } as Item;
       }
-      return item;
+      return result;
     }
     case "imageView": {
       const image = final === "inProgress" ? null : imagePath(storeImage, it.path);
-      return { ...base, status: final, kind: "toolCall", tool: "image", title: "View image",
-        output: str(it.path) ?? "", ...(image ? { images: [image] } : {}) };
+      return applyPresented({ ...base, status: final, kind: "toolCall", tool: "image", title: "View image",
+        output: str(it.path) ?? "", ...(image ? { images: [image] } : {}) } as Item,
+        presentTool({ harness: "codex", name: "imageView", input: { path: it.path }, cwd: threadCwd ?? null, running: final === "inProgress", failed: false }));
     }
     case "imageGeneration": {
       const status = itemStatus(it.status, it.status === "generating" ? "inProgress" : final);
       const image = status === "completed"
         ? imagePath(storeImage, it.savedPath) ?? base64Image(storeImage, it.result, "Generated image")
         : null;
-      return { ...base, status, kind: "toolCall", tool: "image", title: "Generate image",
+      return applyPresented({ ...base, status, kind: "toolCall", tool: "image", title: "Generate image",
         ...(image ? { images: [image] } : {}),
         ...(status === "completed" && !image ? { output: "Image preview unavailable." } : {}),
         input: { revisedPrompt: it.revisedPrompt ?? null, failure: it.failure ?? null },
-      };
+      } as Item, presentTool({ harness: "codex", name: "imageGeneration", input: {}, cwd: null, running: status === "inProgress", failed: status === "failed" }));
     }
     case "dynamicToolCall": {
       const content = arr(it.contentItems);
       const images = resultImages(storeImage, content);
       const output = content.map(obj).map((c) => isImageBlock(c) ? "[image]" : str(c.text) ?? JSON.stringify(c)).join("\n");
-      return { ...base, status: itemStatus(it.status, final), kind: "toolCall", tool: "other",
-        title: str(it.tool) ?? "Dynamic tool",
+      const status = itemStatus(it.status, final);
+      const tool = str(it.tool) ?? "Dynamic tool";
+      const args = obj(it.arguments);
+      if (tool === "send_message_to_user_async") {
+        const text = str(args.message) ?? str(args.text) ?? str(args.content);
+        if (text) return { ...base, status, kind: "agentMessage", text };
+      }
+      const namespace = str(it.namespace);
+      const item = { ...base, status, kind: "toolCall", tool: "other",
+        title: tool,
         input: { type: raw.type, namespace: it.namespace, arguments: it.arguments ?? null, success: it.success, durationMs: it.durationMs },
-        output, ...(images.length ? { images } : {}) };
+        output, ...(images.length ? { images } : {}) } as Item;
+      return applyPresented(item, presentTool({
+        harness: "codex", name: tool, server: namespace === "collaboration" || namespace === "clock" ? namespace : null, tool, input: args,
+        cwd: threadCwd ?? null, running: status === "inProgress", failed: status === "failed" || it.success === false, output, hasImages: images.length > 0,
+      }));
     }
     case "webSearch": {
       const action = obj(it.action);
       const query = str(it.query) ?? str(action.query) ?? str(action.url) ?? "";
-      return { ...base, status: final, kind: "toolCall", tool: "webSearch", title: query ? `Search: ${query}` : "Web search", input: { query: it.query ?? null, action: it.action ?? null } };
+      return applyPresented({ ...base, status: final, kind: "toolCall", tool: "webSearch", title: query ? `Search: ${query}` : "Web search", input: { query: it.query ?? null, action: it.action ?? null } } as Item,
+        presentTool({ harness: "codex", name: "webSearch", input: { query: it.query ?? null, action: it.action ?? null }, cwd: null, running: final === "inProgress", failed: false }));
     }
     case "collabAgentToolCall": {
       const call = codexAgentCall(it);
+      const titles = call ? agentCallTitles(call, true) : null;
       return {
         ...base,
         status: itemStatus(it.status, final),
         kind: "toolCall",
         tool: "subagent",
-        title: call ? agentCallTitle(call, true) : `Agent: ${String(it.tool ?? "collab")}`,
+        title: titles?.title ?? `Agent: ${String(it.tool ?? "collab")}`,
+        ...(titles ? { activeTitle: titles.activeTitle } : {}),
         input: { tool: it.tool, prompt: it.prompt ?? null, receiverThreadIds: it.receiverThreadIds ?? [], model: it.model ?? null, agentsStates: it.agentsStates ?? null },
         ...(call ? { agentCall: call } : {}),
       } as Item;
     }
-    case "subAgentActivity":
-      return { ...base, status: final, kind: "toolCall", tool: "subagent", title: `Sub-agent ${String(it.kind ?? "activity")}`, input: { agentThreadId: it.agentThreadId ?? null, agentPath: it.agentPath ?? null } };
+    case "subAgentActivity": {
+      const call = subAgentActivityCall(it);
+      const titles = call ? agentCallTitles(call, true) : null;
+      return { ...base, status: final, kind: "toolCall", tool: "subagent", title: titles?.title ?? `Sub-agent ${String(it.kind ?? "activity")}`,
+        ...(titles ? { activeTitle: titles.activeTitle } : {}), ...(call ? { agentCall: call } : {}),
+        input: { agentThreadId: it.agentThreadId ?? null, agentPath: it.agentPath ?? null } } as Item;
+    }
+    case "sleep": {
+      const item = { ...base, status: final, kind: "toolCall", tool: "other", title: "sleep", input: { durationMs: it.durationMs ?? null } } as Item;
+      return applyPresented(item, presentTool({ harness: "codex", name: "sleep", input: { durationMs: it.durationMs }, cwd: null, running: final === "inProgress", failed: false }));
+    }
     case "contextCompaction":
       return { ...base, status: final, kind: "notice", noticeKind: "compaction", text: final === "inProgress" ? "Compacting context…" : "Context compacted" };
     case "enteredReviewMode":

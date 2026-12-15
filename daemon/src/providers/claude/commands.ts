@@ -84,6 +84,30 @@ export class ClaudeCommands {
     this.active = current;
   }
 
+  /**
+   * The background commands this query has launched, by label: their output files (exactly as
+   * the harness reported them) and their task ids. Only names how a call is shown; it grants
+   * nothing and reads nothing.
+   */
+  known(): { outputPaths: Map<string, string>; tasks: Map<string, string> } {
+    const outputPaths = new Map<string, string>();
+    const tasks = new Map<string, string>();
+    const label = (toolId: string | undefined) => {
+      const first = (toolId ? this.tools.get(toolId) : undefined)?.split("\n").map((l) => l.trim()).find(Boolean);
+      return first ? (first.length > 40 ? `${first.slice(0, 39)}…` : first) : "background command";
+    };
+    for (const [taskId, toolId] of this.taskTools) tasks.set(taskId, label(toolId));
+    for (const [taskId, r] of this.results) {
+      const name = label(r.toolId);
+      tasks.set(taskId, name);
+      if (r.outputPath) outputPaths.set(r.outputPath, name);
+    }
+    for (const shell of this.active.values()) {
+      if (shell.outputPath) outputPaths.set(shell.outputPath, label(this.toolId(shell)));
+    }
+    return { outputPaths, tasks };
+  }
+
   private toolId(shell: Shell): string | undefined {
     return this.taskTools.get(shell.taskId) ?? this.results.get(shell.taskId)?.toolId;
   }

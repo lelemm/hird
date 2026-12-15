@@ -317,6 +317,20 @@ private fun HandoffRow(row: JsonObject) {
     }
 }
 
+/**
+ * Whether an activity row opens. A tool or agent call opens only when the controller offers its
+ * toggle (unified-tool-presentation zero-redundancy): its parts, heading or pills alone may only repeat the row (a bare
+ * **Success**, *Will tell* and the peer), so they do not make it tappable.
+ */
+internal fun activityCanExpand(row: JsonObject): Boolean {
+    if (row["alwaysExpanded"].flag()) return false
+    if (ActionItem.of(row["groupToggle"])?.enabled == true || ActionItem.of(row["activityToggle"])?.enabled == true) return true
+    if (row["kind"].str == "tool" || row["kind"].str == "call") return false
+    return row["pills"].objects.isNotEmpty() ||
+        row["parts"].objects.any { it["kind"].str == "image" || it["text"].text != null } ||
+        listOf("detail", "message", "result", "receipt", "heading").any { row[it].text != null }
+}
+
 @Composable
 private fun ActivityRow(row: JsonObject, state: RowState, submit: (ActionItem, Boolean) -> Unit) {
     val c = LocalHird.current
@@ -327,9 +341,7 @@ private fun ActivityRow(row: JsonObject, state: RowState, submit: (ActionItem, B
     val toggle = ActionItem.of(row["activityToggle"])
     val isGroup = group?.enabled == true
     val alwaysExpanded = row["alwaysExpanded"].flag()
-    val canExpand = !alwaysExpanded && (isGroup || toggle?.enabled == true || peers.isNotEmpty() ||
-        row["parts"].objects.any { it["kind"].str == "image" || it["text"].text != null } ||
-        listOf("detail", "message", "result", "receipt", "heading").any { row[it].text != null })
+    val canExpand = activityCanExpand(row)
     val open = if (isGroup) row["groupOpen"].flag() else
         row["activityOpen"].flag(state.expanded["activity"] ?: row["defaultExpanded"].flag())
     val stepLabel = if (canExpand && !isGroup) row["stepLabel"].text ?:

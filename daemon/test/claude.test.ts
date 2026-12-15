@@ -576,7 +576,7 @@ test("a streamed turn with thinking and a tool call becomes reasoning, text, and
   ]);
   const tool = items[2] as Item & { tool: string; title: string; output: string; cwd?: string };
   assert.equal(tool.tool, "command");
-  assert.equal(tool.title, "ls");
+  assert.equal(tool.title, "Ran ls");
   assert.equal(tool.output, "a.txt\nb.txt");
   assert.equal(tool.cwd, r.dir);
   for (const i of items) assert.equal(i.turnId, turn);
@@ -715,7 +715,7 @@ test("a recorded turn (Bash, then AskUserQuestion) replays into items whose ids 
   const live = completedItems(r.events);
   const bash = live.find((i) => i.kind === "toolCall") as Item & { title: string; output: string; tool: string };
   assert.equal(bash.tool, "command");
-  assert.equal(bash.title, "echo hi");
+  assert.equal(bash.title, "Ran echo hi");
   assert.equal(bash.output, "hi");
   const text = live.find((i) => i.kind === "agentMessage") as Item & { text: string };
   assert.ok(text.text.length > 0);
@@ -1597,7 +1597,7 @@ test("history: unknown blocks are kept as generic tool calls, TodoWrite is a pla
   ]);
   assert.deepEqual((items[0] as { parts: unknown }).parts, [{ type: "text", text: "plan it" }, { type: "text", text: "[image]" }]);
   assert.deepEqual((items[1] as { steps: unknown }).steps, [{ text: "one", state: "completed" }, { text: "two", state: "inProgress" }]);
-  assert.deepEqual([(items[2] as { tool: string }).tool, (items[2] as { title: string }).title, (items[2] as { output: string }).output], ["mcp", "srv: do_it", "done"]);
+  assert.deepEqual([(items[2] as { tool: string }).tool, (items[2] as { title: string }).title, (items[2] as { output: string }).output], ["mcp", "Srv · Do it", "done"]);
   assert.equal((items[3] as { tool: string }).tool, "other");
 });
 

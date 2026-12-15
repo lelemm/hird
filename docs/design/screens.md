@@ -349,12 +349,20 @@ and activity is quiet.**
   - `→ Release notes · queued, staging is offline`
 - **A run of consecutive activity lines sits tight together**, so a burst of ten tool calls is
   a small quiet block between two paragraphs of prose, not ten rows competing with them. A
-  long run folds further into a single line — `12 steps · 9 commands, 3 messages` — that
-  expands to the individual lines.
+  long run folds further into a single line — `12 steps · 9 tools, 3 messages` — that
+  expands to the individual lines (unified-tool-presentation).
+- **A row says only what opening it would add** (unified-tool-presentation): a tool row has two tenses — its
+  `activeTitle` with the spinner while it runs, its `title` when it finishes. A `1 line` output
+  shows **Details** on hover only. When opening would only repeat the collapsed line, the row
+  has no **Details** and is not clickable; **Show raw** still reveals the raw payload. A
+  markdown output (a PR's checks, a fetched page) renders as markdown and holds **Details**.
+  File lines are relative to the thread's folder, and while the turn's changes are open with
+  **show all**, a file's own **Hide** closes that file alone.
 - **Consecutive scripts of one language fold into one line** (P752): two or more shell
   commands in a row that run the same interpreter — `Ran 5 python scripts`, `Running 3 bash
-  scripts` while one is under way — after the shell prompt mark, with the reasoning between them
-  inside the group. Their failures follow in the failed colour — `Ran 4 bash scripts · 2 failed`
+  scripts` while one is under way — after the shell prompt mark. A visible thought splits the
+  group and sits outside it, as it does outside any folded run (thoughts-split-groups); a silent one does
+  neither. Their failures follow in the failed colour — `Ran 4 bash scripts · 2 failed`
   — and the failed commands stay inside the group. The language is read from the command (past
   `cd`, a `bash -lc` wrapper, assignments and runners such as `sudo`, `timeout` and `uv run`);
   a command that runs no known interpreter (python, node, bun, deno, ruby, perl, php,
@@ -1598,8 +1606,9 @@ the list.*
 
 ### 84 — An open tool call
 
-- **users-service**, with the "Ran cargo test -p users · 14 passed" line open (D158). The row
-  ends in **Hide**, and the body shows the output and **Success**. Click the row or the thin
+- **users-service**, with the "Ran cargo test -p users" line open (D158; failure would show
+  only through its status, `(exit N)` decorating the title). The row ends in the right-hand
+  label **14 lines**, then **Hide** when open, and the body shows the output and **Success**. Click the row or the thin
   guide at the left of the body to collapse it. The guide thickens on hover and shows
   the tooltip **Collapse**.
 
@@ -1608,7 +1617,9 @@ the list.*
 - **Try the new parser** (a Codex thread) open at its turn, the run opened: five commands,
   "Thought for 6s" before the last one, and "Thought for 3s" (reasoning with text) at the end.
   Codex also sent four reasoning items with nothing to read (empty summaries) between the
-  commands; none of them is a line, so there is no "Thought for 0s" anywhere (D148).
+  commands; none of them is a line, so there is no "Thought for 0s" anywhere (D148). Visible
+  thoughts sit outside the folded run and split it (thoughts-split-groups); the `Ran …` lines keep their
+  right-hand labels (unified-tool-presentation).
 
 ### 90 — Agents talking to agents (the orchestrator)
 
