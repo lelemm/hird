@@ -370,6 +370,24 @@ fn worktrees_are_a_negotiated_feature() {
     assert!(!session.features().unwrap().allows(&Capability::WorktreeBase), "P613 is its own feature");
 }
 
+/// P627: only a `hirdd` that advertises `schedules` keeps schedules; an older one simply lacks
+/// the feature, and a `schedule/*` it does not know marks it missing.
+#[test]
+fn schedules_are_a_negotiated_feature() {
+    let (session, _) = ready_session();
+    assert!(!session.features().unwrap().allows(&Capability::Schedules), "an older hirdd does not advertise it");
+    let mut session = ClientSession::new(client());
+    let mut daemon = Daemon::new();
+    let (messages, _) = daemon.take(&mut session);
+    let Message::Request { id, params, .. } = &messages[0] else { panic!() };
+    let params: InitializeParams = serde_json::from_value(params.clone()).unwrap();
+    let n = negotiate(SUPPORTED, params.protocol).unwrap();
+    let mut result = initialize_result(answer_json(&n), codegen::SCHEMA_HASH_V1);
+    result["features"] = json!(["schedules"]);
+    send(&mut session, &Message::Response { id: id.clone(), result });
+    assert!(session.features().unwrap().allows(&Capability::Schedules));
+}
+
 /// P613: `worktreeBase` is negotiated, and never without `worktrees`.
 #[test]
 fn a_worktree_base_is_a_negotiated_feature() {
@@ -385,6 +403,23 @@ fn a_worktree_base_is_a_negotiated_feature() {
         send(&mut session, &Message::Response { id: id.clone(), result });
         assert_eq!(session.features().unwrap().allows(&Capability::WorktreeBase), base);
     }
+}
+
+/// P638: only a `hirdd` that advertises `targetBrowser` is sent `targetBrowser/*`.
+#[test]
+fn the_target_browser_is_a_negotiated_feature() {
+    let (session, _) = ready_session();
+    assert!(!session.features().unwrap().allows(&Capability::TargetBrowser), "an older hirdd does not advertise it");
+    let mut session = ClientSession::new(client());
+    let mut daemon = Daemon::new();
+    let (messages, _) = daemon.take(&mut session);
+    let Message::Request { id, params, .. } = &messages[0] else { panic!() };
+    let params: InitializeParams = serde_json::from_value(params.clone()).unwrap();
+    let n = negotiate(SUPPORTED, params.protocol).unwrap();
+    let mut result = initialize_result(answer_json(&n), codegen::SCHEMA_HASH_V1);
+    result["features"] = json!(["fileView", "targetBrowser"]);
+    send(&mut session, &Message::Response { id: id.clone(), result });
+    assert!(session.features().unwrap().allows(&Capability::TargetBrowser));
 }
 
 #[test]
@@ -572,7 +607,7 @@ fn index_patches_are_offered_and_rebuilt_below_the_dialect() {
     assert!(matches!(&events[..], [SessionEvent::Notification(dialect::Inbound::ThreadPatchMissed { thread_id, .. })] if thread_id.as_str() == "t1"));
 
     // hirdd sends the thread's next change whole after the hub's lookup: patches apply again.
-    let mut whole = base.clone();
+    let mut whole = base;
     whole["title"] = json!("Two");
     let events = send(&mut session, &Message::notification("thread/updated", json!({ "thread": whole, "token": "k3", "rev": 3 })));
     assert!(matches!(&events[..], [SessionEvent::Notification(dialect::Inbound::ThreadUpdated { .. })]));

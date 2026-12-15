@@ -299,6 +299,13 @@ catalogue! {
             t::ProviderInstanceListParams => t::ProviderInstanceListResult, HostToDaemon, request Control, response Control;
         ProviderInstanceSetModelEnabled = "providerInstance/setModelEnabled" as PROVIDER_INSTANCE_SET_MODEL_ENABLED:
             t::ProviderInstanceSetModelEnabledParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        /// Run a harness's own sign-in, updater or daemon restart, on the user's click only
+        /// (P633, *Proposed*). Refused when it comes from an agent.
+        ProviderInstanceMaintain = "providerInstance/maintain" as PROVIDER_INSTANCE_MAINTAIN:
+            t::ProviderInstanceMaintainParams => t::ProviderInstanceMaintainResult, HostToDaemon, request Control, response Control, op;
+        /// The code a sign-in page showed, for a sign-in that asked for one.
+        ProviderInstanceSignInCode = "providerInstance/signInCode" as PROVIDER_INSTANCE_SIGN_IN_CODE:
+            t::ProviderInstanceSignInCodeParams => t::Empty, HostToDaemon, request Control, response Control, op;
         /// Add a provider instance.
         ProviderInstanceAdd = "providerInstance/add" as PROVIDER_INSTANCE_ADD:
             t::ProviderInstanceAddParams => t::ProviderInstanceResult, HostToDaemon, request Control, response Control, op;
@@ -572,6 +579,18 @@ catalogue! {
         /// Discover preview servers owned by the target user.
         PreviewPorts = "preview/ports" as PREVIEW_PORTS:
             t::Empty => t::PreviewPortsResult, HostToDaemon, request Control, response Bulk;
+        /// The candidate RDP servers this target reaches, each probed (docs/18-desktop.md).
+        DesktopEndpoints = "desktop/endpoints" as DESKTOP_ENDPOINTS:
+            t::Empty => t::DesktopEndpointsResult, HostToDaemon, request Control, response Control;
+        /// Ask an RDP server what it accepts, one method at a time, without signing in.
+        DesktopProbe = "desktop/probe" as DESKTOP_PROBE:
+            t::DesktopProbeParams => t::DesktopProbeResult, HostToDaemon, request Control, response Control;
+        /// Host the Entra sign-in page on the target. Secret, never journaled or retried.
+        DesktopEntraSignIn = "desktop/entraSignIn" as DESKTOP_ENTRA_SIGN_IN:
+            t::DesktopEntraSignInParams => t::DesktopEntraSignInResult, HostToDaemon, request Control, response Control;
+        /// Idempotently remove the per-user SDK and leftover WebView profiles.
+        DesktopEntraSignInRemove = "desktop/entraSignInRemove" as DESKTOP_ENTRA_SIGN_IN_REMOVE:
+            t::DesktopEntraSignInRemoveParams => t::Empty, HostToDaemon, request Control, response Control, op;
         /// Declare an upload; returns its id and data stream, or that the content exists.
         UploadBegin = "upload/begin" as UPLOAD_BEGIN:
             t::UploadBeginParams => t::UploadBeginResult, HostToDaemon, request Control, response Control;
@@ -592,6 +611,9 @@ catalogue! {
         /// Find files under a working directory on the target.
         FsSearch = "fs/search" as FS_SEARCH:
             t::FsSearchParams => t::FsSearchResult, HostToDaemon, request Control, response Control;
+        /// Search what was said in this target's threads (`textSearch`, P631).
+        SearchText = "search/text" as SEARCH_TEXT:
+            t::TextSearchParams => t::TextSearchResult, HostToDaemon, request Control, response Control;
         /// List a worktree directory with its git marks.
         FsTree = "fs/tree" as FS_TREE:
             t::FsTreeParams => t::FsTreeResult, HostToDaemon, request Control, response Control;
@@ -645,6 +667,9 @@ catalogue! {
 
         ProjectSetDiscovery = "project/setDiscovery" as PROJECT_SET_DISCOVERY:
             t::ProjectSetDiscoveryParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;
+        /// Set the permission tier a project's new threads start in (P628, `projectDefaultTier`).
+        ProjectSetDefaultTier = "project/setDefaultTier" as PROJECT_SET_DEFAULT_TIER:
+            t::ProjectSetDefaultTierParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;
         /// Delete a project; its folder and threads are untouched.
         ProjectDelete = "project/delete" as PROJECT_DELETE:
             t::ProjectDeleteParams => t::Empty, HostToDaemon, request Control, response Control, op;
@@ -659,6 +684,71 @@ catalogue! {
         /// The branches a new worktree can start from (P613, under `worktreeBase`).
         WorktreeBranches = "worktree/branches" as WORKTREE_BRANCHES:
             t::WorktreeBranchesParams => t::WorktreeBranchesResult, HostToDaemon, request Control, response Control;
+
+        // ── Schedules (P627, under the `schedules` feature) ───────────────────────────────
+        /// Every schedule stored on the target.
+        ScheduleList = "schedule/list" as SCHEDULE_LIST:
+            t::ScheduleListParams => t::ScheduleListResult, HostToDaemon, request Control, response Control;
+        /// Save a new schedule or replace one's draft. Only from an attached client.
+        ScheduleSave = "schedule/save" as SCHEDULE_SAVE:
+            t::ScheduleSaveParams => t::ScheduleResult, HostToDaemon, request Control, response Control, op;
+        /// **Pause** or **Resume** a schedule.
+        ScheduleSetPaused = "schedule/setPaused" as SCHEDULE_SET_PAUSED:
+            t::ScheduleSetPausedParams => t::ScheduleResult, HostToDaemon, request Control, response Control, op;
+        /// **Run now**: a run outside the *when* (still skipped while the previous one runs).
+        ScheduleRunNow = "schedule/runNow" as SCHEDULE_RUN_NOW:
+            t::ScheduleIdParams => t::ScheduleResult, HostToDaemon, request Control, response Control, op;
+        /// **Delete** a schedule. Its runs stay as ordinary threads.
+        ScheduleDelete = "schedule/delete" as SCHEDULE_DELETE:
+            t::ScheduleIdParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        // ── Browser on the target (P638, under the `targetBrowser` feature) ─────────────
+        /// The target's browsers and profiles, with the extension's state in each.
+        TargetBrowserList = "targetBrowser/list" as TARGET_BROWSER_LIST:
+            t::Empty => t::TargetBrowserListResult, HostToDaemon, request Control, response Control;
+        /// Issue a one-time code for pairing a profile's extension.
+        TargetBrowserPair = "targetBrowser/pair" as TARGET_BROWSER_PAIR:
+            t::TargetBrowserPairParams => t::TargetBrowserPairResult, HostToDaemon, request Control, response Control, op;
+        /// Forget a pairing.
+        TargetBrowserUnpair = "targetBrowser/unpair" as TARGET_BROWSER_UNPAIR:
+            t::TargetBrowserUnpairParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        /// Take back a thread's permission to use a paired profile (P680).
+        TargetBrowserRevoke = "targetBrowser/revoke" as TARGET_BROWSER_REVOKE:
+            t::TargetBrowserRevokeParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        /// Open a profile that is not running.
+        TargetBrowserOpen = "targetBrowser/open" as TARGET_BROWSER_OPEN:
+            t::TargetBrowserOpenParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        /// A thread's browser on the target: its profile and tabs.
+        TargetBrowserTabs = "targetBrowser/tabs" as TARGET_BROWSER_TABS:
+            t::TargetBrowserThreadParams => t::TargetBrowserThreadState, HostToDaemon, request Control, response Control;
+        /// Make a thread use a paired profile for its browser, or stop.
+        TargetBrowserUse = "targetBrowser/use" as TARGET_BROWSER_USE:
+            t::TargetBrowserUseParams => t::TargetBrowserThreadState, HostToDaemon, request Control, response Control, op;
+        /// The user opens, closes or navigates one of the thread's target tabs.
+        TargetBrowserTab = "targetBrowser/tab" as TARGET_BROWSER_TAB:
+            t::TargetBrowserTabParams => t::TargetBrowserThreadState, HostToDaemon, request Control, response Control, op;
+        /// Start casting a tab to the calling client (the hub routes its frames to that client only).
+        /// Address suggestions for a thread's target tab, from its profile (`targetBrowserSuggest`).
+        TargetBrowserSuggest = "targetBrowser/suggest" as TARGET_BROWSER_SUGGEST:
+            t::TargetBrowserSuggestParams => t::TargetBrowserSuggestResult, HostToDaemon, request Control, response Control;
+
+        TargetBrowserCast = "targetBrowser/cast" as TARGET_BROWSER_CAST:
+            t::TargetBrowserCastParams => t::Empty, HostToDaemon, request Control, response Control;
+        /// Stop a cast.
+        TargetBrowserUncast = "targetBrowser/uncast" as TARGET_BROWSER_UNCAST:
+            t::TargetBrowserCastRef => t::Empty, HostToDaemon, request Control, response Control;
+        /// Hub → target: once the cast's page settles, send one lossless picture (`cast-lossless-at-rest`,
+        /// `targetBrowserLossless`). The hub asks while it draws the cast as desktop pictures.
+        TargetBrowserCastLossless = "targetBrowser/castLossless" as TARGET_BROWSER_CAST_LOSSLESS:
+            t::TargetBrowserCastLosslessParams => t::Empty, HostToDaemon, request Control, response Control;
+        /// The client drew a frame; the next may come.
+        TargetBrowserFrameAck = "targetBrowser/frameAck" as TARGET_BROWSER_FRAME_ACK:
+            t::TargetBrowserFrameAckParams => t::Empty, HostToDaemon, request Control, response Control;
+        /// Timed input for a cast tab.
+        TargetBrowserInput = "targetBrowser/input" as TARGET_BROWSER_INPUT:
+            t::TargetBrowserInputParams => t::Empty, HostToDaemon, request Control, response Control;
+        /// The user takes a cast tab from its agent, or hands it back (P735).
+        TargetBrowserAgentControl = "targetBrowser/agentControl" as TARGET_BROWSER_AGENT_CONTROL:
+            t::TargetBrowserAgentControlParams => t::Empty, HostToDaemon, request Control, response Control;
 
         // ── Agent mesh ─────────────────────────────────────────────────────────────────
         /// Target → hub: carry a message to another target; answered once durably queued.
@@ -713,6 +803,9 @@ catalogue! {
         /// An instance's descriptor changed.
         ProviderUpdated = "provider/updated" as PROVIDER_UPDATED:
             t::ProviderUpdatedParams, DaemonToHost, Control;
+        /// A sign-in the user started has ended (P633, *Proposed*).
+        ProviderInstanceMaintenance = "providerInstance/maintenance" as PROVIDER_INSTANCE_MAINTENANCE:
+            t::ProviderInstanceMaintenanceParams, DaemonToHost, Control;
         /// A thread summary changed (including threads created outside HIRD).
         ThreadUpdated = "thread/updated" as THREAD_UPDATED:
             t::ThreadUpdatedParams, DaemonToHost, Control;
@@ -742,6 +835,24 @@ catalogue! {
         /// The project list changed (created, renamed, deleted); carries every project.
         ProjectUpdated = "project/updated" as PROJECT_UPDATED:
             t::ProjectListResult, DaemonToHost, Control;
+        /// A schedule was saved, ran, was paused or deleted (P627). The hub relays it.
+        ScheduleChanged = "schedule/changed" as SCHEDULE_CHANGED:
+            t::ScheduleChangedParams, DaemonToHost, Control;
+        /// The target's browsers, profiles or pairings changed (P638); carries the whole list.
+        TargetBrowserChanged = "targetBrowser/changed" as TARGET_BROWSER_CHANGED:
+            t::TargetBrowserListResult, DaemonToHost, Control;
+        /// A thread's target tabs or profile changed.
+        TargetBrowserTabsChanged = "targetBrowser/tabsChanged" as TARGET_BROWSER_TABS_CHANGED:
+            t::TargetBrowserThreadState, DaemonToHost, Control;
+        /// A cast frame, for the casting client only.
+        TargetBrowserFrameNote = "targetBrowser/frame" as TARGET_BROWSER_FRAME:
+            t::TargetBrowserFrame, DaemonToHost, Bulk;
+        /// Hub → `hirdd`: the window that cast this has gone; stop the cast.
+        TargetBrowserCastClosed = "targetBrowser/castClosed" as TARGET_BROWSER_CAST_CLOSED:
+            t::TargetBrowserCastRef, HostToDaemon, Control;
+        /// A cast's page state, focus, stall or end, for the casting client only.
+        TargetBrowserCastStateNote = "targetBrowser/castState" as TARGET_BROWSER_CAST_STATE:
+            t::TargetBrowserCastState, DaemonToHost, Control;
         /// The discovery caps changed.
         DiscoveryUpdated = "discovery/updated" as DISCOVERY_UPDATED:
             t::DiscoveryCapsResult, DaemonToHost, Control;

@@ -53,6 +53,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -93,6 +94,7 @@ import dev.hird.android.ui.ThreadScreen
 import dev.hird.android.ui.TranscriptStates
 import dev.hird.android.ui.HirdTheme
 import dev.hird.android.ui.backGoesToAgentList
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     /** The selected hub's controller, or none while the connection screen is up (P404). */
@@ -111,6 +113,7 @@ class MainActivity : ComponentActivity() {
     private val commanderApprovalFocus = dev.hird.android.ui.CommanderApprovalFocus()
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (currentFocus is dev.hird.android.ui.DesktopView) return super.dispatchKeyEvent(event)
         val ctl = controller
         if (ctl != null && ctl.store.stopped == null && !adding.value && !hubsOpen.value &&
             event.keyCode == KeyEvent.KEYCODE_SPACE && event.hasModifiers(KeyEvent.META_CTRL_ON) &&
@@ -151,9 +154,9 @@ class MainActivity : ComponentActivity() {
             val sel = HirdRuntime.selected
             val failed = sel?.store?.stopped
             val plain = kotlinx.serialization.json.JsonObject(mapOf("theme" to kotlinx.serialization.json.JsonPrimitive("system")))
-            val callLive = dev.hird.android.core.CallManager.phase.live
-            Column(Modifier.fillMaxSize().then(if (callLive) Modifier.statusBarsPadding() else Modifier)) {
-                if (callLive) HirdTheme(sel?.store?.view("shell") ?: plain, sel?.store?.view("designMetrics")) {
+            val showCall = dev.hird.android.core.CallManager.run { phase.live || (error != null && !dismissed) }
+            Column(Modifier.fillMaxSize().then(if (showCall) Modifier.statusBarsPadding() else Modifier)) {
+                if (showCall) HirdTheme(sel?.store?.view("shell") ?: plain, sel?.store?.view("designMetrics")) {
                     dev.hird.android.ui.CallBanner()
                 }
                 Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -460,6 +463,7 @@ private fun HirdApp(
                     if (!id.isNullOrBlank() && (threadId != id || transcriptId != id)) {
                         val sidebar = store.view("sidebar")
                         val row = (sidebar["searchRows"].objects.asSequence() +
+                            sidebar["conversations"]["rows"].objects.asSequence() +
                             sidebar["sections"].objects.asSequence().flatMap { it["rows"].objects.asSequence() })
                             .firstOrNull { it["id"].text == id }
                         val title = row?.get("title").text ?: "Conversation"
@@ -501,7 +505,8 @@ private fun HirdApp(
             .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars.only(sides))
             .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.displayCutout.only(sides))) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                val thread: @Composable (Modifier, Boolean, Boolean, Boolean) -> Unit = { m, compact, expanded, covered ->
+                // `onList`: the short layout's drawer (P626); null elsewhere.
+                val thread: @Composable (Modifier, Boolean, Boolean, Boolean, (() -> Unit)?) -> Unit = { m, compact, expanded, covered, onList ->
                     val threadSemantics = if (origin.readOnly) Modifier.clearAndSetSemantics {} else Modifier
                     // The saved chat is read-only but still readable: the parent sees each press
                     // first (Initial pass) and consumes its down, and the up of one that did not
@@ -528,23 +533,34 @@ private fun HirdApp(
                     } else Modifier
                     Box(m.then(threadSemantics).then(savedOnly).then(input.threadRegion(threadId.takeUnless { covered || settingsCover || opening != null }, send))) {
                         if (opening != null) {
-                            dev.hird.android.ui.ConversationPlaceholder(shell, opening, openTimedOut, showList.takeIf { compact }) {
+                            dev.hird.android.ui.ConversationPlaceholder(shell, opening, openTimedOut, onList ?: showList.takeIf { compact }, listDrawer = onList != null) {
                                 if (shell["hub"]["unreachable"].flag()) onRetry() else navigate(opening.command, mapOf("id" to opening.id))
                             }
-                        } else androidx.compose.runtime.CompositionLocalProvider(dev.hird.android.ui.LocalBrowserInput provides input) {
+                        } else androidx.compose.runtime.CompositionLocalProvider(dev.hird.android.ui.LocalBrowserInput provides input,
+                            dev.hird.android.ui.LocalLinkOpen provides dev.hird.android.ui.LinkOpenMenu.from(store.view("browser"), store.view("transcript")["threadId"].str, navigate)) {
                             ThreadScreen(shell, store.view("transcript"), store.view("composer"), store.view("agents"), store.view("sidebar"), store.view("composerMessageHistory"), states, navigate, browser = store.view("browser"), side = side,
-                                onBack = showList, onNeeds = { navigate("shell.needs", null) }, showBack = compact, expanded = expanded,
-                                covered = covered || settingsCover)
+                                onBack = onList ?: showList, onNeeds = { navigate("shell.needs", null) }, showBack = compact || onList != null, expanded = expanded,
+                                covered = covered || settingsCover, short = onList != null)
                         }
                     }
                 }
                 val shellSemantics = if (waiting) Modifier.clearAndSetSemantics {} else Modifier
                 androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().then(shellSemantics)) {
-                    val wide = maxWidth
-                    val wideLayout = wide >= metrics.mediumWidth
-                    val expanded = wide >= metrics.expandedWidth
+                    // Width picks the class; a wide window that is also short (a phone held
+                    // sideways) gets its own layout, not the tablet's (P626).
+                    val form = dev.hird.android.ui.FormFactor.of(maxWidth.value, maxHeight.value, metrics)
+                    val wideLayout = form.listBeside
+                    val expanded = form == dev.hird.android.ui.FormFactor.Expanded
                     val listCoversChat = wideLayout && !expanded && fullListOnMedium
-                    val isThreadPaneVisible = if (wideLayout) !listCoversChat else screen == Screen.Thread
+                    val drawer = androidx.compose.material3.rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
+                    val desktop = store.view("sidebar")["desktops"].takeUnless { origin.readOnly }
+                    var desktopChat by androidx.compose.runtime.remember(desktop != null) { mutableStateOf(false) }
+                    val isThreadPaneVisible = when {
+                        desktop != null -> desktopChat && desktop["thread"]["id"].text == threadId
+                        form == dev.hird.android.ui.FormFactor.Short -> true
+                        wideLayout -> !listCoversChat
+                        else -> screen == Screen.Thread
+                    }
                     val visibleThread = threadId.takeIf {
                         !origin.readOnly && !settingsCover && isThreadPaneVisible && opening == null
                             && store.view("transcript")["threadId"].text == it
@@ -556,7 +572,41 @@ private fun HirdApp(
                         if (visibleThread != null) androidx.compose.runtime.withFrameNanos { }
                         send("shell.threadVisible", mapOf("id" to visibleThread))
                     }
-                    if (wideLayout) {
+                    if (desktop != null) {
+                        dev.hird.android.ui.DesktopPlace(form, store, desktop, navigate,
+                            chatVisible = { desktopChat = it },
+                            list = { close -> ListScreen(store.view("sidebar"), shell, navigate, openThread = {},
+                                onNeeds = { navigate("shell.needs", null) }, onClose = close) },
+                            chat = { thread(Modifier.fillMaxSize(), false, false, false,
+                                if (form == dev.hird.android.ui.FormFactor.Short) ({ navigate("desktop.hide", null) }) else null) })
+                    } else if (form == dev.hird.android.ui.FormFactor.Short) {
+                        // Wide and short (P626): the thread takes the whole width; the list is a drawer
+                        // opened from the header, closed by Back, a pick, or a tap outside it.
+                        val scope = androidx.compose.runtime.rememberCoroutineScope()
+                        val closeDrawer: () -> Unit = { scope.launch { drawer.close() } }
+                        val openDrawer: () -> Unit = { focus.clearFocus(force = true); scope.launch { drawer.open() } }
+                        // Whatever opens another thread (a pick, Needs you, a scene, a link) closes the drawer.
+                        LaunchedEffect(opened) { drawer.close() }
+                        if (drawer.isOpen) BackHandler(onBack = closeDrawer)
+                        else if (!origin.readOnly && shell["canBack"].flag()) BackHandler { navigate("shell.back", null) }
+                        // Clipped: the closed drawer sits just off the left edge, which would otherwise
+                        // show in the side inset a landscape cutout or navigation bar leaves.
+                        androidx.compose.material3.ModalNavigationDrawer(
+                            modifier = Modifier.clipToBounds(),
+                            drawerState = drawer, gesturesEnabled = drawer.isOpen, scrimColor = c.scrim,
+                            drawerContent = {
+                                androidx.compose.material3.ModalDrawerSheet(
+                                    drawerState = drawer, modifier = Modifier.width(metrics.expandedListWidth),
+                                    drawerContainerColor = c.canvas, drawerContentColor = c.text,
+                                    drawerShape = androidx.compose.foundation.shape.RoundedCornerShape(metrics.zero),
+                                    drawerTonalElevation = metrics.zero,
+                                ) {
+                                    ListScreen(store.view("sidebar"), shell, navigate, openThread = { closeDrawer() },
+                                        onNeeds = { navigate("shell.needs", null); closeDrawer() }, onClose = closeDrawer)
+                                }
+                            },
+                        ) { thread(Modifier.fillMaxSize(), false, false, drawer.isOpen, openDrawer) }
+                    } else if (wideLayout) {
                         // Medium and expanded width (A04): the list and the thread side by side, as the
                         // desktop does in a narrow window; one hairline between the regions.
                         if (!origin.readOnly && shell["canBack"].flag() && !listCoversChat) BackHandler { navigate("shell.back", null) }
@@ -570,7 +620,7 @@ private fun HirdApp(
                                     fullListOnMedium = true
                                 }
                                 Box(Modifier.width(metrics.hairline).fillMaxHeight().background(c.rule))
-                                thread(Modifier.weight(1f).fillMaxHeight(), false, expanded, listCoversChat)
+                                thread(Modifier.weight(1f).fillMaxHeight(), false, expanded, listCoversChat, null)
                             }
                         }) { measurables, constraints ->
                             val chat = measurables.single().measure(constraints)
@@ -613,7 +663,7 @@ private fun HirdApp(
                                 if (opening != null || stale || backGoesToAgentList(threadId, listEntryThread, shell["canBack"].flag())) showList()
                                 else navigate("shell.back", null)
                             }
-                            thread(Modifier.fillMaxSize(), true, false, false)
+                            thread(Modifier.fillMaxSize(), true, false, false, null)
                         }
                     }
                 }
@@ -630,7 +680,7 @@ private fun HirdApp(
                 // say which hub, why, and offer Retry and Hubs….
                 val conn = HirdRuntime.connection
                 // A build mismatch is not "not connected": the card at the bottom explains it.
-                if (conn?.mode == "hub" && shell != null && !shell["hub"]["reachable"].flag(true) && !shell["hub"]["mismatch"].flag()
+                if (conn?.mode == "hub" && shell != null && shell["hub"]["offerRecovery"].flag() && !shell["hub"]["mismatch"].flag()
                     && !waiting && (!stale || shell["hub"]["unreachable"].flag()))
                     HubDown(HirdRuntime.selected?.let { if (HirdRuntime.running.size > 1 || it.saved?.label != null) it.fullName else conn.hub } ?: "", shell["hub"]["error"].text ?: shell["status"]["text"].text, onRetry, onHubs)
                 // Builds that differ, across every saved hub (docs/17-updates.md): this phone to the

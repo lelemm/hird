@@ -95,6 +95,16 @@ test("new catalog identities refresh guidance and preserve overrides across rest
     assert.deepEqual(use.model("claude", modelUseId(pine)), { summary: "My quick worker", custom: true });
     use.set("claude", modelUseId(pine), null);
     assert.deepEqual(use.model("claude", modelUseId(pine)), { summary: "Short coding tasks", custom: false });
+
+    // Antigravity supports custom model recommendations without fetching a remote guide.
+    const neon = model("gemini-4-neon", "Gemini 4 Neon");
+    use.observe("agy", [neon]);
+    await use.waitForCurrent();
+    assert.equal(requests, 2, "agy does not attempt an unknown remote guide fetch");
+    use.set("agy", modelUseId(neon), "Deep coding and debugging");
+    assert.deepEqual(use.model("agy", modelUseId(neon)), { summary: "Deep coding and debugging", custom: true });
+    use = open();
+    assert.deepEqual(use.model("agy", modelUseId(neon)), { summary: "Deep coding and debugging", custom: true });
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

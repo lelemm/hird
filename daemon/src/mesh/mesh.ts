@@ -7,10 +7,13 @@ import { recordTime } from "../util/load.js";
 // with no hub (D73). Only work that involves another target goes through the hub, over the
 // one connection the hub holds to this target.
 
+import { connectionDiagnostics } from "./connection-diagnostics.js";
 import { Catalog, parseCatalogEdit } from "./catalog.js";
 import type { CatalogSkillChangeParams, CatalogSkillChangeResult, CatalogSkillsResult } from "../protocol/generated/types.js";
+import type { BrowserCallParams } from "../protocol/generated/types.js";
 import { PR_TOOL_NAMES } from "../forge/tools.js";
 import { PrToolError, type PrTools } from "../forge/pr-tools.js";
+import type { Schedules } from "../session/schedules.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -21,6 +24,7 @@ import type {
   AgentCallResult,
   AgentCallStatusParams,
   FindThreadsReply,
+  SearchTextReply,
   ThemeCallParams,
   ThemeCallResult,
   Item,
@@ -61,13 +65,15 @@ import { artifactBytes } from "../session/files.js";
 import { gitRunner } from "../session/git.js";
 import { normaliseRemote } from "../session/fsinfo.js";
 import { nowIso, randomId, sha256Hex } from "../util/fsx.js";
-import { clip, frameMessages, neutralise, safeLabel } from "./format.js";
-import { BROWSER_TOOLS, inspectBrowser } from "./browser.js";
+import { MESH_TOOLS_LOST_NOTICE, clip, frameMessages, neutralise, safeLabel } from "./format.js";
+import { BROWSER_TOOLS, inspectBrowser, noBrowserText } from "./browser.js";
+import { NO_PROFILE } from "../browser/service.js";
 import { createMeshServer, readable } from "./mcp.js";
 import { BRIDGE_DISCONNECTED } from "./link.js";
 import { NO_TIME_LIMIT, SPAWN_RESULT, TURN_REPORT, type MessageRecord, type RootState, type StateFile } from "./store.js";
 import { TransactionalMeshStore, type MeshEdit, type ReadOnly } from "./transaction-store.js";
 import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
+import type { BrowserAsk } from "../browser/service.js";
 import { answersByQuestion, ASK_USER_QUESTIONS, parseQuestions } from "./user-questions.js";
 import { ProjectIconExports } from "./project-icons.js";
 import { identityBlock, type IdentityParent, PROJECT_ICON_FEATURE_QUERY, AGENT_CALL_FEATURE_QUERY, TOOLS, MESH_HARNESS_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
@@ -267,6 +273,12 @@ export class Mesh implements CoreMeshHooks {
   private backgroundFailure = false;
   private readonly waitMaxMs: number;
   private readonly permissionWaitMs: number;
+  /** Browser permission prompts (P680), by thread and pairing: raising, open, and their waiters. */
+  private readonly browserRaising = new Map<string, Promise<string>>();
+  private readonly browserOpen = new Map<string, string>();
+  private readonly browserWaiters = new Map<string, ((allow: boolean) => void)[]>();
+  /** A denial is remembered for the turn it answered, so the agent is not asked again at once. */
+  private readonly browserDenied = new Map<string, string>();
   private readonly remotePollMs: number;
 
   constructor(
@@ -308,6 +320,7 @@ export class Mesh implements CoreMeshHooks {
     this.remotePollMs = opts.remotePollMs ?? 5000;
     this.stopWaitMs = opts.stopWaitMs ?? 5000;
     core.mesh = this;
+    core.targetBrowser.authorize = (threadId, ask) => this.authorizeBrowser(threadId, ask);
     core.registry.setMeshHooks((instanceId) => this.hooksFor(instanceId));
     core.heldAndIdle.on((threadId) => {
       this.wakes.idle(threadId);
@@ -388,6 +401,8 @@ export class Mesh implements CoreMeshHooks {
   get hasPendingWake(): boolean { return this.wakes.pending; }
 
   cancelWake(rt: ThreadRuntime, wakeId?: string): void { this.wakes.stop(rt, wakeId); }
+
+  limitReached(rt: ThreadRuntime, resetsAt: number): void { this.wakes.limitReached(rt, this.rootOf(rt), resetsAt); }
 
   checkWakeEligibility(rt: ThreadRuntime): void { this.wakes.inaccessible(rt); }
 
@@ -696,6 +711,8 @@ export class Mesh implements CoreMeshHooks {
 
   /** The pull-request tools (D121), when the forge is attached. */
   prTools: PrTools | null = null;
+  /** The target's schedules, for `propose_schedule` (P627). */
+  schedules: Schedules | null = null;
 
   private resourceIncident: string | undefined;
 
@@ -856,7 +873,7 @@ export class Mesh implements CoreMeshHooks {
     if (!hub || hub.isClosed || signal?.aborted) throw new ToolError("The HIRD hub is unavailable.");
     const opId = randomUUID(), requestId = `mq-${opId}`;
     const statusParams: AgentCallStatusParams = { threadId: rt.id, opId };
-    const unknown = { status: "outcomeUnknown", note: "HIRD could not confirm the result. Do not call again automatically." };
+    const unknown = { status: "outcomeUnknown", note: "HIRD could not confirm whether the call connected. Do not claim the user answered or that a conversation started. Do not call again automatically." };
     const submit = async (confirm: boolean) => {
       const params: AgentCallParams = {
         ...statusParams, reason, title: clip(rt.record.titleOverride || rt.record.generatedTitle || rt.record.title || rt.id, 120),
@@ -865,6 +882,7 @@ export class Mesh implements CoreMeshHooks {
       try {
         return await hub.requestHost("mesh/agentCall", params, 10_000) as AgentCallResult;
       } catch (e) {
+        // A lost reply may still have rung the phone. Look up the operation only.
         if (hub.isClosed || (e instanceof RpcError && ["connection_closed", "timeout"].includes(e.code))) return null;
         throw e;
       }
@@ -886,19 +904,26 @@ export class Mesh implements CoreMeshHooks {
       if (!allowed || signal?.aborted || this.hub !== hub || hub.isClosed) throw new ToolError("Call authorization cancelled.");
       result = await submit(true);
     }
-    if (!result) return JSON.stringify(unknown);
     // Poll only this operation over the original link. Never replay a submission.
-    // The margin lets the last lookup observe the hub's 45-second expiry.
-    const deadline = performance.now() + 48_000;
-    while (result.status === "ringing") {
+    // The phone can claim at 45 s, then take 45 s to connect. Leave a final
+    // lookup margin. An unacknowledged submission may also have an outcome.
+    const deadline = performance.now() + 93_000;
+    let lookupTimeout = 2_000;
+    while (!result || result.status === "ringing") {
       if (signal?.aborted || rt.deleted || hub.isClosed || this.hub !== hub || performance.now() >= deadline) {
         return JSON.stringify(unknown);
       }
       try {
         await delay(500, undefined, { signal });
-        if (rt.deleted || hub.isClosed || this.hub !== hub) return JSON.stringify(unknown);
-        result = await hub.requestHost("mesh/agentCallStatus", statusParams, 2_000) as AgentCallResult;
-      } catch {
+        const remaining = Math.floor(deadline - performance.now());
+        if (remaining <= 0 || signal?.aborted || rt.deleted || hub.isClosed || this.hub !== hub) return JSON.stringify(unknown);
+        result = await hub.requestHost("mesh/agentCallStatus", statusParams, Math.min(lookupTimeout, remaining)) as AgentCallResult;
+      } catch (e) {
+        if (e instanceof RpcError && e.code === "timeout") {
+          // A slow link may need as long as the original submission for every read.
+          lookupTimeout = 10_000;
+          continue;
+        }
         return JSON.stringify(unknown);
       }
     }
@@ -917,8 +942,8 @@ export class Mesh implements CoreMeshHooks {
       return JSON.stringify({ ...result, userInstruction: "I will call back later. Do not call me again for this request." });
     }
     return JSON.stringify({ ...result, note: result.status === "answered"
-      ? "The user answered; connection is not guaranteed. Do not repeat the call automatically."
-      : "The user did not answer this call. Do not repeat it automatically." });
+      ? "HIRD reported the call answered. This does not confirm that audio was heard or that the call is still active. Do not repeat the call automatically."
+      : "HIRD did not confirm a connected call. Do not repeat it automatically." });
   }
 
   async callTool(rt: ThreadRuntime, call: MeshToolCall): Promise<MeshToolResult> {
@@ -1007,9 +1032,22 @@ export class Mesh implements CoreMeshHooks {
           text = "Your thread is settled. Finish your response normally; the user can still read it.";
           break;
         }
+        case "set_worktree": {
+          if (typeof a.path !== "string" || !a.path.trim()) throw new ToolError("Give the worktree's folder as path.");
+          let r: { root: string; label: string; branch: string | null };
+          try {
+            r = await this.core.agentSetWorktree(rt, a.path.trim());
+          } catch (e) {
+            throw new ToolError((e as Error).message);
+          }
+          text = `HIRD lists your thread in the worktree ${r.label}${r.branch && r.branch !== r.label ? ` (branch ${r.branch})` : ""} at ${r.root}. Your working directory is unchanged.`;
+          break;
+        }
         case "whoami":
           text = this.whoami(rt);
           break;
+        case "connection_diagnostics":
+          return await connectionDiagnostics(a, query => this.hubQuery(this.addressOf(rt.id), this.selfId(), query));
         case "list_targets":
           text = await this.listTargets(rt);
           break;
@@ -1018,6 +1056,9 @@ export class Mesh implements CoreMeshHooks {
           break;
         case "list_threads":
           text = await this.listThreads(rt, a);
+          break;
+        case "search_threads":
+          text = await this.searchThreads(rt, a);
           break;
         case "find_thread":
           text = await this.findThread(rt, a);
@@ -1053,6 +1094,12 @@ export class Mesh implements CoreMeshHooks {
           text = `HIRD scheduled ${quantity === 1 ? "one wake" : `${quantity} wakes`}. The first is due at ${wake.nextFireAt}. End your turn so HIRD can deliver the wake.\nWake schedule ID: ${wake.id}`;
           break;
         }
+        case "propose_schedule": {
+          // The proposing thread is `rt`, from the ticket; nothing in `a` names a thread.
+          if (!this.schedules) throw new ToolError("Schedules are not available on this machine.");
+          text = await this.schedules.propose(rt, a, await this.refreshUserTimeZone());
+          break;
+        }
         case "notify_when_done":
           text = await this.notifyTool(rt, a);
           break;
@@ -1069,9 +1116,44 @@ export class Mesh implements CoreMeshHooks {
           const browser = BROWSER_TOOLS.find(t => t.name === call.tool);
           if (browser) {
             const hub = this.hub;
-            return await inspectBrowser(browser, a, rt.id,
-              hub && !hub.isClosed ? params => hub.requestHost("browser/call", params, 30_000) : null,
-              async () => (await this.core.computeEffective(rt)).imageInput === "supported");
+            const window = hub && !hub.isClosed ? (params: BrowserCallParams) => hub.requestHost("browser/call", params, 30_000) : null;
+            const target = this.core.targetBrowser;
+            // A paired profile of the user's own browser on this target (a WSL target's are on
+            // its Windows side) serves the thread when one is connected, unless the user chose
+            // the device's browser for it; else a window does (P638, P746). A window that cannot
+            // open a browser declines, and the hub then answers `no_window`.
+            const request = async (params: BrowserCallParams): Promise<unknown> => {
+              if (target.servesThread(params.threadId)) return target.call(params);
+              const profileFirst = target.available() && !target.prefersDevice(params.threadId);
+              if (profileFirst) return target.call(params);
+              if (window) {
+                try {
+                  return await window(params);
+                } catch (e) {
+                  if (!(e instanceof RpcError && e.code === "no_window")) throw e;
+                  if (!target.available()) throw new RpcError("no_window", noBrowserText(this.selfName()));
+                }
+              }
+              return target.call(params);
+            };
+            // What HIRD did on this call's behalf (a new tab, P750) rides on its own result.
+            let note: string | undefined;
+            const noted = async (params: BrowserCallParams): Promise<unknown> => {
+              const reply = await request(params) as { note?: unknown } | undefined;
+              if (reply && typeof reply.note === "string") { note = reply.note; delete reply.note; }
+              return reply;
+            };
+            try {
+              const out = await inspectBrowser(browser, a, rt.id,
+                window || target.available() || target.servesThread(rt.id) ? noted : null,
+                async () => (await this.core.computeEffective(rt)).imageInput === "supported", this.selfName());
+              return note ? { ...out, text: out.text ? `${note}\n\n${out.text}` : note } : out;
+            } catch (e) {
+              if (e instanceof RpcError && e.code === "no_window" && e.message === NO_PROFILE) {
+                throw new RpcError("no_window", noBrowserText(this.selfName()));
+              }
+              throw e;
+            }
           }
           // The pull-request tools (D121), served by the forge.
           if (this.prTools && PR_TOOL_NAMES.has(call.tool)) {
@@ -1449,6 +1531,27 @@ export class Mesh implements CoreMeshHooks {
     return { threads: p.rows, total: p.total, ...(p.next ? { cursor: p.next } : {}) };
   }
 
+  private async searchThreads(rt: ThreadRuntime, a: Record<string, unknown>): Promise<string> {
+    const query = typeof a.query === "string" ? a.query.trim() : "";
+    if (!query || Buffer.byteLength(query) > 256) throw new ToolError("search_threads needs words to search for (up to 256 UTF-8 bytes).");
+    const name = typeof a.target === "string" ? a.target.trim() : "";
+    const onlyTarget = name ? this.targetIdOf(name) : null;
+    if (name && !onlyTarget) throw new ToolError(`There is no machine called ${name} in this mesh.`);
+    const page = (await this.hubQuery(this.addressOf(rt.id), this.selfId(), {
+      tool: "searchText", query, prefix: a.prefix === true,
+      ...(onlyTarget ? { onlyTarget } : {}),
+      ...(typeof a.cursor === "string" ? { cursor: a.cursor } : {}),
+    })) as Partial<SearchTextReply>;
+    const results = page.results ?? [];
+    await Promise.all(results.map(({ thread }) => this.remember(thread.peer, thread.state)));
+    const lines = results.map(({ thread: { peer }, at, kind, snippet }) =>
+      `- ${peer.address} "${safeLabel(clip(peer.title || "Untitled", 160))}" · ${safeLabel(peer.targetName ?? "?")} · ${at} (${kind})\n> ${neutralise(snippet).replaceAll("\n", "\n> ")}`);
+    if (!lines.length) lines.push("No matches on this page.");
+    for (const missed of page.notSearched ?? []) lines.push(`Not searched: ${safeLabel(missed.target)} (${missed.reason}).`);
+    if (page.cursor) lines.push(`More: repeat the search with cursor "${page.cursor}".`);
+    return lines.join("\n");
+  }
+
   private async findThread(rt: ThreadRuntime, a: Record<string, unknown>): Promise<string> {
     const query = typeof a.query === "string" ? a.query.trim() : "";
     if (!query) throw new ToolError("find_thread needs a query: an id, an id prefix of at least 4 characters, or words from the title.");
@@ -1708,6 +1811,25 @@ export class Mesh implements CoreMeshHooks {
     this.budgetChanged(root);
   }
 
+  /**
+   * A schedule's run continues `rt` (P627): its root gets the usual budget again — another
+   * allowance of turns on top of what is used, and the clock starts again — as the user's
+   * Continue gives it. The root's time limit stays as it is.
+   */
+  async scheduledRun(rt: ThreadRuntime): Promise<void> {
+    // The run is a user-origin turn: it makes the thread the root of what follows
+    // (`turnStarted`), whichever orchestration its last mesh turn belonged to.
+    const key = this.normalise(this.addressOf(rt.id));
+    await this.store.edit(draft => {
+      const rs = this.editRoot(draft, key);
+      const used = this.usedOf(rs);
+      rs.allowance = { ...rs.allowance, agentTurns: Math.max(rs.allowance.agentTurns, used.agentTurns + draft.state.policy.budget.agentTurns) };
+      rs.lastHumanAt = Date.now();
+      rs.exhaustedNoticed = false;
+    });
+    this.budgetChanged(key);
+  }
+
   private count(draft: MeshEdit, root: Address, field: "agentTurns" | "threadsSpawned"): void {
     const key = this.normalise(root);
     if (this.isLocalAddress(key)) {
@@ -1868,6 +1990,97 @@ export class Mesh implements CoreMeshHooks {
     this.core.updateIndex(rt);
     this.budgetChanged(root);
     for (const id of this.threadsWithMail()) this.kick(id);
+  }
+
+  /**
+   * An agent wants more than the list of tabs in a paired browser profile (P680): ask the user
+   * in its thread, once per thread and profile until they answer. Resolves once allowed (the
+   * grant is recorded first); throws, in words for the agent, when denied or not yet answered.
+   * Only the user answers it, from a client: never HIRD, never another agent (invariant 8, 13).
+   */
+  private async authorizeBrowser(threadId: string, ask: BrowserAsk): Promise<void> {
+    const rt = await this.core.requireThread(threadId);
+    const key = `${threadId}\n${ask.pairing}`;
+    const where = `${ask.browser} · ${ask.profile}`;
+    if (rt.activeTurn && this.browserDenied.get(key) === rt.activeTurn) {
+      throw new RpcError("policy_denied", this.deniedWords(threadId, ask.pairing, where));
+    }
+    if (this.stopping.signal.aborted) throw new ToolError("hirdd is stopping");
+    let id = this.browserOpen.get(key);
+    if (!id || rt.requests.get(id)?.state !== "pending") {
+      // One open request per thread and profile, also across a restart (the index is in memory).
+      id = [...rt.requests.values()].find(r => r.state === "pending" && r.requestKind === "browserPermission"
+        && r.raised?.request.requestKind === "browserPermission" && r.raised.request.pairing === ask.pairing)?.requestId;
+      if (id) this.browserOpen.set(key, id);
+    }
+    if (!id || rt.requests.get(id)?.state !== "pending") {
+      let raising = this.browserRaising.get(key);
+      if (!raising) {
+        const fresh = randomId("bp-", 12);
+        raising = this.core.raiseMeshRequest(threadId, fresh, { requestKind: "browserPermission", ...ask })
+          .then(() => { this.browserOpen.set(key, fresh); return fresh; })
+          .finally(() => this.browserRaising.delete(key));
+        this.browserRaising.set(key, raising);
+      }
+      id = await raising;
+    }
+    const known = rt.requests.get(id);
+    const answer = known?.state === "resolved" && known.resolution?.answer?.requestKind === "browserPermission"
+      ? known.resolution.answer.allow
+      : await new Promise<boolean | null>((resolve) => {
+        const waiter = (allow: boolean) => { clearTimeout(timer); resolve(allow); };
+        // A waiter that gave up is removed, so a later answer is told to the agent as a notice.
+        const timer = setTimeout(() => {
+          const left = (this.browserWaiters.get(id!) ?? []).filter(w => w !== waiter);
+          if (left.length) this.browserWaiters.set(id!, left); else this.browserWaiters.delete(id!);
+          resolve(null);
+        }, this.permissionWaitMs);
+        timer.unref();
+        this.browserWaiters.set(id!, [...(this.browserWaiters.get(id!) ?? []), waiter]);
+      });
+    if (answer === null) {
+      throw new RpcError("policy_denied", `The user has not yet answered whether this thread's agents may use ${where}. The request stays open in the thread; try again after they answer. Listing the tabs needs no permission.`);
+    }
+    if (!answer) throw new RpcError("policy_denied", this.deniedWords(threadId, ask.pairing, where));
+  }
+
+  /** A refusal in words; with another paired profile left, the next try asks about that (P749). */
+  private deniedWords(threadId: string, pairing: string, where: string): string {
+    const other = this.core.targetBrowser.otherCandidate(threadId, pairing);
+    return other
+      ? `The user did not allow this thread's agents to use ${where} on this machine. Another paired profile is available: calling browser_open again asks the user about that one instead. Otherwise carry on without a browser.`
+      : `The user did not allow this thread's agents to use ${where} on this machine. Carry on without it.`;
+  }
+
+  /** `request/respond` for a `browserPermission` (from `Core.requestRespond`). */
+  async respondBrowser(rt: ThreadRuntime, rec: RequestRecord, response: RequestResponse, client: ClientLink): Promise<void> {
+    if (response.requestKind !== "browserPermission" || typeof response.allow !== "boolean") {
+      throw new RpcError("invalid_params", "a browser permission answer is required");
+    }
+    const asked = rec.raised?.request;
+    if (asked?.requestKind !== "browserPermission") throw new RpcError("invalid_params", "this is not a browser permission request");
+    const key = `${rt.id}\n${asked.pairing}`;
+    // Journaled first; then the grant. A crash between them leaves no grant: the agent is asked again.
+    await this.core.resolveOwnRequest(rt, rec, response, client);
+    let granted = false;
+    if (response.allow) {
+      try { this.core.targetBrowser.grant(asked.pairing, rt.id); granted = true; } catch { /* the profile was forgotten meanwhile */ }
+    } else {
+      this.core.targetBrowser.refuse(asked.pairing, rt.id);
+      if (rec.turnId) this.browserDenied.set(key, rec.turnId);
+    }
+    if (this.browserOpen.get(key) === rec.requestId) this.browserOpen.delete(key);
+    const waiters = this.browserWaiters.get(rec.requestId) ?? [];
+    this.browserWaiters.delete(rec.requestId);
+    if (waiters.length > 0) for (const w of waiters) w(granted);
+    else {
+      // The tool call gave up waiting: tell the agent at its next turn or wait.
+      const where = `${asked.browser} · ${asked.profile}`;
+      this.notice(this.addressOf(rt.id), this.addressOf(rt.id), granted
+        ? `The user allowed this thread's agents to use ${where} on this machine. You can now try again what you asked for.`
+        : `The user did not allow this thread's agents to use ${where} on this machine.`);
+    }
+    this.core.updateIndex(rt);
   }
 
   /** Called after the permission resolution's journal barrier and on restart. */
@@ -2309,7 +2522,12 @@ export class Mesh implements CoreMeshHooks {
   /** The receipt a mailbox gives a message for a local recipient, as things stand. */
   private receiptFor(rt: ThreadRuntime, m: MeshMessage): Receipt {
     const q = (reason: ReceiptReason, detail: string): Receipt => ({ status: "queued", reason, detail });
-    if (rt.external.external) return q("inUseElsewhere", `the thread is open in ${rt.external.holder ?? "another program"}; HIRD delivers it when that program lets go`);
+    if (rt.external.external) {
+      const holder = rt.external.holder ?? "another program";
+      return q("inUseElsewhere", rt.external.takeOverBlocked
+        ? `${holder} is running a turn in the thread; HIRD delivers it when that turn ends and ${holder} lets go, or when the user takes the thread over in HIRD`
+        : `the thread is open in ${holder}; HIRD delivers it when that program lets go, or when the user takes the thread over in HIRD`);
+    }
     const hold = rt.committedRecord.hold;
     if (hold && !(m.kind === "message" && hold.by && this.normalise(hold.by) === this.normalise(m.from))) {
       return q("stopped", `the thread was stopped by ${hold.label}; it waits until ${hold.by ? "that agent" : "the user"} or the user sends it a message`);
@@ -2406,6 +2624,14 @@ export class Mesh implements CoreMeshHooks {
   private followUpFailed(id: string, error: unknown): void {
     this.backgroundFailure = true;
     this.opts.log(`mesh: stored message ${id}, follow-up failed: ${error}`);
+  }
+
+  /** A passive notice from HIRD to a local thread about itself (a schedule proposal's outcome). */
+  hirdNotice(threadId: string, text: string): void {
+    const rt = this.core.thread(threadId);
+    if (!rt || rt.deleted) return;
+    const self = this.addressOf(rt.id);
+    this.notice(self, self, text, null);
   }
 
   /** A passive notice from HIRD: never starts a turn; handed over with the next turn or wait. */
@@ -3405,6 +3631,7 @@ export class Mesh implements CoreMeshHooks {
   }
 
   async turnStarted(rt: ThreadRuntime, _turnId: TurnId, origin: TurnOrigin): Promise<void> {
+    this.wakes.turnStarted(rt);
     if (origin === "mesh") {
       const root = this.pendingRoots.get(rt.id);
       this.pendingRoots.delete(rt.id);
@@ -3508,10 +3735,20 @@ export class Mesh implements CoreMeshHooks {
     if (item.kind === "agentMessage" && typeof (item as { text?: unknown }).text === "string" && item.turnId) {
       this.lastText.set(rt.id, { turnId: item.turnId, text: (item as { text: string }).text });
     }
+    if (item.kind === "notice" && item.id.startsWith(MESH_TOOLS_LOST_NOTICE)) this.toolsLost(rt);
+  }
+
+  /** A worker's harness continued a turn without the HIRD tools: its parent learns it cannot report yet. */
+  private toolsLost(rt: ThreadRuntime): void {
+    const tm = this.store.peekThread(rt.id);
+    if (!tm?.spawnedBy) return;
+    const worker = this.addressOf(rt.id);
+    this.notice(worker, tm.spawnedBy, `Your worker ${this.labelOf(worker)} lost its HIRD tools: its harness restarted and continued the worker's turn without them. Until that turn ends it cannot send you messages, wait, or spawn; it keeps working, and its last answer still reaches you. HIRD attaches the tools again when the turn ends, and messages you send meanwhile are delivered into the running turn.`, tm.spawnRoot ?? null);
   }
 
   requestRaised(rt: ThreadRuntime, rec: RequestRecord): void {
-    if (rec.requestKind === "meshPermission") return;
+    // HIRD's own requests: a schedule proposal does not block the worker, and a permission prompt is the mesh's.
+    if (rec.requestKind === "meshPermission" || rec.requestKind === "scheduleProposal") return;
     const tm = this.store.peekThread(rt.id);
     if (!tm?.spawnedBy) return;
     const request = rec.raised?.request;
@@ -3521,7 +3758,7 @@ export class Mesh implements CoreMeshHooks {
       return;
     }
     // A worker blocked on its user is seen by its parent (passively).
-    this.notice(this.addressOf(rt.id), tm.spawnedBy, `Your worker ${this.labelOf(this.addressOf(rt.id))} is waiting for its user to answer ${rec.requestKind === "approval" ? "an approval" : "a question"}. It cannot continue until the user answers; you cannot answer for them.`, tm.spawnRoot ?? null);
+    this.notice(this.addressOf(rt.id), tm.spawnedBy, `Your worker ${this.labelOf(this.addressOf(rt.id))} is waiting for its user to answer ${rec.requestKind === "approval" ? "an approval" : rec.requestKind === "browserPermission" ? "whether it may use a browser profile" : "a question"}. It cannot continue until the user answers; you cannot answer for them.`, tm.spawnRoot ?? null);
   }
 
   decorate(rt: ThreadRuntime, s: ThreadSummary): void {

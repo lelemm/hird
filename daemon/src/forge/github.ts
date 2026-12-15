@@ -283,9 +283,106 @@ export class GithubAdapter implements ForgeAdapter {
     await this.graphql("mutation($thread:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread,body:$body}){comment{id}}}", { thread: threadId, body });
   }
 
+  // ── Forge events for schedules (P627) ─────────────────────────────────────────────
+  // Checked against gh 2.106.0: `gh pr list --search`, `gh issue list --assignee` and
+  // `gh api graphql` with `ref(qualifiedName:)` / `statusCheckRollup.contexts`.
+
+  /** The head commit of `branch` and its checks, or null when the branch is not on the forge. */
+  async branchChecks(branch: string): Promise<BranchChecks | null> {
+    const contexts =
+      "nodes{__typename ... on CheckRun{databaseId name status conclusion detailsUrl checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state targetUrl createdAt}} pageInfo{hasNextPage endCursor}";
+    const q =
+      `query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){target{__typename ... on Commit{oid url messageHeadline statusCheckRollup{contexts(first:100){${contexts}}}}}}}}`;
+    // Later pages are read from the same commit, by its oid, so a push between pages cannot mix two.
+    const more =
+      `query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String!){repository(owner:$owner,name:$name){object(oid:$oid){__typename ... on Commit{statusCheckRollup{contexts(first:100,after:$after){${contexts}}}}}}}`;
+    // The branch travels as a GraphQL variable, one argv element: never through a shell.
+    const data = (await this.graphql(q, { owner: this.r.owner, name: this.r.repo, ref: `refs/heads/${branch}` })) as {
+      repository?: { ref?: { target?: { __typename?: string; oid?: string; url?: string; messageHeadline?: string; statusCheckRollup?: { contexts?: RollupPage } | null } } | null } | null;
+    };
+    const target = data.repository?.ref?.target;
+    if (!target || target.__typename !== "Commit" || !target.oid) return null;
+    const nodes = [...(target.statusCheckRollup?.contexts?.nodes ?? [])];
+    let page = target.statusCheckRollup?.contexts?.pageInfo;
+    for (let read = 1; page?.hasNextPage; read++) {
+      // A rollup longer than this is not read to the end: the caller does not act on it.
+      if (read >= BRANCH_CHECK_PAGES || !page.endCursor) return { ...this.head(target.oid, target), checks: this.checksOf(nodes), complete: false };
+      const next = (await this.graphql(more, { owner: this.r.owner, name: this.r.repo, oid: target.oid, after: page.endCursor })) as {
+        repository?: { object?: { __typename?: string; statusCheckRollup?: { contexts?: RollupPage } | null } | null } | null;
+      };
+      const contexts = next.repository?.object?.statusCheckRollup?.contexts;
+      if (!contexts) return { ...this.head(target.oid, target), checks: this.checksOf(nodes), complete: false };
+      nodes.push(...(contexts.nodes ?? []));
+      page = contexts.pageInfo;
+    }
+    return { ...this.head(target.oid, target), checks: this.checksOf(nodes), complete: true };
+  }
+
+  private head(oid: string, target: { url?: string; messageHeadline?: string }): { sha: string; url: string; headline: string } {
+    return { sha: oid, url: target.url ?? `https://${this.r.host}/${this.r.owner}/${this.r.repo}/commit/${oid}`, headline: target.messageHeadline ?? "" };
+  }
+
+  private checksOf(nodes: RollupNode[]): BranchChecks["checks"] {
+    return nodes.map((c) => {
+      const workflow = c.checkSuite?.workflowRun?.workflow?.name;
+      const name = c.name ?? c.context ?? "check";
+      return {
+        // A status context is the latest status posted under its name: its time tells a new
+        // failure on the same commit from the one already seen.
+        id: c.databaseId !== undefined ? `run:${c.databaseId}` : `status:${name}:${c.state ?? ""}:${c.createdAt ?? ""}`,
+        name: workflow && c.name ? `${workflow} / ${c.name}` : name,
+        state: checkStateOf(c),
+        ...(c.detailsUrl ?? c.targetUrl ? { url: c.detailsUrl ?? c.targetUrl } : {}),
+      };
+    });
+  }
+
+  /** Open pull requests with a review requested of the signed-in account (or one of its teams). */
+  async reviewRequests(limit: number): Promise<ForgeListed[]> {
+    const out = await this.run(["pr", "list", "-R", this.repoArg, "--search", "review-requested:@me", "--state", "open", "--limit", String(limit), "--json", "number,title,url,author"]);
+    return listed(out);
+  }
+
+  /** Open issues assigned to the signed-in account. */
+  async assignedIssues(limit: number): Promise<ForgeListed[]> {
+    const out = await this.run(["issue", "list", "-R", this.repoArg, "--assignee", "@me", "--state", "open", "--limit", String(limit), "--json", "number,title,url,author"]);
+    return listed(out);
+  }
+
   async resolve(_number: number, threadId: string): Promise<void> {
     await this.graphql("mutation($thread:ID!){resolveReviewThread(input:{threadId:$thread}){thread{id isResolved}}}", { thread: threadId });
   }
+}
+
+export interface BranchChecks {
+  sha: string;
+  url: string;
+  headline: string;
+  checks: Array<{ id: string; name: string; state: CheckState; url?: string }>;
+  /** Every check context was read; false when the rollup was longer than the pages read. */
+  complete: boolean;
+}
+
+/** Pages of 100 check contexts read for one branch head before giving up on it. */
+export const BRANCH_CHECK_PAGES = 10;
+
+type RollupNode = RollupItem & { databaseId?: number; createdAt?: string; checkSuite?: { workflowRun?: { workflow?: { name?: string } } | null } | null };
+type RollupPage = { nodes?: RollupNode[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string | null } };
+
+export interface ForgeListed {
+  number: number;
+  title: string;
+  url: string;
+  author?: string;
+}
+
+function listed(out: string): ForgeListed[] {
+  const rows = JSON.parse(out) as Array<{ number?: unknown; title?: unknown; url?: unknown; author?: { login?: unknown } | null }>;
+  if (!Array.isArray(rows)) throw new ForgeError("gh answered with something other than a list");
+  return rows.flatMap((r) => typeof r.number === "number" ? [{
+    number: r.number, title: typeof r.title === "string" ? r.title : "", url: typeof r.url === "string" ? r.url : "",
+    ...(typeof r.author?.login === "string" ? { author: r.author.login } : {}),
+  }] : []);
 }
 
 function firstLine(s: string): string {

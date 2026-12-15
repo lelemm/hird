@@ -867,7 +867,9 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, k
                 }
                 ui.add_space(space::S);
                 // The hint: the queue's, an edit's, `!` mode's, or why sending waits.
-                let hint = if editing {
+                let hint = if let Some(progress) = app.client.state.hub.connection_hint() {
+                    Some(progress.to_owned())
+                } else if editing {
                     Some("Editing a queued message".to_owned())
                 } else if let Some(h) = dimmed_hint.as_ref().or(question_hint.as_ref()) {
                     Some(h.clone())
@@ -1359,6 +1361,138 @@ fn strip_button(ui: &mut egui::Ui, p: &Palette, label: &str, id: egui::Id, enabl
     let resp = crate::ux::button_with_id(ui, p, &b, enabled, Some(id));
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     resp
+}
+
+fn todo_collapsed_id(key: &ThreadKey) -> egui::Id {
+    egui::Id::unique(("todo-list-collapsed", key))
+}
+
+/// Columns the thread's **Todo list** needs (one while folded); `None` without an open plan.
+pub(crate) fn todo_columns(ui: &egui::Ui, app: &HirdApp, key: &ThreadKey) -> Option<usize> {
+    let list = hird_core::todo_list::latest(app.client.state.transcripts.get(key)?)?;
+    let collapsed = ui.ctx().data(|d| d.get_temp::<bool>(todo_collapsed_id(key))).unwrap_or(false);
+    Some(if collapsed { 1 } else { hird_core::todo_list::grid(list.steps.len()).1 })
+}
+
+/// The **Todo list** card, beside the composer or above it: the thread's newest plan while a
+/// step is open. Steps run down columns; `shown` columns are in view and the rest scroll
+/// sideways. The heading folds it; the state lives in this window's memory only.
+pub(crate) fn todo_list(ui: &mut egui::Ui, app: &HirdApp, key: &ThreadKey, shown: usize) {
+    use crate::{icons, ux, ux_side};
+    use hird_core::attention::Mark;
+    use hird_core::design::{line, radius, text};
+    use hird_core::todo_list::{self as todo, COLUMN_GAP, HEADING_HEIGHT, PAD, STEP_HEIGHT, STEP_WIDTH};
+
+    let Some(t) = app.client.state.transcripts.get(key) else { return };
+    let Some(list) = todo::latest(t) else { return };
+    let p = app.p;
+    let state_id = todo_collapsed_id(key);
+    let collapsed = ui.ctx().data(|d| d.get_temp::<bool>(state_id)).unwrap_or(false);
+    let (rows, cols) = todo::grid(list.steps.len());
+    let shown = if collapsed { 1 } else { shown.clamp(1, cols) };
+    let inner_w = todo::columns_width(shown);
+    let pad = PAD as i8;
+    egui::Frame::NONE
+        .fill(p.raised)
+        .stroke(egui::Stroke::new(line::HAIRLINE, p.border))
+        .corner_radius(radius::CARD)
+        .inner_margin(egui::Margin::same(pad))
+        .show(ui, |ui| {
+            ui.set_width(inner_w);
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            // The heading: the title, the count, and a progress rule under them; it folds the list.
+            let label = list.heading();
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(inner_w, HEADING_HEIGHT), egui::Sense::hover());
+            let toggle = ui.interact(rect, egui::Id::unique(("todo-list-toggle", key)), egui::Sense::click())
+                .on_hover_text(if collapsed { "Show the steps" } else { "Hide the steps" });
+            toggle.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, !collapsed, &label));
+            if toggle.hovered() {
+                ui.painter().rect_filled(rect, radius::CONTROL, if toggle.is_pointer_button_down_on() { p.raised_pressed } else { p.raised_hover });
+            }
+            let painter = ui.painter();
+            let x0 = rect.left() + hird_core::design::space::XS;
+            let title = ux_side::elided(ui, "Todo list", &ux::font(hird_core::design::Type { bold: true, ..text::UI }), p.text, inner_w);
+            let ink = ux_side::put(painter, title, x0, rect.top(), HEADING_HEIGHT, p.text);
+            let count = format!("{} of {} done", list.done, list.steps.len());
+            let room = (rect.right() - ink.right() - 8.0).max(1.0);
+            let count = ux_side::elided(ui, &count, &ux::font(text::CAPTION), p.text2, room);
+            ux_side::put(painter, count, ink.right() + 8.0, rect.top(), HEADING_HEIGHT, p.text2);
+            let track = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.bottom() - 2.0), egui::vec2(inner_w, 2.0));
+            painter.rect_filled(track, 1.0, p.faint);
+            let share = list.done as f32 / list.steps.len().max(1) as f32;
+            painter.rect_filled(track.with_max_x(track.left() + inner_w * share), 1.0, p.running);
+            ux_side::record_visible(ui, "composer.todo.toggle", ux::Painted::same(rect));
+            if toggle.clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(state_id, !collapsed));
+            }
+            if collapsed {
+                return;
+            }
+            ui.add_space(hird_core::design::space::XS);
+            let columns = |ui: &mut egui::Ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(COLUMN_GAP, 0.0);
+                    for (c, chunk) in list.steps.chunks(rows).enumerate() {
+                        ui.push_id(c, |ui| ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                            ui.set_width(STEP_WIDTH);
+                            for step in chunk {
+                                let (rect, resp) = ui.allocate_exact_size(egui::vec2(STEP_WIDTH, STEP_HEIGHT), egui::Sense::hover());
+                                let state = todo::mark(step);
+                                let (mark, color) = match state {
+                                    "done" => (Mark::Done, p.text2),
+                                    "active" => (Mark::Running, p.text),
+                                    _ => (Mark::Idle, p.text),
+                                };
+                                let painter = ui.painter();
+                                if mark == Mark::Running {
+                                    painter.rect_filled(rect, radius::CONTROL, p.faint);
+                                }
+                                let at = egui::pos2(rect.left() + 10.0, rect.center().y);
+                                if mark == Mark::Idle {
+                                    painter.circle_stroke(at, 4.5, egui::Stroke::new(1.2, p.text2));
+                                } else {
+                                    icons::mark(painter, at, 10.5, mark, &p);
+                                }
+                                let x = rect.left() + 22.0;
+                                let g = ux_side::elided(ui, &step.text, &ux::font(text::UI), color, (rect.right() - x - 4.0).max(1.0));
+                                let ink = ux_side::put(painter, g, x, rect.top(), STEP_HEIGHT, color);
+                                if mark == Mark::Done {
+                                    painter.hline(ink.x_range(), ink.center().y, egui::Stroke::new(1.0, color));
+                                }
+                                resp.on_hover_text(&step.text)
+                                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{state}: {}", step.text)));
+                            }
+                        }));
+                    }
+                });
+            };
+            if cols > shown {
+                // More columns than fit: they scroll sideways under the house scrollbar, which
+                // stays in view so the hidden columns are evident.
+                // A drag on the bar moves the columns from the next frame on.
+                let jump = egui::Id::unique(("todo-list-jump", key));
+                let mut area = egui::ScrollArea::horizontal().id_salt(("todo-list", key)).max_width(inner_w)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+                if let Some(x) = ui.ctx().data_mut(|d| d.remove_temp::<f32>(jump)) {
+                    area = area.horizontal_scroll_offset(x);
+                }
+                let out = area.show(ui, columns);
+                let (gutter, bar) = ui.allocate_exact_size(egui::vec2(inner_w, hird_core::design::scroll::GUTTER), egui::Sense::click_and_drag());
+                let (view, content) = (out.inner_rect.width(), out.content_size.x);
+                let room = (content - view).max(0.0);
+                let len = (gutter.width() * view / content.max(1.0)).max(hird_core::design::scroll::THUMB_MIN).min(gutter.width());
+                if let Some(pos) = bar.interact_pointer_pos().filter(|_| bar.dragged() || bar.clicked()) {
+                    let share = ((pos.x - gutter.left() - len / 2.0) / (gutter.width() - len).max(1.0)).clamp(0.0, 1.0);
+                    ui.ctx().data_mut(|d| d.insert_temp(jump, share * room));
+                    ui.ctx().request_repaint();
+                }
+                let share = if room > 0.0 { out.state.offset().x / room } else { 0.0 };
+                ux::paint_scrollbar(ui.painter(), &p, gutter, ux::Axis::Horizontal, view, content, share, ux::interaction(&bar));
+            } else {
+                columns(ui);
+            }
+        });
 }
 
 pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut HirdApp, key: &ThreadKey, actions: &mut Vec<Action>) {
@@ -1971,7 +2105,8 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
         ui.scope_builder(egui::UiBuilder::new().max_rect(region), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), dshell::TITLEBAR), egui::Sense::hover());
-            let g = widgets::elided(ui, "New thread", &crate::ux::font(tx::TITLE), p.text, (right - bar.left()).max(1.0));
+            let title = hird_core::schedules::draft_title(&d).unwrap_or_else(|| "New thread".to_owned());
+            let g = widgets::elided(ui, &title, &crate::ux::font(tx::TITLE), p.text, (right - bar.left()).max(1.0));
             let tr = egui::Rect::from_min_size(egui::pos2(bar.left(), bar.center().y - g.size().y / 2.0), g.size());
             if right > bar.left() {
                 ui.painter().galley(tr.min, g, p.text);
@@ -2045,11 +2180,14 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
                     ui.spacing_mut().item_spacing.x = space::XS;
                     let start = ui.min_rect();
                     let _ = start;
-                    let why = if d.target.is_none() { Some("Choose a project to start the thread.") } else { blocked.as_deref() };
+                    let schedule_why = d.schedule.as_ref().and_then(|_| hird_core::schedules::blocked(&app.client.state, &d));
+                    let why = if d.schedule.is_some() { schedule_why } else if d.target.is_none() { Some("Choose a project to start the thread.") } else { blocked.as_deref() };
+                    // A schedule draft saves the schedule (P627); its prompt is the user's text.
+                    let primary = if d.schedule.is_some() { hird_core::schedules::SAVE } else { "Send" };
                     if starting {
                         composer_button(ui, &p, false, "Starting…", None, false);
                     } else {
-                        let r = composer_button(ui, &p, true, "Send", Some("Enter"), has && why.is_none());
+                        let r = composer_button(ui, &p, true, primary, Some("Enter"), has && why.is_none());
                         let r = match why {
                             Some(w) if has => r.on_hover_text(w),
                             _ => r,
@@ -2083,7 +2221,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
             actions.push(Action::StartDraft(id));
         }
         if let Some(target) = &target_name {
-            let row = draft_row(&providers, target, &d);
+            let row = hird_core::controls::draft_row_in(&providers, target, &d, hird_core::project_defaults::draft_tier(&app.client.state, &d));
             control_row(ui, app, &row, &Target::Draft(id), actions);
         } else {
             terminal_control(ui, app, &Target::Draft(id));
@@ -2098,6 +2236,17 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
     }
     let mut new_project = None;
     egui::CentralPanel::no_frame().show(ui, |ui| {
+        if d.schedule.is_some() {
+            // A schedule draft (P627): the *when* in front of the sentence, the run mode,
+            // the header's actions and the runs under it.
+            let room = ui.max_rect();
+            let step = hird_core::design::control::HEIGHT * 2.0 + hird_core::design::space::S;
+            let when = egui::Rect::from_min_size(egui::pos2(room.left(), room.center().y - step - hird_core::design::control::HEIGHT), egui::vec2(room.width(), hird_core::design::control::HEIGHT));
+            crate::schedules_ui::when_line(ui, app, id, when);
+            let below = egui::Rect::from_min_max(egui::pos2(room.left(), room.center().y + step), room.max);
+            let now = chrono::Utc::now().timestamp();
+            crate::schedules_ui::below(ui, app, id, now, below, actions);
+        }
         new_project = draft_sentence(ui, app, &d, actions);
     });
     if let Some(target) = new_project {
@@ -2139,10 +2288,11 @@ fn draft_sentence(ui: &mut egui::Ui, app: &mut HirdApp, d: &hird_core::state::Ne
         app.client.want_worktrees(project);
     }
     let s = hird_core::worktrees::sentence(&app.client.state, d);
+    let lead = if d.schedule.is_some() { hird_core::schedules::LEAD } else { LEAD };
     let font = theme::ui(tx::SECTION.size);
     let width = |ui: &egui::Ui, t: &str| ui.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), p.text2).size().x);
     let gap = space::S;
-    let first = width(ui, LEAD) + gap + width(ui, &s.project) + control::PAD_X * 2.0;
+    let first = width(ui, lead) + gap + width(ui, &s.project) + control::PAD_X * 2.0;
     let second = s.worktree.as_ref().map(|w| width(ui, JOIN) + gap + width(ui, w) + control::PAD_X * 2.0);
     let room = ui.max_rect().shrink2(egui::vec2(space::M, 0.0));
     let one_line = second.is_none_or(|w| first + gap + w <= room.width());
@@ -2165,7 +2315,7 @@ fn draft_sentence(ui: &mut egui::Ui, app: &mut HirdApp, d: &hird_core::state::Ne
             let last = if one_line { 2 } else { i + 1 };
             while part < last {
                 if part == 0 {
-                    words(ui, LEAD);
+                    words(ui, lead);
                     if let Some(project) = d.project.as_deref().and_then(|id| app.client.state.project(id)) {
                         let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
                         crate::project_icons::paint_project(ui, app, r, &project.id, &project.name);

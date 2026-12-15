@@ -16,6 +16,7 @@ const env = {
   HIRD_SOCKET: "",
   HIRD_CODEX_PROVIDER: "0",
   HIRD_CLAUDE_PROVIDER: "0",
+  HIRD_AGY_PROVIDER: "0",
   HIRD_FAKE_PROVIDER: "1",
   HIRD_IDLE_TIMEOUT_MS: "3000",
 };
@@ -110,5 +111,7 @@ try {
   await waitForShutdown();
   console.log("Native Windows daemon connected, listed providers, and reattached.");
 } finally {
-  if (!existsSync(pidFile)) rmSync(home, { recursive: true, force: true });
+  // The daemon drops its pid file before its process has closed every file (the search index's
+  // SQLite), and Windows refuses to delete an open file: retry while it lets go.
+  if (!existsSync(pidFile)) rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 }

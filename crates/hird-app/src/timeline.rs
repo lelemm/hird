@@ -969,7 +969,8 @@ mod tests {
         // The newest turn: one line and its answer; its commands are hidden.
         let (_, line) = texts.iter().rev().find(|(s, _)| s.starts_with("Worked for")).expect("a Worked for line").clone();
         assert!(texts.iter().any(|(s, _)| s == "Merged #128."));
-        let commands = |t: &[(String, Rect)]| t.iter().filter(|(s, _)| s.starts_with("Ran cargo test")).count();
+        // A command, or the script group it folds into ("Ran 1 bash script").
+        let commands = |t: &[(String, Rect)]| t.iter().filter(|(s, _)| s.starts_with("Ran cargo test") || s.contains("bash script")).count();
         assert_eq!(commands(&texts), 0, "the work is folded");
         click(&mut app, &ctx, line.center());
         let opened = settle(&mut app, &ctx);

@@ -41,18 +41,28 @@ import dev.hird.android.ui.*
 /** Call UI independent of the chat activity, including when the phone is locked. */
 class CallActivity : ComponentActivity() {
     private var requestedId by mutableStateOf<String?>(null)
-    private var autoAnswer by mutableStateOf(false)
+    private var pendingAnswer: String? = null
+    private var resumed = false
+    private var failure by mutableStateOf<String?>(null)
     private var consentId by mutableStateOf<String?>(null)
     private var permissionId: String? = null
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val id = permissionId.also { permissionId = null } ?: return@registerForActivityResult
-        if (granted) TelecomCalls.answer(this, id) else TelecomCalls.respond(id, TelecomCalls.Response.Unavailable)
+        if (requestedId != id) return@registerForActivityResult
+        if (granted) requestAnswer(id) else {
+            failure = "HIRD needs microphone access for a call. Allow it in the app’s settings."
+            TelecomCalls.respond(id, TelecomCalls.Response.Unavailable)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setShowWhenLocked(true)
         setTurnScreenOn(true)
+        permissionId = savedInstanceState?.getString("permissionId")
+        consentId = savedInstanceState?.getString("consentId")
+        pendingAnswer = savedInstanceState?.getString("pendingAnswer")
+        failure = savedInstanceState?.getString("failure")
         readIntent(intent)
         setContent { Screen() }
     }
@@ -60,12 +70,44 @@ class CallActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        failure = null
         readIntent(intent)
     }
 
     private fun readIntent(intent: Intent) {
         requestedId = intent.getStringExtra(ID)
-        autoAnswer = intent.getBooleanExtra(ANSWER, false)
+        if (pendingAnswer != requestedId) pendingAnswer = null
+        if (intent.getBooleanExtra(ANSWER, false)) {
+            intent.removeExtra(ANSWER)
+            requestedId?.let(::requestAnswer)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("permissionId", permissionId)
+        outState.putString("consentId", consentId)
+        outState.putString("pendingAnswer", pendingAnswer)
+        outState.putString("failure", failure)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        resumed = true
+        pendingAnswer?.let(::requestAnswer)
+    }
+
+    override fun onPause() {
+        resumed = false
+        super.onPause()
+    }
+
+    // The notification or a permission result may arrive before the activity is visible.
+    // Start the microphone service only from this resumed, user-initiated path.
+    private fun requestAnswer(id: String) {
+        requestedId = id
+        pendingAnswer = if (resumed) null else id
+        if (resumed) answer(id)
     }
 
     private fun consent(): CallConsent {
@@ -74,15 +116,22 @@ class CallActivity : ComponentActivity() {
     }
 
     private fun answer(id: String) {
-        if (TelecomCalls.incoming?.id != id) return
+        if (TelecomCalls.activeId == id) return
+        if (TelecomCalls.incoming?.id != id) {
+            failure = "This call is no longer ringing."
+            return
+        }
         if (consent().needed()) { consentId = id; return }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) TelecomCalls.answer(this, id)
-        else { permissionId = id; permission.launch(Manifest.permission.RECORD_AUDIO) }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            if (!TelecomCalls.answer(this, id)) failure = "Android could not answer this call."
+        } else if (permissionId == null) {
+            permissionId = id
+            permission.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
     /** Voluntary navigation to the exact calling hub/thread; never affects media. */
-    private fun minimize() {
-        if (!CallManager.phase.live) return
+    private fun openChat() {
         val thread = CallManager.key?.removePrefix("thread:")
         startActivity(Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -95,16 +144,15 @@ class CallActivity : ComponentActivity() {
     private fun Screen() {
         val incoming = TelecomCalls.incoming?.takeIf { requestedId == null || requestedId == it.id }
         val live = CallManager.phase.live
-        val rt = incoming?.hub ?: CallManager.hubKey?.let { HirdRuntime.running[it] }
-        BackHandler(enabled = live && incoming == null) { minimize() }
-        LaunchedEffect(autoAnswer, incoming?.id) {
-            if (autoAnswer && incoming != null) {
-                autoAnswer = false
-                answer(incoming.id)
+        val matchingCall = requestedId == null || requestedId == CallManager.incomingId || live
+        val rt = incoming?.hub ?: CallManager.hubKey?.takeIf { matchingCall }?.let { HirdRuntime.running[it] }
+        BackHandler(enabled = live && incoming == null) { openChat() }
+        val error = failure ?: CallManager.error?.takeIf { matchingCall && !CallManager.dismissed }
+        LaunchedEffect(incoming, live, CallManager.closing, error) {
+            if (incoming == null && !live && !CallManager.closing && error == null && pendingAnswer == null) {
+                if (permissionId != null || consentId != null) failure = "This call is no longer ringing."
+                else finish()
             }
-        }
-        LaunchedEffect(incoming, live, CallManager.closing, CallManager.error) {
-            if (incoming == null && !live && !CallManager.closing && CallManager.error == null) finish()
         }
         HirdTheme(rt?.store?.view("shell"), rt?.store?.view("designMetrics")) {
             val colors = LocalHird.current
@@ -113,7 +161,7 @@ class CallActivity : ComponentActivity() {
             Column(Modifier.fillMaxSize().background(colors.canvas).systemBarsPadding()
                 .padding(horizontal = metrics.gutter), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    if (live && incoming == null) dev.hird.android.ui.IconButton(YIcon.ChevronDown, "Minimize call and open chat") { minimize() }
+                    if (live && incoming == null) dev.hird.android.ui.IconButton(YIcon.ChevronDown, "Minimize call and open chat") { openChat() }
                     else Spacer(Modifier.width(metrics.touch))
                     Text(rt?.name ?: "HIRD", color = colors.accent, style = type.heading,
                         modifier = Modifier.weight(1f), textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -125,7 +173,7 @@ class CallActivity : ComponentActivity() {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(metrics.xs),
                 ) {
-                    Text(incoming?.title?.ifBlank { incoming.thread } ?: CallManager.title.ifBlank { "Voice call" },
+                    Text(incoming?.title?.ifBlank { incoming.thread } ?: CallManager.title.takeIf { matchingCall && it.isNotBlank() } ?: "Voice call",
                         color = colors.text, style = type.title, textAlign = TextAlign.Center,
                         maxLines = if (live) 3 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                     val identity = listOfNotNull(incoming?.agent ?: TelecomCalls.activeAgent, incoming?.target ?: TelecomCalls.activeTarget)
@@ -136,10 +184,12 @@ class CallActivity : ComponentActivity() {
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(metrics.s), verticalAlignment = Alignment.CenterVertically) {
-                        Text(incoming?.reason ?: when (CallManager.phase) {
-                            CallPhase.Active -> "Connected"
-                            else -> CallManager.error ?: if (live) "Connecting…" else "Call ended"
-                        }, color = if (CallManager.phase == CallPhase.Active) colors.success else colors.text,
+                        Text(incoming?.reason ?: when {
+                            CallManager.reconnecting -> "Reconnecting…"
+                            CallManager.phase == CallPhase.Active -> "Connected"
+                            live -> "Connecting…"
+                            else -> error ?: "Call ended"
+                        }, color = if (CallManager.phase == CallPhase.Active && !CallManager.reconnecting) colors.success else colors.text,
                             style = type.ui, textAlign = TextAlign.Center)
                         CallManager.startedAt?.takeIf { live }?.let { Clock(it) }
                     }
@@ -161,7 +211,7 @@ class CallActivity : ComponentActivity() {
                     }) { Text("I’ll call back later") }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         CallAction(YIcon.PhoneEnd, "Decline", colors.failure, Color.White) { TelecomCalls.decline(incoming.id); finish() }
-                        CallAction(YIcon.Phone, "Answer", colors.success, colors.canvas) { answer(incoming.id) }
+                        CallAction(YIcon.Phone, "Answer", colors.success, colors.canvas) { requestAnswer(incoming.id) }
                     }
                 } else if (live) {
                     Spacer(Modifier.height(metrics.m))
@@ -197,14 +247,17 @@ class CallActivity : ComponentActivity() {
                         CallAction(YIcon.PhoneEnd, "End call", colors.failure, Color.White) { CallManager.end(); finish() }
                     }
                 } else {
-                    Button(onClick = { CallManager.dismiss(); finish() }) { Text("Close") }
+                    if (failure == null && error != null && rt != null) {
+                        TextButton(onClick = { openChat() }) { Text("Open chat") }
+                    }
+                    Button(onClick = { if (failure == null) CallManager.dismiss(); finish() }) { Text("Close") }
                 }
                 Spacer(Modifier.height(metrics.m))
             }
             if (incoming != null && consentId == incoming.id) AlertDialog(onDismissRequest = { consentId = null },
                 title = { Text("Talk with this agent") },
                 text = { Text("The agent can work in this thread while you talk. The call uses your plan’s voice quota.") },
-                confirmButton = { TextButton(onClick = { consent().give(); consentId = null; answer(incoming.id) }) { Text("Continue") } },
+                confirmButton = { TextButton(onClick = { consent().give(); consentId = null; requestAnswer(incoming.id) }) { Text("Continue") } },
                 dismissButton = { TextButton(onClick = { consentId = null; TelecomCalls.decline(incoming.id) }) { Text("Decline") } })
         }
     }

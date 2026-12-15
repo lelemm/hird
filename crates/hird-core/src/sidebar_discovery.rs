@@ -374,6 +374,7 @@ fn heading(id: &str, title: &str, kind: SectionKind, count: usize, open: bool) -
         rows: Vec::new(),
         settled_rows: Vec::new(),
         count,
+        unseen_keys: Vec::new(),
         discovery: None,
     }
 }
@@ -490,6 +491,7 @@ pub fn project(
                 if let Some(&at) = by_folder.get(&(target.clone(), folder.clone())) {
                     let base: &mut Section = &mut merged[at];
                     base.count += section.count;
+                    base.unseen_keys.extend(section.unseen_keys);
                     base.rows.extend(section.rows);
                     base.settled_rows.extend(section.settled_rows);
                     continue;
@@ -574,19 +576,24 @@ pub fn project(
             .iter()
             .filter_map(|section| section.header.as_ref()?.folder.as_ref())
             .collect();
-        normal.push(heading(
+        let unseen_keys = temporary.iter().flat_map(|s| s.unseen_keys.iter().cloned()).collect();
+        let mut head = heading(
             PROJECTS,
             PROJECTS_TITLE,
             SectionKind::DiscoveredProjects,
             folders.len(),
             prefs.projects_open,
-        ));
+        );
+        head.unseen_keys = unseen_keys;
+        normal.push(head);
         if prefs.projects_open {
             normal.extend(temporary);
         }
     }
     if !all_hidden.is_empty() {
         let open = prefs.revealed_sections.contains(SESSIONS);
+        let hidden_keys: Vec<_> = all_hidden.iter().map(|r| r.key.clone()).collect();
+        let unseen_keys = crate::sidebar::unseen_with_descendants(state, &hidden_keys);
         let mut section = heading(
             SESSIONS,
             "Discovered sessions",
@@ -594,6 +601,7 @@ pub fn project(
             all_hidden.len(),
             open,
         );
+        section.unseen_keys = unseen_keys;
         if open {
             section.rows = all_hidden;
         }

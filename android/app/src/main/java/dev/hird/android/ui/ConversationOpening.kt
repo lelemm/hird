@@ -49,13 +49,15 @@ internal fun conversationHistory(view: JsonElement?, hasRows: Boolean): Conversa
 }
 
 @Composable
-internal fun ConversationPlaceholder(shell: JsonElement?, opening: ConversationOpening, timedOut: Boolean, onBack: (() -> Unit)?, retry: () -> Unit) {
+internal fun ConversationPlaceholder(shell: JsonElement?, opening: ConversationOpening, timedOut: Boolean, onBack: (() -> Unit)?, listDrawer: Boolean = false, retry: () -> Unit) {
     val c = LocalHird.current
     val type = LocalType.current
     val metrics = LocalMetrics.current
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
-            if (onBack != null) IconButton(YIcon.Back, "Back to the list", size = metrics.actionIcon, onClick = onBack)
+            // The short layout (P626) opens its thread-list drawer here, as its thread header does.
+            if (onBack != null && listDrawer) IconButton(YIcon.Menu, "Threads", size = metrics.actionIcon, onClick = onBack)
+            else if (onBack != null) IconButton(YIcon.Back, "Back to the list", size = metrics.actionIcon, onClick = onBack)
             T(opening.title, type.title, maxLines = 2, modifier = Modifier.padding(metrics.xs))
         }
         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {

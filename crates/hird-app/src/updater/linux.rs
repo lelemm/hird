@@ -35,19 +35,10 @@ pub(super) fn is_restart(build: &str) -> bool {
 }
 
 fn reexec(exe: &Path, build: &str) -> io::Error {
-    // `exec` only returns on failure; retry briefly on ETXTBSY (see `check_version`).
-    let mut tries = 0;
-    loop {
-        let e = Command::new(exe)
-            .args(std::env::args_os().skip(1))
-            .env(RESTART, restart_marker(build))
-            .exec();
-        if e.raw_os_error() != Some(26) || tries >= 50 {
-            return e;
-        }
-        tries += 1;
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .env(RESTART, restart_marker(build))
+        .exec()
 }
 
 pub(super) fn asset(manifest: &Manifest) -> Result<&Artifact, String> {
@@ -237,14 +228,10 @@ impl Install {
         self.check_path()?;
         let staged = stage.path();
         let result = (|| {
-            let mut new =
-                NamedTempFile::new_in(self.exe.parent().expect("checked executable path"))?;
-            io::copy(&mut File::open(staged.join("hird"))?, &mut new)?;
+            let parent = self.exe.parent().expect("checked executable path");
             let mode = fs::metadata(&self.exe)?.mode() & 0o777;
-            new.as_file()
-                .set_permissions(fs::Permissions::from_mode(mode))?;
-            new.as_file().sync_all()?;
-            new.persist(&self.exe)?;
+            hird_executable::stage(parent, File::open(staged.join("hird"))?, mode)?
+                .replace(&self.exe)?;
             Ok::<(), io::Error>(())
         })();
         result.map_err(|e| format!("cannot replace {}: {e}", self.exe.display()))
@@ -409,6 +396,10 @@ fn unpack(archive: &Path, dir: &Path) -> io::Result<()> {
         if !entry.header().entry_type().is_file() || entry.size() > limit {
             return Err(io::Error::other(format!("invalid archive entry {name}")));
         }
+        if name == "hird" {
+            hird_executable::stage(dir, &mut entry, mode)?.persist_noclobber(&dir.join(name))?;
+            continue;
+        }
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -428,26 +419,13 @@ fn unpack(archive: &Path, dir: &Path) -> io::Result<()> {
 
 fn check_version(exe: &Path, build: &str) -> Result<(), String> {
     let mut out = tempfile::tempfile().map_err(|e| e.to_string())?;
-    // A file just written can briefly be "Text file busy" (ETXTBSY): a process another
-    // thread forks at that moment inherits the write descriptor until it execs. Retry the
-    // spawn for a short while rather than failing the update (seen in the full test run).
-    let mut tries = 0;
-    let mut child = loop {
-        let spawned = Command::new(exe)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .stdout(out.try_clone().map_err(|e| e.to_string())?)
-            .spawn();
-        match spawned {
-            Ok(child) => break child,
-            Err(e) if e.raw_os_error() == Some(26) && tries < 50 => {
-                tries += 1;
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(e) => return Err(format!("cannot run the staged HIRD --version: {e}")),
-        }
-    };
+    let mut child = Command::new(exe)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(out.try_clone().map_err(|e| e.to_string())?)
+        .spawn()
+        .map_err(|e| format!("cannot run the staged HIRD --version: {e}"))?;
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {

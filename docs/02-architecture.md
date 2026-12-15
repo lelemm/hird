@@ -21,6 +21,16 @@ HOST                                              TARGET
 └───────────────────────────────┘
 ```
 
+On targets with [conversation search](05-threads.md#full-text-search-p631), `hirdd`
+forks the same Node executable and bundle as `search-indexer` at priority 19.
+That child owns SQLite writes and parses Claude session snapshots. It batches
+completed items about once a second, restarts after an unexpected exit and exits
+when its parent disconnects. One normal-priority worker thread reads through its
+own read-only SQLite connection, so a query need not wait for the low-priority
+writer. The database uses WAL and synchronous NORMAL. The 5,000-thread budget
+is 250 MB on disk, 30 CPU seconds to fill from text and 3 ms p99 main-loop
+delay during indexing. A failed startup probe leaves search unavailable.
+
 The host runs up to two processes from one binary:
 
 - **`hird hub`** — headless. It owns the connection to every target, routes messages between
@@ -56,7 +66,10 @@ is the toast's action on one entry. A client that says `requestFeedPatches: true
 gets each later change as `hub/notifications/requestsPatch {base, revision, set, remove}`
 instead: the entries that are new or changed and the locations that left, from the revision
 it holds (it then orders the list by creation time). A list a patch cannot rebuild exactly is
-sent whole, and a client that holds another revision subscribes again (P620).
+sent whole, and a client that holds another revision subscribes again (P620). A subscribed
+client also receives `hub/notifications/finished {id, target, threadId, title, state,
+targetName, atMs}` when a thread the user asked about finishes (**Tell me when it finishes**,
+P629, [07](07-ui.md#tell-me-when-it-finishes)), at once and in the background too.
 A stale revision is refused (`stale`) and nothing is
 answered. A decision goes out on the toast's `request/respond` path with a fresh operation
 id, and its outcome answers the call. Without a decision it is Open: the entry is marked seen
@@ -251,10 +264,23 @@ change (`crates/hird-hub/src/core/index_feed.rs`):
   used-up budget counts as "needs you" only once it is idle, `budget_mark`). Every other index change (running, done, titles, volatile fields) waits for its
   return; for a thread whose change it skipped, the next one is a patch from what it holds. It gets no target telemetry, no `hub/index/changed`, and no live events of
   the threads it has open. Its sync token does not move meanwhile. Coming back, it syncs every
-  connected target from that token and subscribes again to the threads the answer lists; their
-  live events stay held until that subscription has sent what the window missed. The
+  connected target from that token. On foregrounding, the optional `resume` field carries
+  `{ target, threadId, position: { epoch, seq } }` for the selected, loaded conversation
+  (P703). If that client was already subscribed, missed events and the hub's ring
+  covers the gap, the hub sends the replay before answering visibility. Other missed
+  threads stay in `resubscribe`, including an epoch mismatch or an incomplete ring.
+  Live events stay held until each gap is covered in order. The
   desktop window is in the background while hidden in the tray, an Android hub controller while
   the app is stopped or the hub is not the one shown.
+- **Ongoing notification (P711).** A phone opts in with `activityCounts: true` in
+  `hub/hello`. Only that client gets `hub/notifications/activity { running, workers, unread }`.
+  The first snapshot establishes support. The hub coalesces index, connection and view
+  changes for the store worker to project with the sidebar rules at most once every 30 s.
+  The projection uses exhausted orchestration budgets from existing `mesh/budget` replies
+  and `mesh/budget/changed` events, so a paused root stays out of the unread count.
+  It sends only changed totals after the initial snapshot, with no index rows, sync token
+  changes or idle sends. Attention still follows the immediate P620 path above. A hub
+  without this extension ignores the option and the client keeps the previous wording.
 - **Telemetry on demand.** Target telemetry is read only while a window is in the foreground,
   and forwarded only on a change of what a window shows or every 30 s
   ([03](03-protocol.md#target-telemetry)).
@@ -315,8 +341,9 @@ local socket:
   phone's radio awake for good. A request still reaches a live link at once; only a hub
   machine that died silently is noticed later (a network change is checked at once, P618). That covers an idle link only: TCP keepalive
   says nothing while data is in flight, when TCP retransmits for many minutes instead. So the
-  client also watches its own link while it waits for something, and closes it after about
-  8.5 s without a byte ([reconnection](#reconnection), P618). Nothing is paired and nothing is stored: Tailscale already
+  client also watches its own link while it waits for something. An established phone
+  session on a mobile VPN allows extra time for the path to recover
+  ([reconnection](#reconnection), P618, P700). Nothing is paired and nothing is stored: Tailscale already
   authenticates both devices, and the hub keeps no key, token or list of devices (invariant 12).
 - **Reattaching.** The phone keeps its client state when the connection drops. In-flight calls
   fail with `connection lost` and their uncertain operations are never sent again. A dictation
@@ -357,6 +384,37 @@ The `tailscale` command is the one on `PATH`; on Windows the hub also tries
 with no console window. These are local commands on the host: no connection to a target is
 opened for them (invariant 1).
 
+### Connection diagnostics (P701)
+
+The hub keeps a short history in RAM for up to 16 clients. Each gets up to 256 hub
+observations and 256 phone events. A new client replaces the oldest disconnected client,
+preferring to evict clients without phone support. A reconnect with the same view lease
+reuses the history and the hub-local number. A process-local hash matches leases. The
+numbers are only meaningful until this hub exits.
+
+The hub records admission and successful hello, byte counts in both directions, writer
+stalls and disconnect causes even when phone reporting is off. It samples active links
+once a second and records changed byte totals every 30 seconds and on detach. A write
+lasting at least a second or queued work without write progress can indicate backpressure.
+A socket timeout may reflect TCP keepalive or unacknowledged data. The OS does not
+always distinguish them. A frame above the receive limit or an out-of-memory I/O failure
+is recorded as `memoryCap`. A stalled writer alone never triggers a diagnostic disconnect.
+
+The listener projects its existing Tailscale admission and periodic status reads onto
+the connected peer, matching the live socket by IP. Inactive peers have an unknown
+path. For active peers, a current endpoint suggests a direct path. Otherwise a relay
+without a peer relay suggests DERP. These samples cannot prove which path carried a
+particular packet. Changes to path or last handshake
+produce an event. No address, relay name, device identity or raw status enters the ring.
+
+**Diagnostic telemetry** (`diagnosticTelemetry`, off by default) permits a capable phone
+to contribute events after attach and on request. Disabling it immediately cancels
+pending reads and clears phone events on this hub. The [agent tool](10-agent-mesh.md#connection-diagnostics)
+can still read the hub observations. It cannot enable uploads. The [protocol](03-protocol.md#connection-diagnostics-p701)
+keeps both the request and the answer on existing connections. Events carry fixed codes
+and numeric measurements only. No message content, file paths, audio, keys or error text
+are copied. The history disappears when the hub exits.
+
 ### Moving the hub
 
 **Confirmed (P408, P409, P411–P413, P415, P416).** Desktop and phone clients can move the hub to one of its targets: a
@@ -370,7 +428,7 @@ starts on demand ([15](15-hub-transfer.md#into-this-pcs-wsl-p416)). Client metho
 
 | Attach message | Purpose |
 | --- | --- |
-| `hub/transfer/candidates {}` | Lists every target with its ID, label, eligibility and a reason when it cannot host the hub. |
+| `hub/transfer/candidates {}` | Lists every target with its ID, label, eligibility and a reason when it cannot host the hub; from a hub that announces `tailnetMachines`, also the other machines of its Tailscale login that are not targets yet (P632, [15](15-hub-transfer.md#other-machines-on-the-tailnet-proposed-p632)). |
 | `hub/transfer/start { opId, targetId }` | Starts one confirmed attempt and returns `{}` upon acceptance. |
 | `hub/transfer/progress { opId, targetId, phase, done?, total?, message? }` | Reports checking, installing, copying, handing over, moved or failed. Byte counts are optional. |
 | `hub/moved { hubId, address, hostName }` | Tells clients where to reattach and which saved hub to update. |
@@ -391,6 +449,12 @@ never opens a connection of its own.
 | Local (Linux hub) | `sh -c <stage 0>` | The shell replaces itself with `hirdd connect` using the same installs as SSH. |
 | SSH | `ssh -T … -- <host> <one-line stage 0 loader>` | One SSH session, one exec channel, no PTY, no connection sharing. |
 | WSL | `wsl.exe -d <distro> [-u <user>] --exec <bootstrap>` | One `wsl.exe` per enabled WSL connection. |
+
+For [full-text search](05-threads.md#full-text-search-proposed-p631), the hub multiplexes
+one `search/text` request on each selected connection advertising `textSearch`. It sends
+them concurrently, gives each daemon 700 ms and stops waiting at one second. Late answers
+are discarded. The store worker joins the matches to cached summaries by target and thread
+id, without loading transcripts.
 
 ### What a target is
 
@@ -725,8 +789,15 @@ builds from the Node.js project's unofficial-builds site), checksums in
 archive with `sha256sum` or `shasum`; the host caches its verified copy in
 `<data>/runtime-cache/` and sends it with `PUT runtime`. Both paths were run once against the
 real nodejs.org; the tests use a fake archive served from a temporary folder. Until spike S3
-decides otherwise, a **Node.js 22+ already installed for the user is used** when HIRD's own is
-not there (P39 departs from P4 here); `HIRD_SYSTEM_NODE=0` makes stage 0 ignore it.
+decides otherwise, a **Node.js 22.16+ already installed for the user is used** when HIRD's
+own is not there (P39 departs from P4 here); `HIRD_SYSTEM_NODE=0` makes stage 0 ignore it.
+**22.16 is the floor** (owner's decision, 2026-12-13, P667): it is the first Node.js 22 with
+SQLite FTS5, which full-text search needs. Stage 0 passes over an older Node.js, exactly as if
+there were none, so the host installs HIRD's pinned runtime into `~/.hird/runtime/` on the
+next connect. Nothing is asked of the user and the system Node.js is left alone. A platform
+with no pinned build (anything outside Linux glibc x64/arm64/armv7, Linux musl x64/arm64 and
+macOS x64/arm64) needs a Node.js 22.16+ of its own; until it has one, connecting fails with
+a message that says so.
 
 ### Stage 0
 
@@ -1004,11 +1075,13 @@ The start-up step runs in `hird_app::run` before the window is created.
 
 - An idle runtime process on the target (target: under 60 MB resident). `hirdd` exits by itself
   after a configurable idle period once no client is attached, no turn or shell command is
-  running, and no request is pending. The journal is on disk, so exiting loses nothing.
+  running, no request is pending, and no scheduled wake or unpaused schedule (P627) is waiting
+  to fire. The idle period starts only once the daemon is ready to answer `initialize`.
+  The journal is on disk, so exiting loses nothing.
   - *Attached* means a connection that has finished `initialize`. A connection that has not (a
     liveness probe, a client still in its handshake) neither holds the daemon nor restarts the
     idle period; it gets a short grace to finish its handshake (10 s from when it was
-    accepted) and is closed by the exit after that.
+    accepted or the daemon became ready, whichever came later) and is closed by the exit after that.
   - A *running turn* holds the daemon until the harness reports it ended, with or without a
     host. A *live shell command* holds it while its harness reports the process running. A
     *pending request* holds it: an
@@ -1033,23 +1106,32 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
 
 1. The transport notices the stream closed (EOF, child exit, or missed heartbeats). A window
    attached over TCP (the phone over Tailscale) also notices a link that stopped carrying
-   bytes without closing (P618): once it has sent something and received nothing at all for
-   2.5 s, it sends one `hub/ping` (answered at once by any hub, before or after the hello);
-   after 6 s more of silence it closes the connection and attaches again. Any byte from the
-   hub proves the link, and an idle link sends nothing. Coming back into view probes a link
-   quiet for 10 s; a network change reported by the phone (`shell.network`) probes the link
-   whatever it was doing (a reply streaming in over the old path stops without a sound).
-   Either one makes a waiting reattach go at once, from the first delay again: a phone back
-   in the foreground does not sit out a backoff that grew while it was in the background.
-   After a network change the probe waits 12 s instead of 6 before giving the link up: the
-   phone's VPN (Tailscale) is moving its tunnel to the new network, and a connection inside it
-   survives the move once the new path is up. An attempt to attach that is in flight when the
-   network changes is replaced by a new one (the old one ends on its own, and a connection it
-   still makes is closed without a hello), and for 30 s after a network change a failed
-   attempt is followed by another within 1 s instead of a doubling wait. While a probe has gone
-   unanswered for a second, an attached window says **Checking the connection to the hub…**
-   (an Info notice, its own condition) until a byte arrives or the link is given up. The first reattach of a hub on another
-   machine waits 250 ms, then twice as long after each failure, up to 30 s.
+   bytes without closing (P618, P700). After a send followed by 2.5 s of silence, the
+   client issues one `hub/ping`. Returning to the foreground probes a link quiet for
+   10 s. A network change (`shell.network`) probes immediately, even if a reply was
+   streaming over the old path. An idle link needs no periodic ping.
+
+   The timeout starts when the probe is issued, even if suspension delayed that probe.
+   Any byte from the hub cancels it. Ordinary probes allow 6 s and network changes
+   allow 12 s. On a mobile VPN, only after a successful hello, both allow 22 s for
+   the tunnel to recover. That gives about 24.5 s from a silent send or 22 s from an
+   explicit network change. Continued silence closes the socket and starts reattachment.
+
+   On [screen wake](14-android.md#screen-off-and-unlock-p703), the selected phone
+   controller can race a silent TCP socket with one candidate to the same saved hub.
+   The candidate sends only `hub/ping` before promotion. TCP connect alone proves too
+   little on a proxied path. The first incoming byte on the existing link disarms
+   promotion under the watchdog lock. A winning candidate uses the normal rebind,
+   hello identity and build checks, operation settlement and replay. There is still
+   one attached view and no additional target connection.
+
+   Returning to the foreground or changing network immediately restarts a waiting
+   reattach from its first delay. A network change also replaces an in-flight attempt.
+   The old attempt finishes on its own and any connection it makes closes without a
+   hello. The first remote retry waits 250 ms. Subsequent delays double up to 30 s,
+   capped at 1 s for 30 s following a network change. During a probe or a brief
+   reconnect, a quiet composer hint replaces the dismissible notice. **Retry** appears
+   after 30 s of unsuccessful reattachment.
 2. The target is marked *offline* in the UI. Its threads stay visible from cache, read-only.
    While it is offline the hub answers `provider/list`, `project/list`, `thread/sync` and
    `thread/read` from its cache, so the threads keep their project names (P621).
@@ -1158,7 +1240,10 @@ Measure the worker's peak live raster and encoder-buffer copies. Cached assets a
 
 ## Security and privacy
 
-- `hirdd` never listens on TCP, and the hub listens on TCP only when the user turns on
+- `hirdd` listens on TCP only for the browser extension of
+  [P638](decisions.md) (owner's decision, 2026-12-12; details *Proposed*): on 127.0.0.1 and ::1
+  only, while a browser profile is paired, authenticated by the pairing secret and the
+  extension's origin ([threat model](threat-model.md#network-exposure)). The hub listens on TCP only when the user turns on
   [attaching over Tailscale](#attaching-over-tailscale): then only on this host's Tailscale
   addresses, and only for devices of the same Tailscale login. Otherwise each socket is a Unix
   socket (mode `0600`, in a `0700` directory) or a Windows named pipe restricted to the current

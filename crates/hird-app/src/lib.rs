@@ -40,6 +40,8 @@ mod ssh_hub;
 #[cfg(feature = "hub")]
 mod device_drafts;
 #[cfg(feature = "hub")]
+mod teams_consent;
+#[cfg(feature = "hub")]
 pub mod wsl_service;
 #[cfg(feature = "hub")]
 mod wsl_update;
@@ -85,6 +87,9 @@ mod mermaid;
 mod messages;
 mod nav;
 mod pr_ui;
+mod schedules_ui;
+mod desktop_ui;
+mod desktop_frame;
 mod screenshot;
 mod seltext;
 mod settings;
@@ -236,6 +241,10 @@ fn run_window(args: &[String]) -> ExitCode {
                 match args.get(i + 1).map(String::as_str) {
                     Some("fresh") => {
                         demo = Some(Scenario::Fresh);
+                        i += 1;
+                    }
+                    Some("tools") => {
+                        demo = Some(Scenario::ToolShowcase);
                         i += 1;
                     }
                     Some("fleet") => i += 1,

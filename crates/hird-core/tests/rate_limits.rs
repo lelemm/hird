@@ -51,3 +51,14 @@ fn a_fresh_install_has_no_panel() {
     let (c, _hub) = boot_with(Scenario::Fresh);
     assert!(limits::panel(&c.state.rate_limits.accounts, &|t| t.to_string(), NOW, Zone::UTC).groups.is_empty());
 }
+
+#[test]
+fn the_demo_hub_answers_a_client_going_to_the_background_and_back() {
+    let (mut c, hub) = boot();
+    c.set_background(true);
+    settle(&mut c, &hub);
+    c.set_background(false);
+    settle(&mut c, &hub);
+    assert!(hub.requests().iter().any(|(t, m, _)| t.is_none() && m == attach::names::CLIENT_VISIBILITY));
+    assert!(c.errors.is_empty(), "no error from the demo hub: {:?}", c.errors);
+}

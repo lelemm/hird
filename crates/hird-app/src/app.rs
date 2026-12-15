@@ -109,6 +109,9 @@ pub(crate) struct UiState {
     pub settled_open: BTreeSet<String>,
     pub sidebar_discovery: hird_core::sidebar_discovery::Prefs,
     pub search: String,
+    pub desktop: crate::desktop_ui::View,
+    /// **Threads | Schedules | Desktops** at the top of the sidebar (P627, P698).
+    pub sidebar_tab: hird_core::schedules::SidebarTab,
     pub muted_open: bool,
     /// In-memory disclosure for this UI instance, shared by every chat.
     pub commands_expanded: bool,
@@ -407,6 +410,8 @@ impl UiState {
             settled_open: BTreeSet::new(),
             sidebar_discovery: Default::default(),
             search: String::new(),
+            desktop: Default::default(),
+            sidebar_tab: hird_core::schedules::SidebarTab::Threads,
             muted_open: false,
             commands_expanded: false,
             chat_width: Default::default(),
@@ -838,6 +843,16 @@ impl CreateProject {
     }
 }
 
+/// A sign-in code (P633): a secret, never shown in a debug print or a log.
+#[derive(Clone)]
+pub(crate) struct SecretCode(pub String);
+
+impl std::fmt::Debug for SecretCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretCode(‹hidden›)")
+    }
+}
+
 /// What the user did this frame.
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
@@ -894,6 +909,23 @@ pub(crate) enum Action {
     StartDraft(u64),
     Compact(ThreadKey),
     NewThread,
+    /// The sidebar's **Threads | Schedules | Desktops** switch (P627).
+    SidebarTab(hird_core::schedules::SidebarTab),
+    /// **New** in the Schedules tab.
+    NewSchedule,
+    Desktop(Option<hird_protocol::attach::DesktopRef>),
+    /// A schedule's row.
+    OpenSchedule(hird_core::schedules::ScheduleKey),
+    /// A schedule draft's **Save**.
+    SaveSchedule(u64),
+    /// **Run now**.
+    RunScheduleNow(hird_core::schedules::ScheduleKey),
+    /// **Pause** (true) or **Resume**.
+    PauseSchedule(hird_core::schedules::ScheduleKey, bool),
+    /// **Delete**.
+    DeleteSchedule(hird_core::schedules::ScheduleKey),
+    /// **Edit…** on a schedule proposal: open it as a schedule draft.
+    EditProposal(ThreadKey, hird_protocol::RequestId),
     /// New → Project → this target (P607): Create project on it, from its home folder.
     NewProject(TargetId),
     StartFirstThread,
@@ -1018,12 +1050,24 @@ pub(crate) enum Action {
     ConfirmInstanceHome,
     /// Keep the current harness home.
     CancelInstanceHome,
+    /// Sign in, update or restart a harness's daemon (P633), on the user's click; an update
+    /// or a restart asks for a confirmation first.
+    Maintain(TargetId, InstanceId, hird_protocol::MaintenanceAction),
+    /// Run the waiting update or restart (P633).
+    ConfirmMaintenance,
+    /// Do not run it.
+    CancelMaintenance,
+    /// Clear the maintenance line under an instance.
+    DismissMaintenance(TargetId, InstanceId),
+    /// The code a sign-in page showed (P633).
+    SignInCode(TargetId, InstanceId, SecretCode),
     UpdateInstance(TargetId, InstanceId, String, String),
     SessionDiscovery(TargetId, bool),
     InstanceEnabled(TargetId, InstanceId, bool),
     RemoveInstance(TargetId, InstanceId),
     OutsideTools(TargetId, InstanceId, bool),
     TrustFolders(TargetId, InstanceId, bool),
+    ResumeAtLimit(TargetId, InstanceId, bool),
     ModelBestUse(TargetId, InstanceId, hird_protocol::ModelId, hird_protocol::ModelId, Option<String>),
     ModelEnabled(TargetId, InstanceId, hird_protocol::ModelId, bool),
     ApprovalExplanationModel(TargetId, InstanceId, Option<hird_protocol::ModelId>),
@@ -1087,6 +1131,8 @@ pub(crate) enum Action {
     /// Open a URL in the host's default browser (a pull request, D119).
     OpenUrl(String),
     OpenWorktreeLink(ThreadKey, String),
+    /// "Open in …" on a transcript link (P747).
+    OpenLinkIn(ThreadKey, String, hird_core::link_open::LinkOpenChoice),
     /// Open the Create PR modal for a thread (D120).
     OpenCreatePr(ThreadKey),
     /// The modal's Create.
@@ -1135,6 +1181,12 @@ pub(crate) struct HubConn {
     /// When the device last said its network changed: for a while after, failed attempts
     /// do not stretch the wait (the VPN is still moving its tunnel to the new network).
     network_changed_at: Option<std::time::Instant>,
+    wake_candidate: Option<HubAttach>,
+    pub mobile_vpn: bool,
+    /// Remains set while reattaching, until a fresh hello confirms the hub setting.
+    telemetry: bool,
+    pub events: Vec<hird_protocol::attach::DiagnosticEvent>,
+    established: bool,
     /// The SSH setup backend's requests and answers (`hub/ssh/*`).
     ssh: std::rc::Rc<std::cell::RefCell<crate::ssh_hub::SshBridge>>,
     /// A hub on another machine: this device keeps its own drafts (P393).
@@ -1147,6 +1199,20 @@ pub(crate) struct HubConn {
     /// Allow escape from cold startup even if the transport has not timed out yet.
     recovery_after: std::time::Instant,
 }
+
+#[cfg(feature = "hub")]
+impl HubConn {
+    fn record(&mut self, kind: hird_protocol::attach::DiagnosticKind, elapsed: std::time::Duration) {
+        if self.telemetry {
+            self.events.push(hird_protocol::attach::DiagnosticEvent {
+                at_ms: chrono::Utc::now().timestamp_millis(), kind, value: elapsed.as_millis() as i64, detail: 0,
+            });
+        }
+    }
+}
+
+#[cfg(feature = "hub")]
+const QUIET_RECONNECT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long a hub that moved away from this PC may not answer before the window offers to
 /// start it here again: the new hub needs a moment to start after the hand-over.
@@ -1383,6 +1449,7 @@ fn hub_connection(config: AttachConfig, ctx: &egui::Context) -> (HubConn, crate:
     ctx.request_repaint_after(HUB_RECOVERY_GRACE);
     let conn = HubConn {
         startup, attach, config, shutdown_sent: false, restarted: false, prefs_loaded: false, prefs_asked: false,
+        wake_candidate: None, mobile_vpn: false, telemetry: false, events: Vec::new(), established: false,
         next_reattach: None, reattach_delay: REATTACH_FIRST, network_changed_at: None, ssh, device_drafts: None, moved_followed: false, lost_since: None, follow_probe: None, recovery_after,
     };
     (conn, backend)
@@ -1832,6 +1899,19 @@ impl HirdApp {
 
     #[cfg(feature = "desktop")]
     pub(crate) fn new(cc: &eframe::CreationContext<'_>, launch: crate::Launch) -> Self {
+        #[cfg(feature = "wgpu")]
+        if let Some(rs) = &cc.wgpu_render_state
+            && std::env::var_os("HIRD_DESKTOP_MEDIA").is_some()
+        {
+            let mut app = Self::from_ctx(&cc.egui_ctx, launch);
+            app.ui.desktop.video_gpu = Some(crate::desktop_ui::native_video::install(
+                &cc.egui_ctx,
+                &rs.device,
+                &rs.queue,
+                &rs.renderer,
+            ));
+            return app;
+        }
         Self::from_ctx(&cc.egui_ctx, launch)
     }
 
@@ -2002,6 +2082,9 @@ impl HirdApp {
                 || matches!(state.outcome, HelloOutcome::WindowOutdated { .. } | HelloOutcome::HubOutdated { .. }) {
                 return None;
             }
+            if hub.established && !state.offer_recovery && !matches!(state.outcome, HelloOutcome::Rejected(_)) {
+                return None;
+            }
             let failed = matches!(status, LinkStatus::Failed(_) | LinkStatus::Closed)
                 || matches!(state.outcome, HelloOutcome::Rejected(_));
             if !failed && std::time::Instant::now() < hub.recovery_after {
@@ -2038,6 +2121,12 @@ impl HirdApp {
             || self.hub.as_ref().is_some_and(|h| h.lost_since.is_some());
         #[cfg(not(feature = "hub"))]
         false
+    }
+
+    pub(crate) fn diagnostic_events(&self) -> &[hird_protocol::attach::DiagnosticEvent] {
+        #[cfg(feature = "hub")]
+        if let Some(h) = &self.hub { return &h.events; }
+        &[]
     }
 
     pub(crate) fn hub_address(&self) -> Option<&str> {
@@ -2157,7 +2246,7 @@ impl HirdApp {
         let t = self.client.state.transcripts.get(key)?;
         t.items().iter().rev().find_map(|i| match &i.body {
             hird_protocol::ItemBody::Request(r) if r.state == hird_protocol::RequestState::Pending
-                && (include_questions || !hird_core::hints::RequestKindWord::of(&r.body).is_question_or_form()) => Some(i.id.clone()),
+                && (include_questions || !hird_core::hints::RequestKindWord::of(&r.body).leaves_composer_free()) => Some(i.id.clone()),
             hird_protocol::ItemBody::Notice(n)
                 if n.notice_kind == hird_protocol::NoticeKind::BudgetExhausted
                     && hird_core::agents::root_of(&self.client.state, key)
@@ -2171,8 +2260,9 @@ impl HirdApp {
         })
     }
 
-    /// The sidebar search goes to the hub (`hub/threads/find`) when attached to a real one.
+    /// The demo hub serves the same sidebar searches as a live attachment.
     pub(crate) fn uses_hub_search(&self) -> bool {
+        if self.demo.is_some() { return true; }
         #[cfg(feature = "hub")]
         {
             self.hub.is_some() && self.client.state.hub.attached
@@ -2465,6 +2555,7 @@ impl HirdApp {
 
     pub(crate) fn close_thread_views(&mut self) {
         self.save_startup(true);
+        self.client.desktop_hide();
         #[cfg(feature = "hub")]
         if self.hub.as_ref().is_some_and(|hub| {
             hub.attach.lock().is_ok_and(|attach| attach.status() == LinkStatus::Connected)
@@ -2518,15 +2609,28 @@ impl HirdApp {
                     }
                 }
                 Action::Open(k) => {
+                    if self.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops {
+                        self.ui.sidebar_tab = hird_core::schedules::SidebarTab::Threads;
+                    }
                     self.client.browser_interaction(Some(&k));
                     self.open(&k, None);
                 }
                 Action::TypeHere => self.type_here(),
                 Action::OpenAt(k, i) => {
+                    // A pill or worker link in the chat beside a desktop: that chat follows to
+                    // the opened thread, and the desktop stays (P698).
+                    if self.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops
+                        && let Some(id) = self.client.desktops.selected.clone()
+                    {
+                        self.client.desktops.threads.insert(id, k.clone());
+                    }
                     self.client.browser_interaction(Some(&k));
                     self.open(&k, i);
                 }
                 Action::OpenRequest(k) => {
+                    if self.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops {
+                        self.ui.sidebar_tab = hird_core::schedules::SidebarTab::Threads;
+                    }
                     self.ui.focus_wake = None;
                     let copy = self.client.state.selected_thread()
                         .filter(|a| !self.ui.settings && self.browsers.chat_visible(a))
@@ -2647,6 +2751,32 @@ impl HirdApp {
                     }
                 }
                 Action::NewThread => self.new_thread(),
+                Action::SidebarTab(tab) => self.ui.sidebar_tab = tab,
+                Action::Desktop(key) => crate::desktop_ui::select(self, key),
+                Action::NewSchedule => {
+                    self.ui.sidebar_tab = hird_core::schedules::SidebarTab::Schedules;
+                    let id = self.client.new_schedule();
+                    self.show_new_draft(id);
+                }
+                Action::OpenSchedule(key) => {
+                    if let Some(id) = self.client.open_schedule(&key) {
+                        self.show_new_draft(id);
+                    }
+                }
+                Action::SaveSchedule(id) => {
+                    self.client.save_schedule(id);
+                }
+                Action::RunScheduleNow(key) => self.client.run_schedule_now(&key),
+                Action::PauseSchedule(key, paused) => self.client.pause_schedule(&key, paused),
+                Action::DeleteSchedule(key) => self.client.delete_schedule(&key),
+                Action::EditProposal(key, request) => {
+                    if let Some(id) = self.client.edit_proposal(&key, &request) {
+                        // A proposal may be edited from the thread beside a desktop: a schedule
+                        // draft shows in the Schedules place, not under the desktop.
+                        self.ui.sidebar_tab = hird_core::schedules::SidebarTab::Schedules;
+                        self.show_new_draft(id);
+                    }
+                }
                 Action::NewProject(target) => self.new_project_on(&target),
                 Action::StartFirstThread => self.start_first_thread(),
                 Action::NewAt { target, project, worktree, folder } => {
@@ -2752,6 +2882,16 @@ impl HirdApp {
                 Action::NeedsNext => {
                     let map = hird_core::attention::AttentionMap::compute(&self.client.state);
                     let list = hird_core::sidebar::needs_you(&self.client.state, &map, self.now());
+                    let pending: Vec<_> = self.client.desktops.needs().cloned().collect();
+                    if !pending.is_empty() {
+                        let at = self.ui.desktop.next_need % (pending.len() + list.len());
+                        self.ui.desktop.next_need = at + 1;
+                        if let Some(key) = pending.get(at) {
+                            self.apply(vec![Action::Desktop(Some(key.clone()))]);
+                            continue;
+                        }
+                        self.ui.sidebar_tab = hird_core::schedules::SidebarTab::Threads;
+                    }
                     match self.ui.needs_cycle.next_entry(&list) {
                         Some(e) if e.dialog.is_some() => self.apply(vec![Action::OpenInboxDialog(e.key.target, e.dialog.unwrap_or_default())]),
                         Some(e) => self.apply(vec![Action::OpenRequest(e.key)]),
@@ -2948,6 +3088,11 @@ impl HirdApp {
                 Action::InstanceHome(t, i, home) => self.client.set_instance_home(&t, &i, Some(&home), false),
                 Action::ConfirmInstanceHome => self.client.confirm_instance_home(),
                 Action::CancelInstanceHome => self.client.cancel_instance_home(),
+                Action::Maintain(t, i, a) => self.client.maintain_instance(&t, &i, a, false),
+                Action::ConfirmMaintenance => self.client.confirm_maintenance(),
+                Action::CancelMaintenance => self.client.cancel_maintenance(),
+                Action::DismissMaintenance(t, i) => self.client.dismiss_maintenance(&t, &i),
+                Action::SignInCode(t, i, code) => self.client.send_sign_in_code(&t, &i, &code.0),
                 Action::UpdateInstance(t, i, name, socket) => {
                     let name = name.trim().to_owned();
                     let socket = socket.trim().to_owned();
@@ -2958,6 +3103,7 @@ impl HirdApp {
                 Action::RemoveInstance(t, i) => self.client.remove_instance(&t, &i),
                 Action::OutsideTools(t, i, on) => self.client.set_outside_tools(&t, &i, on),
                 Action::TrustFolders(t, i, on) => self.client.set_trust_folders(&t, &i, on),
+                Action::ResumeAtLimit(t, i, on) => self.client.set_resume_at_limit(&t, &i, on),
                 Action::ModelBestUse(target, instance, model, expected, summary) => {
                     self.client.set_model_best_use(&target, instance, model, expected, summary);
                 }
@@ -3143,6 +3289,11 @@ impl HirdApp {
                         crate::browser::open(&url);
                     }
                 }
+                Action::OpenLinkIn(key, url, choice) => {
+                    if self.demo.is_none() || !matches!(choice, hird_core::link_open::LinkOpenChoice::Default) {
+                        crate::preview_ui::open_link_in(self, &key, &url, choice);
+                    }
+                }
                 Action::OpenWorktreeLink(key, dest) => {
                     if let Some(file) = crate::file_pane::FileLinkContext::for_thread(&self.client, &key)
                         .and_then(|scope| scope.resolve(&dest))
@@ -3205,6 +3356,20 @@ impl HirdApp {
         }
     }
 
+    /// The screen woke after a long lock. Keep the notification-only
+    /// subscription until Android actually starts the activity (P703).
+    #[cfg(feature = "hub")]
+    pub(crate) fn screen_woke(&mut self) {
+        let Some(h) = &self.hub else { return };
+        if h.config.remote.is_none() || h.config.bridge.is_some() { return; }
+        if self.client.state.hub.attached && let Ok(link) = h.attach.lock() {
+            link.screen_woke();
+            return;
+        }
+        // A pre-sleep connect may still be waiting for the old path.
+        self.check_hub_link(true);
+    }
+
     /// The window came back into view, or the device's network changed (P618): a hub on
     /// another machine is probed if its link was quiet (after a network change, whatever it
     /// was doing), and a waiting reattach goes at once, from the first delay again.
@@ -3248,13 +3413,24 @@ impl HirdApp {
         } else {
             HubAttach::start_with_drafts(h.config.clone(), waker(&self.ctx))
         };
+        self.replace_attach(link);
+    }
+
+    #[cfg(feature = "hub")]
+    fn replace_attach(&mut self, mut link: HubAttach) {
+        let Some(h) = &mut self.hub else { return };
+        h.wake_candidate = None;
+        // The same hub on this device: its Teams consent carries over (P726).
+        if let Ok(old) = h.attach.lock() {
+            link.inherit_consent(&old);
+        }
         let attach = Arc::new(Mutex::new(link));
         self.client.rebind(Box::new(SharedAttach(attach.clone())));
         h.attach = attach;
         h.prefs_loaded = false;
         h.prefs_asked = false;
-        self.browsers.reset();
-        self.preview_ui = Default::default();
+        self.browsers.reattach();
+        self.preview_ui.reattach();
         self.browser_agent = Default::default();
     }
 
@@ -3328,8 +3504,13 @@ impl HirdApp {
         };
         self.hub = Some(conn);
         self.ssh = Box::new(backend);
-        self.browsers.reset();
-        self.preview_ui = Default::default();
+        if reconnecting {
+            self.browsers.reattach();
+            self.preview_ui.reattach();
+        } else {
+            self.browsers.reset();
+            self.preview_ui = Default::default();
+        }
         self.browser_agent = Default::default();
         self.ui.composer_history_loading = None;
         self.ui.transfer_asked = false;
@@ -3448,7 +3629,35 @@ impl HirdApp {
         if let Some(d) = unanswered.filter(|d| *d < CHECKING_AFTER) {
             self.ctx.request_repaint_after(CHECKING_AFTER - d);
         }
-        self.client.set_link_checking(status == LinkStatus::Connected && unanswered.is_some_and(|d| d >= CHECKING_AFTER));
+        if status == LinkStatus::Connected {
+            self.client.set_link_checking(unanswered.is_some_and(|d| d >= CHECKING_AFTER));
+        }
+        // Give a healthy path the first second exclusively. After that a
+        // second TCP path can prove itself, without shortening P700's grace
+        // when the whole VPN is down. At most one attempt per wake probe.
+        if status != LinkStatus::Connected || !h.attach.lock().is_ok_and(|a| a.waking()) {
+            h.wake_candidate = None;
+        } else if unanswered.is_some_and(|d| d >= CHECKING_AFTER)
+            && let Some(address) = &h.config.remote
+        {
+            let candidate = h.wake_candidate.get_or_insert_with(||
+                HubAttach::wake_candidate(address.clone(), waker(&self.ctx)));
+            if candidate.status() == LinkStatus::Connected
+                && let Some(age) = h.attach.lock().ok().and_then(|a| a.retire_for_wake())
+            {
+                if h.telemetry {
+                    h.events.push(hird_protocol::attach::DiagnosticEvent {
+                        at_ms: chrono::Utc::now().timestamp_millis(), kind: hird_protocol::attach::DiagnosticKind::Retry,
+                        value: age.as_millis() as i64, detail: 1,
+                    });
+                }
+                h.lost_since = Some(std::time::Instant::now());
+                self.ui.composer_history_loading = None;
+                let winner = h.wake_candidate.take().unwrap();
+                self.replace_attach(winner);
+                return;
+            }
+        }
         if let Some(d) = &mut self.desk_hubs {
             if let Some(build) = self.client.state.hub.build.as_deref() {
                 d.saved.record_build(&d.saved.current().key(), build);
@@ -3538,6 +3747,16 @@ impl HirdApp {
         // changes network. Attach again, waiting longer after each failure, as a local window's
         // hub supervisor would; nothing that was in flight is re-sent (operation ids decide).
         if h.config.is_remote() {
+            use hird_protocol::attach::DiagnosticKind;
+            let previously_enabled = h.telemetry;
+            if let Some(enabled) = self.client.state.hub.diagnostic_telemetry {
+                h.telemetry = enabled;
+                if !enabled { h.events.clear(); }
+            }
+            if let Ok(link) = h.attach.lock() {
+                link.phone_link(h.mobile_vpn && self.client.state.hub.attached, h.telemetry, &mut h.events);
+            }
+            if h.events.len() > 32 { h.events.drain(..h.events.len() - 32); }
             let lost = matches!(status, LinkStatus::Closed | LinkStatus::Failed(_));
             // A refused hello (this phone is older than the hub) is final. A hub older than the
             // phone is attached again after a drop: the phone must reach it to ask for its own
@@ -3545,10 +3764,24 @@ impl HirdApp {
             let refused = matches!(self.client.state.hub.outcome, HelloOutcome::WindowOutdated { .. });
             if status == LinkStatus::Connected {
                 h.next_reattach = None;
-                h.reattach_delay = REATTACH_FIRST;
-                h.lost_since = None;
-            } else if lost && !refused {
-                let since = *h.lost_since.get_or_insert_with(std::time::Instant::now);
+                if self.client.state.hub.attached {
+                    if !previously_enabled || !h.established || h.lost_since.is_some() {
+                        h.record(DiagnosticKind::Attached, h.lost_since.map_or(std::time::Duration::ZERO, |i| i.elapsed()));
+                    }
+                    h.established = true;
+                    h.reattach_delay = REATTACH_FIRST;
+                    h.lost_since = None;
+                }
+            }
+            if lost && !refused {
+                h.lost_since.get_or_insert_with(std::time::Instant::now);
+            }
+            if let Some(since) = h.lost_since {
+                let remaining = QUIET_RECONNECT.saturating_sub(since.elapsed());
+                self.client.state.hub.offer_recovery = !h.established || remaining.is_zero();
+                if !self.client.state.hub.offer_recovery { self.ctx.request_repaint_after(remaining); }
+            }
+            if lost && !refused && let Some(since) = h.lost_since {
                 if self.desk_hubs.as_ref().is_some_and(DeskHubs::on_moved_hub) && since.elapsed() < RECLAIM_AFTER {
                     // Start the hub here again is offered once it has not answered for a while.
                     self.ctx.request_repaint_after(RECLAIM_AFTER - since.elapsed());
@@ -3562,13 +3795,16 @@ impl HirdApp {
                 match h.next_reattach {
                     Some(at) if now >= at => {
                         h.next_reattach = None;
-                        let settling = h.network_changed_at.is_some_and(|at| at.elapsed() < NETWORK_SETTLE);
+                        // A radio handoff may leave Android's default VPN and transports unchanged.
+                        let settling = h.network_changed_at.is_some_and(|at| at.elapsed() < NETWORK_SETTLE)
+                            || (h.established && h.mobile_vpn && since.elapsed() < NETWORK_SETTLE);
                         h.reattach_delay = (h.reattach_delay * 2).min(if settling { REATTACH_SETTLING_MAX } else { REATTACH_MAX });
                         self.start_reattach();
                         return;
                     }
                     Some(at) => self.ctx.request_repaint_after(at - now),
                     None => {
+                        h.record(DiagnosticKind::Retry, h.reattach_delay);
                         self.client.connection_lost();
                         self.ui.composer_history_loading = None;
                         h.next_reattach = Some(now + h.reattach_delay);
@@ -3598,8 +3834,8 @@ impl HirdApp {
                     let attach = Arc::new(Mutex::new(HubAttach::restart(h.config.clone(), waker(&self.ctx))));
                     h.attach = attach.clone();
                     h.restarted = true;
-                    self.browsers.reset();
-                    self.preview_ui = Default::default();
+                    self.browsers.reattach();
+                    self.preview_ui.reattach();
                     self.browser_agent = Default::default();
                     self.client.expect_hub(h.config.expected_hub_id.clone());
                     self.client.rebind(Box::new(SharedAttach(attach)));
@@ -3779,6 +4015,12 @@ impl HirdApp {
     }
 
     pub(crate) fn open_composer(&self) -> Option<DraftRef> {
+        if self.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops
+            && (!self.ui.desktop.chat_shown || self.client.desktops.thread().is_none()
+                || (self.client.desktops.keyboard && self.ui.platform != hird_core::input::Platform::Android))
+        {
+            return None;
+        }
         match &self.client.state.selection {
             hird_core::state::Selection::Thread(k) if self.client.state.may_act(k) && !self.ui.settings => Some(DraftRef::Thread(k.clone())),
             hird_core::state::Selection::NewThread(id) if !self.ui.settings => Some(DraftRef::New(*id)),
@@ -4091,6 +4333,12 @@ impl HirdApp {
                 self.ui.inbox_dialog = Some((loc.target, loc.request_id));
             } else {
             let worker = ThreadKey::new(loc.target, loc.thread_id);
+            if loc.request_id.as_str().is_empty() {
+                // A thread with no request ("Tell me when it finishes", P629): open it.
+                self.open(&worker, None);
+                self.client.browser_interaction(Some(&worker));
+                if !self.browsers.chat_visible(&worker) { self.browsers.select_chat(&worker); }
+            } else {
             let copy = self.client.state.selected_thread().and_then(|ancestor| {
                 hird_core::copies::copies(&self.client.state, ancestor).into_iter()
                     .find(|copy| copy.open && copy.worker == worker && copy.request == loc.request_id)
@@ -4110,6 +4358,7 @@ impl HirdApp {
             self.ui.scroll_to = Some(focus.clone());
             self.ui.focus_card = Some(focus);
             if !self.browsers.chat_visible(&key) { self.browsers.select_chat(&key); }
+            }
             }
             self.shell.hidden = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -4197,9 +4446,10 @@ impl HirdApp {
         // The tray (D127): show and quit requests, close-to-tray, the needs-you badge. This
         // runs while the window is hidden too (eframe calls only `logic` then).
         let state = &self.client.state;
+        let desktop_needs = self.client.desktops.needs().count();
         self.shell.upkeep(ctx, self.ui.tray_on_close, || {
             let map = AttentionMap::compute(state);
-            hird_core::sidebar::needs_you(state, &map, now).len()
+            hird_core::sidebar::needs_you(state, &map, now).len() + desktop_needs
         });
     }
 }
@@ -4226,14 +4476,16 @@ impl eframe::App for HirdApp {
         }
         #[cfg(all(windows, feature = "renderer-benchmark"))]
         crate::renderer_benchmark::input(self, _ctx, raw);
-        for e in &mut raw.events {
-            if let egui::Event::Key { key, pressed: true, modifiers, .. } = e {
-                let copy = (modifiers.command_only() && *key == Key::C) || *key == Key::Copy || (cfg!(windows) && modifiers.ctrl && *key == Key::Insert);
-                let cut = (modifiers.command_only() && *key == Key::X) || *key == Key::Cut || (cfg!(windows) && modifiers.shift && *key == Key::Delete);
-                if copy {
-                    *e = egui::Event::Copy;
-                } else if cut {
-                    *e = egui::Event::Cut;
+        if !self.client.desktops.keyboard {
+            for e in &mut raw.events {
+                if let egui::Event::Key { key, pressed: true, modifiers, .. } = e {
+                    let copy = (modifiers.command_only() && *key == Key::C) || *key == Key::Copy || (cfg!(windows) && modifiers.ctrl && *key == Key::Insert);
+                    let cut = (modifiers.command_only() && *key == Key::X) || *key == Key::Cut || (cfg!(windows) && modifiers.shift && *key == Key::Delete);
+                    if copy {
+                        *e = egui::Event::Copy;
+                    } else if cut {
+                        *e = egui::Event::Cut;
+                    }
                 }
             }
         }
@@ -4279,7 +4531,12 @@ impl eframe::App for HirdApp {
         if let Some(at)=self.project_icons.preview.as_ref().and_then(|p|p.expires_at).filter(|at|*at>std::time::Instant::now()) {
             ctx.request_repaint_after(at.saturating_duration_since(std::time::Instant::now()));
         }
-        if self.shell.hidden || !ctx.input(|i| i.focused) || ctx.input(|i| i.viewport().minimized == Some(true)) {
+        let hidden = self.shell.hidden || ctx.input(|i| i.viewport().minimized == Some(true));
+        if hidden {
+            crate::desktop_ui::suspend(self);
+        }
+        if hidden || !ctx.input(|i| i.focused) {
+            self.client.desktop_release();
             self.client.set_visible_requests(Vec::new());
         }
         let repaint = ctx.clone();
@@ -4287,11 +4544,12 @@ impl eframe::App for HirdApp {
         self.browsers.set_file_wake(move || file_repaint.request_repaint());
         self.browsers.check_runtime(move || repaint.request_repaint());
         self.browsers.poll_runtime();
-        let visible = self.client.state.selected_thread().filter(|_| !self.ui.settings && !self.shell.hidden && ctx.input(|i| i.viewport().visible() != Some(false))).cloned();
+        let visible = self.client.state.selected_thread().filter(|_| self.ui.sidebar_tab != hird_core::schedules::SidebarTab::Desktops && !self.ui.settings && !self.shell.hidden && ctx.input(|i| i.viewport().visible() != Some(false))).cloned();
         if let Some(delay) = self.browsers.tick(&mut self.client, visible.as_ref(), std::time::Instant::now()) {
             ctx.request_repaint_after(delay);
         }
         self.preview_ui.sync(&self.browsers, visible.as_ref());
+        crate::preview_ui::target::upkeep(self, visible.as_ref());
         // Agent browser calls (docs/11-preview.md#agents), on the calling thread's tabs.
         #[cfg(feature = "preview")]
         {
@@ -4401,14 +4659,17 @@ impl HirdApp {
             crate::sidebar::fit_drawer(self, &ctx, window.width());
         }
         crate::preview_ui::fit_window(&ctx, self, window.width());
+        crate::desktop_ui::prepare(self, &ctx);
         // The keyboard gate: while a dialog is open, nothing but the dialog gets the keyboard.
         crate::ux_dialog::hold_keys(&ctx, &self.requested_dialogs());
         crate::ux_side::note_input(&ctx);
         let mut actions = Vec::new();
         // The Ultrafast consent is on the dialog host, which owns its keys.
         if !self.startup_input_blocked() && !self.images.is_open() {
-            self.keyboard(&ctx);
-            self.run_shortcuts(&ctx, &mut actions);
+            if !self.client.desktops.keyboard {
+                self.keyboard(&ctx);
+                self.run_shortcuts(&ctx, &mut actions);
+            }
             crate::preview_ui::fit_window(&ctx, self, window.width());
             // A shortcut may have brought a dialog on screen (a terminal panel whose paste is
             // pending): from here the rest of the input is that dialog's.
@@ -4423,7 +4684,8 @@ impl HirdApp {
         if !self.startup_stale() { self.poll_local_update(); }
         let update_caption = self.updater.caption();
         let caption = crate::titlebar::layout(window, self, update_caption.is_some());
-        crate::titlebar::drag_area(ui, window, &caption);
+        let desktop_full = self.ui.desktop.layout.full;
+        if !desktop_full { crate::titlebar::drag_area(ui, window, &caption); }
         let surface = self.surface();
         let rest = egui::Rect::from_min_max(egui::pos2(window.left(), (window.top() + caption.height).min(window.bottom())), window.max);
         let mut card_update = None;
@@ -4479,9 +4741,11 @@ impl HirdApp {
             crate::shell::window_error_notice(&ctx, self, window, &mut actions);
         }
         crate::input_queue::notice(&ctx, &p);
-        if !self.startup_stale() { crate::titlebar::panes(ui, window, &caption, self); }
-        crate::titlebar::buttons(ui, window, &caption, &p);
-        let update_action = if self.startup_input_blocked() { None } else {
+        if !desktop_full {
+            if !self.startup_stale() && self.ui.sidebar_tab != hird_core::schedules::SidebarTab::Desktops { crate::titlebar::panes(ui, window, &caption, self); }
+            crate::titlebar::buttons(ui, window, &caption, &p);
+        }
+        let update_action = if desktop_full || self.startup_input_blocked() { None } else {
             update_caption.and_then(|item| crate::titlebar::update(ui, window, &caption, &p, item)).or(card_update)
         };
         match update_action {
@@ -5904,8 +6168,9 @@ pub(crate) mod tests {
                 terminal: true,
                 budget_time_limit: false,
                 project_clone: false,
-                worktrees: false,
-                worktree_base: false,
+                worktrees: false, target_browser: false, target_browser_suggest: false,
+                worktree_base: false, schedules: false, schedule_forge_events: false,
+            remote_desktop: false,
                 terminal_unavailable_reason: None,
             });
         }
@@ -8261,6 +8526,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn narrow_drawer_conversation_hit_opens_its_thread() {
+        crate::anchors::enable(true);
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.ui.layout_size = Some(egui::vec2(999.0, 600.0));
+        shell_draw_fixture(&mut app, &ctx);
+        shell_press_anchor(&mut app, &ctx, "sidebar.bar.search");
+        keys(&ctx, &mut app, vec![egui::Event::Text("auth".into())]);
+        shell_draw_fixture(&mut app, &ctx);
+        let hit = threads::search();
+        shell_press_anchor(&mut app, &ctx, &format!("sidebar.conversation.{hit}"));
+        assert_eq!(app.client.state.selected_thread(), Some(&hit));
+        assert!(app.ui.sidebar_drawer.is_none());
+    }
+
+    #[test]
     fn narrow_drawer_filter_opens_the_exact_matching_thread() {
         crate::anchors::enable(true);
         let ctx = egui::Context::default();
@@ -8290,6 +8571,7 @@ pub(crate) mod tests {
             (false, "close", egui::ViewportCommand::Close),
         ] {
             let ctx = egui::Context::default();
+            crate::titlebar::set_compositor_managed(&ctx, false);
             let mut app = demo_app(&ctx);
             crate::screenshot::setup(&mut app, "narrow-360-update");
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 600.0));
@@ -8314,6 +8596,7 @@ pub(crate) mod tests {
     fn narrow_caption_actions_keep_their_hits_across_update_states_and_widths() {
         crate::anchors::enable(true);
         let ctx = egui::Context::default();
+        crate::titlebar::set_compositor_managed(&ctx, false);
         let mut app = demo_app(&ctx);
         for size in [360.0, 540.0, 720.0, 959.0, 960.0, 999.0, 1000.0, 1280.0] {
             let mut slot = None;
@@ -8397,7 +8680,7 @@ pub(crate) mod tests {
         let draft = app.client.state.new_threads[0].id;
         let project = Project {
             id: format!("{}/{name}", key.target), wire_id: name.into(), name: "Move fixture".into(),
-            target: key.target.clone(), folder: target_folder.into(), discovery: None, change_folder_supported: false, folder_missing:None,
+            target: key.target.clone(), folder: target_folder.into(), discovery: None, change_folder_supported: false, folder_missing:None, default_tier: None,
             repo: Some(RepoLocation { repo: repo.clone(), relative: "services".into(), checkout: Some("main".into()), root: initial.into() }),
         };
         app.client.state.projects.push(project.clone());
@@ -8626,6 +8909,7 @@ pub(crate) mod tests {
             ("feedback-960-dock", egui::vec2(960.0, 600.0), None),
         ] {
             let ctx = egui::Context::default();
+            crate::titlebar::set_compositor_managed(&ctx, false);
             let mut app = demo_app(&ctx);
             crate::screenshot::setup(&mut app, scene);
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
@@ -9906,8 +10190,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn compositor_managed_caption_keeps_update_without_window_buttons_or_drag() {
+        crate::anchors::enable(true);
+        let ctx = egui::Context::default();
+        crate::titlebar::set_compositor_managed(&ctx, true);
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "narrow-1400x900-update");
+        shell_draw_fixture(&mut app, &ctx);
+        let anchors = crate::anchors::snapshot(&ctx);
+        for id in ["titlebar.close", "titlebar.maximize", "titlebar.minimize"] {
+            assert!(!anchors.contains_key(id), "{id}");
+        }
+        assert_eq!(anchors["titlebar.update"].hit.unwrap().right(), 1400.0 - 8.0);
+        assert!(!drag_starts_window_move(&ctx, &mut app, egui::pos2(1000.0, 20.0)));
+    }
+
+    #[test]
     fn the_title_row_drags_the_window_but_not_from_its_controls() {
         let ctx = egui::Context::default();
+        crate::titlebar::set_compositor_managed(&ctx, false);
         let mut app = demo_app(&ctx);
         app.apply(vec![Action::Open(threads::billing())]);
         for _ in 0..3 {
@@ -9936,6 +10237,29 @@ pub(crate) mod tests {
         let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
         input
+    }
+
+    #[test]
+    fn opening_a_finished_thread_from_its_notification_shows_a_hidden_window_on_that_thread() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.shell.fake_tray = true;
+        full_pass(&ctx, &mut app, close_request());
+        assert!(app.shell.hidden);
+        // "Tell me when it finishes" (P629): the hub's Open names the thread and no request.
+        let key = hird_core::demo::threads::handshake();
+        app.client.notification_open.push_back(hird_protocol::attach::NotificationOpen {
+            location: hird_protocol::attach::RequestLocation {
+                target: key.target.clone(), thread_id: key.thread.clone(), request_id: hird_protocol::RequestId::new(""),
+            },
+            item_id: hird_protocol::ItemId::new(""),
+            error: None,
+        });
+        let cmds = full_pass(&ctx, &mut app, egui::RawInput::default());
+        assert!(cmds.contains(&egui::ViewportCommand::Visible(true)) && cmds.contains(&egui::ViewportCommand::Focus), "{cmds:?}");
+        assert!(!app.shell.hidden);
+        assert_eq!(app.client.state.selected_thread(), Some(&key));
+        assert!(app.ui.focus_card.is_none(), "no request card to focus");
     }
 
     #[test]
@@ -10972,6 +11296,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn conversation_hits_follow_titles_in_keyboard_order_and_open_with_enter() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.ui.search = "auth".into();
+        keys(&ctx, &mut app, vec![]);
+        let order = crate::commander::sidebar_order(&app);
+        assert_eq!(order, [threads::orchestrator(), threads::search(), threads::billing()]);
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("conversation-hit", threads::billing()))));
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(app.client.state.selected_thread(), Some(&threads::billing()));
+    }
+
+    #[test]
     fn unresolved_worker_fold_counts_and_reveals_muted_and_archived_rows() {
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
@@ -11003,6 +11340,8 @@ pub(crate) mod tests {
         click_at(&ctx, &mut app, at, egui::PointerButton::Primary, Modifiers::NONE);
         keys(&ctx, &mut app, vec![]);
         assert!(workers.iter().all(|worker| !app.ui.list_order.contains(worker)));
+        // Exercise the local filter against the modified worker summaries.
+        app.demo = None;
         app.ui.search = "Clean up the CI job".into();
         keys(&ctx, &mut app, vec![]);
         assert_eq!(app.ui.list_order, [threads::ci()]);

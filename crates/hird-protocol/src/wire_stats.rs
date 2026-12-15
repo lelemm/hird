@@ -27,7 +27,7 @@ impl WireStats {
     pub fn snapshot(&self, limit: usize) -> Value {
         let side = |inbound: bool| {
             let mut rows: Vec<_> = self.by_key.iter().filter(|((dir, _), _)| *dir == inbound).collect();
-            rows.sort_by(|a, b| b.1.1.cmp(&a.1.1));
+            rows.sort_by_key(|(_, (_, bytes))| std::cmp::Reverse(*bytes));
             rows.into_iter().take(limit).map(|((_, key), (frames, bytes))| json!({ "key": key, "frames": frames, "bytes": bytes })).collect::<Vec<_>>()
         };
         json!({ "in": side(true), "out": side(false) })

@@ -39,9 +39,14 @@ import java.util.concurrent.ConcurrentHashMap
  */
 enum class YIcon(val path: String, val filled: Boolean = false, val glyph: String? = null) {
     Back("M19 12H5 M12 19l-7-7 7-7", glyph = "back"),
+    /** The short layout's thread-list drawer (P626). */
+    Menu("M4 6h16 M4 12h16 M4 18h16"),
+    /** The composer's folded controls (P626). */
+    Controls("M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6"),
     Search("M11 3a8 8 0 1 0 0 16a8 8 0 1 0 0-16z M21 21l-4.3-4.3", glyph = "search"),
     Sort("M21 16l-4 4-4-4 M17 20V4 M3 8l4-4 4 4 M7 4v16", glyph = "order"),
     Plus("M5 12h14 M12 5v14", glyph = "add"),
+    MailRead("M21 8.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8.5l9-5.5 9 5.5z M3 8.5l9 5.5 9-5.5", glyph = "mail-read"),
     Command("M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3", glyph = "commander"),
     More("M12 5.5a.5.5 0 1 0 0 .01 M12 12a.5.5 0 1 0 0 .01 M12 18.5a.5.5 0 1 0 0 .01", glyph = "more-vertical"),
     Settings("M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z", glyph = "gear"),

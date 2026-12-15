@@ -1,6 +1,8 @@
 package dev.hird.android.ui.transcript
 
 import dev.hird.android.core.FrameJson
+import dev.hird.android.ui.activityCanExpand
+import dev.hird.android.ui.groupTurnDiffs
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -11,6 +13,23 @@ import org.junit.Test
 import java.nio.file.Files
 
 private fun obj(s: String): JsonObject = FrameJson.parseToJsonElement(s).jsonObject
+
+class TurnDiffTest {
+    @Test
+    fun onlyOpenSummariesCollectTheirOwnFilesInEditOrder() {
+        val first = obj("""{"id":"edit","turnId":"a","activityToggle":{"id":"toggleFile:0"}}""")
+        val second = obj("""{"id":"~file:1:edit","turnId":"a","activityToggle":{"id":"toggleFile:1"}}""")
+        val command = obj("""{"id":"cmd","turnId":"a","activityToggle":{"id":"toggleActivity"}}""")
+        val answer = obj("""{"id":"reply","turnId":"a","kind":"agent"}""")
+        val summary = obj("""{"kind":"changes","turnId":"a","groupOpen":true}""")
+        val other = obj("""{"id":"other","turnId":"b","activityToggle":{"id":"toggleFile:0"}}""")
+        val closed = obj("""{"kind":"changes","turnId":"b","groupOpen":false}""")
+        val rows = listOf(first, command, second, answer, summary, other, closed)
+        assertEquals(listOf(command, answer, summary, first, second, other, closed), groupTurnDiffs(rows))
+        val withoutSummary = rows - summary
+        assertEquals(withoutSummary, groupTurnDiffs(withoutSummary))
+    }
+}
 
 class AnchorTest {
     @Test
@@ -149,5 +168,18 @@ class HeaderBudgetTest {
         assertEquals("x", budgetReason(obj("""{"budget":false,"budgetReason":"x"}""")))
         assertEquals("41 of 100 turns used", budgetReason(obj("""{"budget":true,"budgetReason":"41 of 100 turns used"}""")))
         assertEquals("Agent budget reached", budgetReason(obj("""{"budget":true,"budgetReason":null}""")))
+    }
+}
+
+class ActivityExpandTest {
+    @Test
+    fun toolAndCallRowsOpenOnlyThroughTheControllersToggle() {
+        // A command with empty output: the body would only say **Success**.
+        assertFalse(activityCanExpand(obj("""{"kind":"tool","parts":[{"kind":"text","text":"Success"}]}""")))
+        // An agent call whose heading and peer only repeat the row.
+        assertFalse(activityCanExpand(obj("""{"kind":"call","heading":"Will tell","pills":[{"id":"openCall:0"}]}""")))
+        assertTrue(activityCanExpand(obj("""{"kind":"tool","activityToggle":{"id":"toggleActivity","enabled":true},"parts":[{"kind":"code","text":"x"}]}""")))
+        assertTrue(activityCanExpand(obj("""{"kind":"activity","detail":"Plan steps"}""")))
+        assertFalse(activityCanExpand(obj("""{"kind":"activity","alwaysExpanded":true,"detail":"A thought"}""")))
     }
 }

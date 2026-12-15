@@ -80,7 +80,7 @@ fn enabled_fixture(app: &mut HirdApp, cmd: Cmd) -> ThreadKey {
             app.ui.focus_card = None;
             app.ui.scroll_to = None;
         }
-        Cmd::NextUnseen => {
+        Cmd::NextUnseen | Cmd::MarkAllRead => {
             app.client.state.view.insert(threads::notes(), ViewPref { unseen: true, ..Default::default() });
         }
         Cmd::Back | Cmd::Forward | Cmd::History => {
@@ -128,6 +128,14 @@ fn enabled_fixture(app: &mut HirdApp, cmd: Cmd) -> ThreadKey {
                 app.browsers.terms.panel_select(&key, first);
             }
         }
+        Cmd::BrowserOnMachine => {
+            // The demo target lists a paired Edge profile once its daemon says it can.
+            let t = app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target).unwrap();
+            let mut d = t.entry.state.daemon.clone().unwrap_or_else(|| serde_json::from_value(serde_json::json!({
+                "build": "test", "older": false, "schemaHashMatches": true })).unwrap());
+            d.target_browser = true;
+            t.entry.state.daemon = Some(d);
+        }
         Cmd::Paste => {
             #[cfg(feature = "desktop")]
             { app.files.test_clipboard_image = Some((1, 1, vec![200, 60, 50, 255])); }
@@ -151,6 +159,8 @@ fn has_effect(app: &HirdApp, cmd: Cmd, key: &ThreadKey, actions: &[Action], out:
     match cmd {
         Cmd::Commander => app.ui.commander.as_ref().is_some_and(|p| p.query.is_empty()),
         Cmd::SearchThreads => app.ui.focus_search,
+        Cmd::GoToSchedules => app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Schedules,
+        Cmd::GoToDesktops => app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops,
         Cmd::NeedsNext => matches!(actions, [Action::NeedsNext, Action::TypeHere]),
         Cmd::JumpToBottom => app.ui.scroll_end,
         Cmd::PrevMessage | Cmd::NextMessage => {
@@ -182,6 +192,7 @@ fn has_effect(app: &HirdApp, cmd: Cmd, key: &ThreadKey, actions: &[Action], out:
         Cmd::ContinueBudget => matches!(actions, [Action::ContinueBudget(k)] if k == &key.address()),
         Cmd::ArchiveSelected => matches!(actions, [Action::OpenBulkArchive(keys)] if keys == std::slice::from_ref(key)),
         Cmd::MuteSelected => matches!(actions, [Action::OpenBulkMute(keys)] if keys == std::slice::from_ref(key)),
+        Cmd::MarkAllRead => matches!(actions, [Action::MarkRead(keys)] if keys == &[threads::notes()]),
         Cmd::ClearSelection => matches!(actions, [Action::ClearSelection]),
         Cmd::FocusComposer => app.ui.focus_composer,
         Cmd::Send => matches!(actions, [Action::Send(k)] if k == key),
@@ -244,6 +255,13 @@ fn commander_catalogue_activates_every_enabled_command_by_keyboard_and_pointer()
                 let ctx = egui::Context::default();
                 let mut app = crate::app::tests::demo_app(&ctx);
                 let key = enabled_fixture(&mut app, def.cmd);
+                if def.cmd == Cmd::BrowserOnMachine {
+                    assert!(!app.client.state.target_browser.lists.contains_key(&key.target));
+                    app.ui.commander = Some(CommanderUi::at(None, None));
+                    frame(&mut app, &ctx, vec![], &mut Vec::new());
+                    app.demo.as_ref().unwrap().drain();
+                    app.pump_demo();
+                }
                 let mut palette = CommanderUi::at(None, None);
                 if matches!(def.cmd, Cmd::AllowOnce | Cmd::AllowSession | Cmd::Deny) {
                     palette.card = Some((key.clone(), "f5".into()));
@@ -290,4 +308,24 @@ fn commander_catalogue_activates_every_enabled_command_by_keyboard_and_pointer()
         }
     }
     assert!(failures.is_empty(), "failed activations (command, pointer): {failures:?}");
+}
+
+#[test]
+fn go_to_schedules_opens_the_drawer_when_a_narrow_window_forces_the_strip() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    // Wide enough sidebar state says "expanded", but the window forces the strip.
+    app.ui.sidebar.collapsed = false;
+    app.ui.layout_size = Some(vec2(hird_core::design::shell::SIDEBAR_INLINE_FROM - 1.0, 600.0));
+    let mut actions = Vec::new();
+    run(&mut app, &ctx, Cmd::GoToSchedules, None, false, &mut actions);
+    assert_eq!(app.ui.sidebar_tab, hird_core::schedules::SidebarTab::Schedules);
+    assert!(app.ui.sidebar_drawer.is_some(), "the drawer shows the Schedules tab");
+    // A wide window shows the inline sidebar and opens no drawer.
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.sidebar.collapsed = true;
+    app.ui.layout_size = Some(vec2(hird_core::design::shell::SIDEBAR_INLINE_FROM + 200.0, 800.0));
+    run(&mut app, &ctx, Cmd::GoToSchedules, None, false, &mut actions);
+    assert!(!app.ui.sidebar.collapsed);
+    assert!(app.ui.sidebar_drawer.is_none());
 }

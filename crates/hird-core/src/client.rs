@@ -87,6 +87,8 @@ pub mod hub_names {
     pub const PROVIDERS_CHANGED: &str = "hub/providers/changed";
     /// Find threads by id or fuzzy title across every cached target.
     pub const THREADS_FIND: &str = "hub/threads/find";
+    /// One target's page of conversation matches.
+    pub const THREADS_FIND_TEXT: &str = "hub/threads/findText";
     // SSH setup, verify, and revoke (`hird_hub::protocol::names::SSH_*`).
     /// Contact the server and read its host key.
     pub const SSH_REACH: &str = "hub/ssh/reach";
@@ -119,6 +121,9 @@ pub mod hub_names {
 /// What an outstanding request was for.
 #[derive(Clone, Debug, PartialEq)]
 enum Call {
+    Desktop(desktops::Request, u64),
+    /// The browser on the target (P638).
+    TargetBrowser(target_browser::TbCall),
     /// `hub/inbox/list` (P418).
     Inboxes,
     /// An import through the hub (P445, `client/imports.rs`): a theme; a font's blob begun,
@@ -166,6 +171,13 @@ enum Call {
     /// `turn/start` or `turn/steer` of the composer's message; `op` is its echo (D165).
     TurnStart { key: ThreadKey, draft: Draft, op: OpId },
     ThreadStart { draft: NewThreadDraft },
+    /// `schedule/list` of a target (P627).
+    ScheduleList(TargetId),
+    /// `schedule/save` of a schedule draft.
+    /// `edited`: this settles an uncertain earlier save; the draft as edited is saved after it.
+    ScheduleSave { draft: u64, target: TargetId, edited: bool },
+    /// **Run now**, **Pause** / **Resume**, **Delete**.
+    ScheduleAction { key: crate::schedules::ScheduleKey, action: ScheduleAction },
     Fork { target: TargetId },
     /// `thread/delete`.
     Delete(ThreadKey),
@@ -192,6 +204,10 @@ enum Call {
     InstanceChanged(TargetId),
     /// A harness-home change (P300); a `store_change` refusal asks the user.
     InstanceHome { target: TargetId, instance: InstanceId, home: Option<String> },
+    /// `providerInstance/maintain` (P633): an update or a restart unconfirmed asks the user.
+    Maintain { target: TargetId, instance: InstanceId, action: hird_protocol::MaintenanceAction },
+    /// `providerInstance/signInCode` (P633).
+    SignInCode { target: TargetId, instance: InstanceId },
     FsList { target: TargetId, path: String },
     /// `skills/list` for a composer's scope.
     Skills(crate::skills::SkillScopeKey),
@@ -219,6 +235,7 @@ enum Call {
     /// `worktree/branches` for the New worktree dialog of `draft` (P613).
     WorktreeBranches { draft: u64, project: String },
     Find { query: String },
+    FindText { target: TargetId, id: RpcId, more: bool },
     SidebarOlder(OlderScope),
     Shutdown,
     /// `hub/update/request` (frozen): update the hub's computer to this build.
@@ -304,6 +321,8 @@ impl Call {
 }
 
 mod btw;
+/// Per-target conversation search.
+pub mod text_find;
 pub use btw::BtwSession;
 mod forge;
 mod imports;
@@ -315,7 +334,11 @@ mod inbox;
 mod limits;
 mod queue;
 mod running_commands;
+mod schedules;
+mod desktops;
+pub use schedules::ScheduleAction;
 mod ssh;
+mod target_browser;
 mod uploads;
 mod wsl;
 
@@ -424,6 +447,7 @@ fn control_timing_waits_for_matching_event_and_frame() {
 
 /// The window's attach-protocol client.
 pub struct Client {
+    pub desktops: crate::desktops::Desktops,
     load: WindowLoad,
     message_device: Option<hird_protocol::MessageDevice>,
     /// Asked of the hub in `hub/hello`: how long it may hold streamed text (P617).
@@ -498,6 +522,9 @@ pub struct Client {
     showing: Option<Vec<ThreadKey>>,
     visible_requests: Option<Vec<attach::RequestLocation>>,
     pub notification_open: std::collections::VecDeque<attach::NotificationOpen>,
+    /// Threads the user asked about that finished (P629, `hub/notifications/finished`), newest
+    /// last. Only a client subscribed to the request feed receives them.
+    pub finished: std::collections::VecDeque<attach::FinishedNotice>,
     /// Subscribe to the request feed on every attach (`subscribe_request_feed`).
     request_feed: bool,
     /// Preview proxy, forward and discovery results for the window.
@@ -517,6 +544,8 @@ pub struct Client {
     compact_audio: bool,
     /// Sends whose `op/settle` was asked on this connection (P618).
     settling: std::collections::HashSet<OpId>,
+    /// Fresh Queue clicks during a reattach. No request has left this window.
+    unsent: HashMap<ThreadKey, (Value, Call)>,
     /// The running voice call (docs/plan/voice-call.md), and the last one's end until taken.
     voice_call: Option<crate::voice_call::VoiceCall>,
     resumable_calls: HashMap<ThreadKey, (String, bool)>,
@@ -653,6 +682,7 @@ impl Client {
             showing: None,
             visible_requests: None,
             notification_open: Default::default(),
+            finished: Default::default(),
             request_feed: false,
             project_icon_replies: Vec::new(),
             btw: HashMap::new(),
@@ -670,11 +700,13 @@ impl Client {
             dictation_outcome: None,
             compact_audio: false,
             settling: Default::default(),
+            unsent: HashMap::new(),
             voice_call: None,
             resumable_calls: HashMap::new(),
             incoming_agent_call: None,
             voice_call_outcome: None,
             tunnel_streams: Default::default(),
+            desktops: Default::default(),
             tunnel_data: Vec::new(),
             terminal_data: Vec::new(),
             tunnel_notes: Vec::new(),
@@ -727,6 +759,8 @@ impl Client {
     }
 
     fn hello(&mut self) {
+        let phone = cfg!(target_os = "android") || self.message_device.as_ref()
+            .is_some_and(|d| d.kind == hird_protocol::MessageClientKind::Android);
         let hello = attach::HelloParams {
             build: self.build.clone(),
             view_lease: (!self.run.is_empty()).then(|| self.run.clone()),
@@ -735,6 +769,8 @@ impl Client {
             packed_index: Some(true),
             background: self.background.then_some(true),
             request_feed_patches: Some(true),
+            activity_counts: phone.then_some(true),
+            connection_diagnostics: phone.then_some(true),
             // The transport (`HubClient`) adds the compression it can speak.
             compression: None,
             stream_coalesce_ms: self.stream_coalesce_ms,
@@ -753,19 +789,31 @@ impl Client {
     /// is, an attached window says it is checking the connection. The link is given up within
     /// seconds if nothing arrives ([`Client::connection_lost`] then says so instead).
     pub fn set_link_checking(&mut self, checking: bool) {
-        let checking = checking && self.state.hub.attached;
-        if checking == self.state.hub.link_checking { return; }
-        self.state.hub.link_checking = checking;
-        if checking {
-            self.condition_notice(NoticeCondition::HubLinkCheck, None, "Checking the connection to the hub…".into(), NoticeTone::Info);
-        } else {
-            self.clear_condition(&NoticeCondition::HubLinkCheck);
+        let was_checking = self.state.hub.link_checking;
+        self.state.hub.link_checking = checking && self.state.hub.attached;
+        if was_checking && !checking && self.state.hub.attached {
+            self.dispatch_unsent();
+        }
+    }
+
+    fn dispatch_unsent(&mut self) {
+        // Drain before handing off. A later loss makes the outcome
+        // uncertain and follows op/settle, never this path again.
+        for (key, (params, call)) in std::mem::take(&mut self.unsent) {
+            if self.state.target(&key.target).is_some_and(|t| t.connected()) && self.state.may_act(&key) {
+                self.routed(&key.target, m::TURN_START, params, call);
+            } else {
+                self.on_error(call, &ErrorObject::new(ErrorCode::TargetOffline, "The thread is unavailable after reconnecting."));
+            }
         }
     }
 
     /// Fail the old link's unanswered calls as uncertain while keeping the window's state.
     pub fn connection_lost(&mut self) {
-        self.set_link_checking(false);
+        self.stop_desktop_relay();
+        self.state.hub.diagnostic_request = None;
+        self.state.hub.diagnostic_telemetry = None;
+        self.state.hub.link_checking = false;
         self.load.stop.pending = None;
         self.load.approval.pending = None;
         for target in &mut self.state.targets {
@@ -777,6 +825,21 @@ impl Client {
         self.browser_input = None;
         self.browser_revocations.extend(self.browser_hosts.keys().cloned());
         self.browser_hosts.clear();
+        // Browser notifications are live only. Refresh once after reattaching, even if
+        // a query had no reply. Keep thread snapshots for the ended cast until refreshed.
+        let tb = &mut self.state.target_browser;
+        tb.lists.clear();
+        tb.asked_lists.clear();
+        tb.asked_threads.clear();
+        // Detaching makes the hub close these casts. Keep the last picture and the reason
+        // until Show again, but never flush input or an acknowledgement to the old id.
+        for cast in self.state.target_browser.casts.values_mut() {
+            cast.ended.get_or_insert_with(|| "The connection to the hub was lost.".into());
+            cast.input.clear();
+            cast.new_viewport = None;
+            cast.drawing = None;
+            cast.frame = None;
+        }
         self.state.hub.reconnecting = true;
         self.state.project_icons = None;
         self.state.hub.outcome = HelloOutcome::Pending;
@@ -786,9 +849,10 @@ impl Client {
         for record in &mut self.state.targets {
             record.commands_current = false;
         }
+        self.state.hub.activity = None;
         self.state.hub.request_feed = None;
+        self.finished.clear();
         self.state.hub.last_error = Some("connection lost".into());
-        self.condition_notice(NoticeCondition::HubLink, None, "Connection to the hub lost. Reconnecting…".into(), NoticeTone::Warning);
         if let Some(u) = self.state.hub.host_update.as_mut() {
             match u.phase {
                 // The installer stops the hub: the PC is updating, attach again.
@@ -811,7 +875,7 @@ impl Client {
         for (_, call) in std::mem::take(&mut self.pending) {
             if !matches!(call, Call::Hello) { self.on_error(call, &error); }
         }
-        self.voice_call_finish(Some(error.message));
+        self.voice_call_finish(Some("Lost the connection to HIRD. After reconnecting, open the thread to check whether you can resume the call.".into()));
         self.resumable_calls.clear();
         self.incoming_agent_call = None;
         self.last_user_activity = None;
@@ -823,6 +887,7 @@ impl Client {
         self.browser_calls.clear();
         self.theme_calls.clear();
         self.tunnel_streams.clear();
+        self.desktops = Default::default();
         self.tunnel_data.clear();
         self.tunnel_notes.clear();
         self.terminal_data.clear();
@@ -872,6 +937,7 @@ impl Client {
             self.load.pump_us += elapsed;
             self.load.max_pump_us = self.load.max_pump_us.max(elapsed);
         }
+        any |= self.poll_desktop_relay();
         let plans = self.pump_planning();
         self.pump_history_prefetch(std::time::Instant::now()) || any || plans
     }
@@ -1075,7 +1141,15 @@ impl Client {
 
     fn sort_data(&mut self) {
         while let Some((stream, bytes)) = self.link.poll_data() {
-            if self.tunnel_streams.contains(&stream) {
+            // The attach reader owns this range, even before open and after hide.
+            if stream.0 & attach::RELAY_STREAM_BIT != 0 {
+                continue;
+            }
+            if self.desktops.stream == Some(stream) {
+                self.desktops.frames.entry(stream).or_default().push_back(bytes);
+            } else if self.state.target_browser.casts.values().any(|c| c.pictures == Some(stream)) {
+                self.target_picture_data(stream, bytes);
+            } else if self.tunnel_streams.contains(&stream) {
                 self.tunnel_data.push((stream, bytes));
             } else {
                 self.terminal_data.push((stream, bytes));
@@ -1680,6 +1754,7 @@ impl Client {
 
     fn on_result(&mut self, call: Call, result: Value) {
         match call {
+            Call::TargetBrowser(c) => self.on_target_browser_result(c, result),
             Call::ProjectIcon(id) => self.project_icon_replies.push((id, Ok(result))),
             Call::ProjectIconStatus(id, op_id) => {
                 // Apply status on intake, not after pump: a progress notification following
@@ -1734,7 +1809,6 @@ impl Client {
                     return;
                 }
                 self.expected_hub_id = hello.hub_id.clone().filter(|id| !id.is_empty());
-                self.clear_condition(&NoticeCondition::HubLink);
                 self.state.hub.hub_kind = hello.hub_kind;
                 self.host_update_after_hello(&hello.build);
                 if hello.build != self.build {
@@ -1744,11 +1818,15 @@ impl Client {
                     self.state.hub.build = Some(hello.build);
                     return;
                 }
+                self.state.hub.offer_recovery = false;
                 let resumed = std::mem::take(&mut self.state.hub.reconnecting);
                 self.state.hub.attached = true;
+                self.state.hub.desktop_time_zone = hello.desktop_time_zone == Some(true);
                 self.state.hub.thread_family_retention = hello.thread_family_retention == Some(true);
                 self.state.hub.thread_family_delete = hello.thread_family_delete == Some(true);
                 self.state.hub.thread_wake = hello.thread_wake == Some(true);
+                self.state.hub.finish_notice = hello.finish_notice == Some(true);
+                self.state.hub.tailnet_machines = hello.tailnet_machines == Some(true);
                 self.state.hub.message_source = hello.message_source == Some(true);
                 // Only an unsettled result is reopened on attach. A settled one was shown to the
                 // window that ran it; reopening it on every attach showed it forever (owner, 2026-12-05).
@@ -1778,7 +1856,7 @@ impl Client {
                 // A new media peer needs an explicit resume; discover the hub's grace-period calls.
                 self.voice_call_finish(Some("The connection to HIRD was interrupted.".into()));
                 self.resumable_calls.clear();
-        self.incoming_agent_call = None;
+                self.incoming_agent_call = None;
                 self.request(attach::names::VOICE_CALL_LIST, json!({}), Call::Ignore);
                 // The hub tells the window its own client id ("answered by you").
                 if let Some(id) = hello.client_id {
@@ -1816,6 +1894,7 @@ impl Client {
                     self.load_target(&id);
                 }
                 if resumed {
+                    self.dispatch_unsent();
                     self.check_running_uploads();
                     let gone: Vec<_> = self.state.threads.keys().filter(|key| self.state.target(&key.target).is_none()).cloned().collect();
                     for key in gone {
@@ -1855,6 +1934,10 @@ impl Client {
             Call::InstanceChanged(t) | Call::InstanceHome { target: t, .. } => {
                 self.list_instances(&t);
                 self.routed(&t, m::PROVIDER_LIST, json!({}), Call::Providers(t.clone()));
+            }
+            Call::Maintain { target, instance, action } => self.on_maintained(target, instance, action, result),
+            Call::SignInCode { target, instance } => {
+                self.set_code_state(&target, &instance, crate::settings::maintenance::CodeState::Sent);
             }
             Call::ForkPreview { key, instance } => {
                 let state = match serde_json::from_value::<hird_protocol::ThreadForkPreviewResult>(result) {
@@ -1907,6 +1990,7 @@ impl Client {
                 self.state.hub.effective_time_zone = result["effectiveTimeZone"].as_str().map(str::to_owned);
                 self.state.hub.agent_call_quiet_periods = result.pointer("/settings/agentCallQuietPeriods").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
                 self.state.hub.agent_call_policy = result.pointer("/settings/agentCallPolicy").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+                self.state.hub.diagnostic_telemetry = result.pointer("/settings/diagnosticTelemetry").and_then(Value::as_bool);
                 self.state.hub.auto_settle_on_pr_merge = result.pointer("/settings/autoSettleOnPrMerge").and_then(Value::as_bool).unwrap_or(false);
                 self.state.hub.always = result.get("settings").and_then(|s| s.get("always")).and_then(Value::as_bool);
                 self.state.hub.tailscale_attach = result.pointer("/settings/tailscaleAttach").and_then(Value::as_bool);
@@ -1914,6 +1998,7 @@ impl Client {
                     self.state.hub.tailscale_status = crate::state::tailscale_status_line(status);
                 }
             }
+            call @ (Call::ScheduleList(_) | Call::ScheduleSave { .. } | Call::ScheduleAction { .. }) => self.schedule_result(call, result),
             Call::Projects(t) => {
                 if let Ok(r) = serde_json::from_value::<hird_protocol::ProjectListResult>(result) {
                     self.state.set_projects(&t, r.projects);
@@ -1974,6 +2059,7 @@ impl Client {
                 // The listing is asked again, for the checkouts' order and branches.
                 self.list_worktrees(&project);
             }
+            Call::FindText { target, id, more } => self.on_find_text(&target, &id, more, result),
             Call::Find { query } => self.on_find(&query, &result),
             Call::SidebarOlder(scope) => {
                 if let Some(page) = self.state.sidebar_older.get_mut(&scope) {
@@ -1988,11 +2074,9 @@ impl Client {
                 }
             }
             Call::TransferCandidates => {
-                self.state.hub.transfer_candidates = Some(
-                    serde_json::from_value::<attach::HubTransferCandidatesResult>(result)
-                        .map(|r| r.candidates)
-                        .map_err(|_| "The hub's answer could not be read.".to_owned()),
-                );
+                let answer = serde_json::from_value::<attach::HubTransferCandidatesResult>(result);
+                self.state.hub.transfer_tailnet = answer.as_ref().ok().and_then(|r| r.tailnet.clone()).filter(|_| self.state.hub.tailnet_machines);
+                self.state.hub.transfer_candidates = Some(answer.map(|r| r.candidates).map_err(|_| "The hub's answer could not be read.".to_owned()));
             }
             Call::TransferStart(op) => {
                 if let Some(t) = self.state.hub.transfer.as_mut().filter(|t| t.op_id.as_ref() == Some(&op) && t.phase == HubTransferPhase::Requesting) {
@@ -2156,6 +2240,7 @@ impl Client {
                 }
             }
             Call::CatalogEdit(id) => self.catalog_reply = Some((id, Ok(result))),
+            Call::Desktop(r, generation) => self.desktop_reply(r, generation, Ok(result)),
             Call::Preview(id) => self.preview_replies.push((id, Ok(result))),
             Call::VoiceStart(key) => self.voice_started(&key, result),
             Call::VoiceStream => {}
@@ -2206,7 +2291,7 @@ impl Client {
                 if !self.state.threads.contains_key(&key) {
                     let title = draft.draft.text.lines().map(|l| l.trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("New thread").to_owned();
                     let now = Timestamp::new("");
-                    let summary = ThreadSummary {
+                    let summary = ThreadSummary { schedule: None,
                         wake: None,
                         resource_incident: None,
                         id: thread_id,
@@ -2548,6 +2633,7 @@ impl Client {
             self.state.focus_item = None;
         }
         match call {
+            Call::TargetBrowser(c) => self.on_target_browser_error(c, error),
             Call::Advisory => {}
             Call::IndexGet(key) => self.resync_target(&key.target),
             Call::WakeStop(key) => {
@@ -2604,6 +2690,7 @@ impl Client {
                 };
                 self.worktree_failed(draft, &project, text);
             }
+            call @ (Call::ScheduleList(_) | Call::ScheduleSave { .. } | Call::ScheduleAction { .. }) => self.schedule_error(call, error),
             Call::KeepOrphans => self.error(None, error.message.clone()),
             Call::FamilyArchiveReview(request_id) => {
                 if let Some(review) = self.family_archive_review.as_mut().filter(|r| r.request_id == request_id) {
@@ -2686,6 +2773,7 @@ impl Client {
                 }
             }
             Call::Respond { key, request_id, op } => {
+                self.proposal_answer_failed(&key, &request_id, error);
                 let rev = self.state.next_stamp();
                 if let Some(t) = self.state.transcripts.get_mut(&key) {
                     match &error.code {
@@ -2935,7 +3023,6 @@ impl Client {
                     hub_names::WINDOW_OUTDATED => {
                         // The refusal names the hub's build; a phone uses it to offer the
                         // matching app (docs/14-android.md, Updates).
-                        self.clear_condition(&NoticeCondition::HubLink);
                         self.state.hub.build = crate::update::refused_by_build(&error.message);
                         HelloOutcome::WindowOutdated { message: error.message.clone() }
                     }
@@ -2965,7 +3052,10 @@ impl Client {
                 }
                 self.refresh_host_update_notice();
             }
-            Call::TransferCandidates => self.state.hub.transfer_candidates = Some(Err(error.message.clone())),
+            Call::TransferCandidates => {
+                self.state.hub.transfer_tailnet = None;
+                self.state.hub.transfer_candidates = Some(Err(error.message.clone()));
+            }
             Call::TransferStart(op) => {
                 if let Some(t) = self.state.hub.transfer.as_mut().filter(|t| t.op_id.as_ref() == Some(&op) && t.phase == HubTransferPhase::Requesting) {
                     // Never sent again by itself (invariant 10): an unknown outcome is said.
@@ -3015,6 +3105,21 @@ impl Client {
                     self.error(None, error.message.clone());
                 }
             }
+            // Shown under the row; never sent again by itself (invariant 10).
+            Call::Maintain { target, instance, action } => {
+                use crate::settings::maintenance::MaintenanceState as S;
+                let next = match error.code {
+                    ErrorCode::OutcomeUnknown => S::Uncertain { action, reason: Some(error.message.clone()) },
+                    ErrorCode::MethodNotFound => S::Failed { action, reason: "this target's hirdd cannot do that yet.".to_owned(), output: None },
+                    _ => S::Failed { action, reason: error.message.clone(), output: None },
+                };
+                self.state.maintenance.insert((target, instance), next);
+            }
+            Call::SignInCode { target, instance } => {
+                use crate::settings::maintenance::CodeState;
+                let next = if error.code == ErrorCode::OutcomeUnknown { CodeState::Uncertain } else { CodeState::Failed(error.message.clone()) };
+                self.set_code_state(&target, &instance, next);
+            }
             Call::InstanceHome { target, instance, home } => {
                 if error.code == ErrorCode::StoreChange {
                     // Another store: nothing changed; the user decides (P300).
@@ -3038,6 +3143,7 @@ impl Client {
                 format!("Outcome unknown: {}",error.message)
             } else {error.message.clone()}))),
             Call::ProjectIconList => self.state.project_icons = None,
+            Call::Desktop(r, generation) => self.desktop_reply(r, generation, Err(error.message.clone())),
             Call::Preview(id) => self.preview_replies.push((id, Err(error.message.clone()))),
             Call::VoiceStart(key) => {
                 if self.dictation.as_ref().is_some_and(|d| d.key == key && d.stream.is_none() && !d.suspended) {
@@ -3091,6 +3197,7 @@ impl Client {
                     page.finish(Err(OlderError::from(error)));
                 }
             }
+            Call::FindText { target, id, more } => self.on_find_text(&target, &id, more, Value::Null),
             Call::Find { query } => {
                 if let Some(f) = self.state.find.as_mut().filter(|f| f.query == query) {
                     f.loading = false;
@@ -3102,6 +3209,18 @@ impl Client {
     }
 
     fn on_notification(&mut self, method: &str, params: Value) {
+        if method == "hub/diagnostics/config" {
+            self.state.hub.diagnostic_telemetry = params["enabled"].as_bool();
+            self.state.hub.diagnostic_request = None;
+            return;
+        }
+        if method == "hub/diagnostics/request" {
+            if self.state.hub.diagnostic_telemetry == Some(true) && self.state.hub.attached {
+                self.state.hub.diagnostic_request = params["requestId"].as_u64()
+                    .and_then(|id| u32::try_from(id).ok()).filter(|id| *id != 0);
+            }
+            return;
+        }
         if method == "hub/projectIcon/progress" {
             if let (Some(snapshot), Ok(op)) = (&mut self.state.project_icons,serde_json::from_value::<attach::ProjectIconOperation>(params)) {
                 snapshot.operations.retain(|o|o.op_id!=op.op_id);
@@ -3160,6 +3279,11 @@ impl Client {
             attach::names::NOTIFICATIONS_REQUESTS => {
                 if let Ok(feed) = serde_json::from_value(params) {
                     self.state.hub.request_feed = Some(feed);
+                }
+            }
+            attach::names::NOTIFICATIONS_ACTIVITY => {
+                if let Ok(counts) = serde_json::from_value(params) {
+                    self.state.hub.activity = Some(counts);
                 }
             }
             attach::names::NOTIFICATIONS_REQUESTS_PATCH => {
@@ -3239,6 +3363,10 @@ impl Client {
                 self.on_routed(n);
             }
             crate::attachments::names::UPLOAD_PROGRESS | crate::attachments::names::UPLOAD_DONE => self.on_upload_note(method, &params),
+            attach::names::DESKTOP_CHANGED => if let Ok(p) = serde_json::from_value(params)
+                && self.desktops.changed(p) { self.desktop_list(); },
+            attach::names::DESKTOP_POINTER => if let Ok(p) = serde_json::from_value(params) { self.desktop_pointer(p); },
+            attach::names::DESKTOP_MOVED => if let Ok(p) = serde_json::from_value(params) { self.desktop_moved(p); },
             attach::names::PREVIEW_TUNNEL_CLOSE => self.tunnel_notes.push((method.to_owned(), params)),
             m::STREAM_CREDIT
                 if params.get("stream").and_then(|s| serde_json::from_value(s.clone()).ok()).is_some_and(|s| self.tunnel_streams.contains(&s)) =>
@@ -3248,6 +3376,13 @@ impl Client {
             attach::names::VOICE_TRANSCRIPT | attach::names::VOICE_ENDED => self.on_voice_note(method, &params),
             attach::names::AGENT_CALL_INCOMING => {
                 self.incoming_agent_call = params.is_object().then_some(params);
+            }
+            attach::names::NOTIFICATIONS_FINISHED => {
+                if let Ok(notice) = serde_json::from_value::<attach::FinishedNotice>(params) {
+                    // The newest few; a client shows each id once.
+                    if self.finished.len() >= 8 { self.finished.pop_front(); }
+                    self.finished.push_back(notice);
+                }
             }
             "hub/timeZone" => {
                 self.state.hub.time_zone = params["configured"].as_str().map(str::to_owned);
@@ -3282,6 +3417,10 @@ impl Client {
 
     fn on_routed(&mut self, n: RoutedNotification) {
         let target = n.target;
+        if n.method.starts_with("targetBrowser/") {
+            self.on_target_browser_note(&target, &n.method, n.params);
+            return;
+        }
         match n.method.as_str() {
             m::TARGET_TELEMETRY => {
                 if let Ok(snapshot) = serde_json::from_value::<hird_protocol::TargetTelemetry>(n.params)
@@ -3360,6 +3499,7 @@ impl Client {
                 }
             }
             m::FORGE_PRS_CHANGED => self.on_forge_changed(&target, n.params),
+            m::SCHEDULE_CHANGED => self.on_schedule_changed(&target, n.params),
             // Exhausted or freed (D164): what the window shows of a budget is always current.
             m::MESH_BUDGET_CHANGED => {
                 if let Ok(b) = serde_json::from_value::<MeshBudgetResult>(n.params) {
@@ -3369,6 +3509,11 @@ impl Client {
             m::PROVIDER_UPDATED => {
                 if let Ok(p) = serde_json::from_value::<ProviderUpdatedParams>(n.params) {
                     self.state.apply_providers(&target, vec![p.provider], false);
+                }
+            }
+            m::PROVIDER_INSTANCE_MAINTENANCE => {
+                if let Ok(p) = serde_json::from_value::<hird_protocol::ProviderInstanceMaintenanceParams>(n.params) {
+                    self.on_maintenance_ended(target, p);
                 }
             }
             _ => {}
@@ -3390,6 +3535,7 @@ impl Client {
         }
         self.routed(target, m::PROVIDER_LIST, json!({}), Call::Providers(target.clone()));
         self.routed(target, m::PROJECT_LIST, json!({}), Call::Projects(target.clone()));
+        self.load_schedules(target);
         self.sync(target);
     }
 
@@ -3449,7 +3595,18 @@ impl Client {
         if !self.state.hub.attached {
             return; // the next hello says so
         }
-        self.request(attach::names::CLIENT_VISIBILITY, json!(attach::ClientVisibilityParams { background }), Call::Visibility);
+        let resume = if background { None } else {
+            self.state.selected_thread().and_then(|key| {
+                let t = self.state.transcripts.get(key)?;
+                if !t.is_loaded() || self.history_opening(key) || self.needs_subscription(key) {
+                    return None;
+                }
+                Some(attach::ResumeView {
+                    target: key.target.clone(), thread_id: key.thread.clone(), position: t.position?,
+                })
+            })
+        };
+        self.request(attach::names::CLIENT_VISIBILITY, json!(attach::ClientVisibilityParams { background, resume }), Call::Visibility);
         if !background {
             let targets: Vec<TargetId> = self.state.targets.iter().filter(|t| t.connected()).map(|t| t.entry.id.clone()).collect();
             for t in targets {
@@ -3860,7 +4017,13 @@ impl Client {
         let t = state.transcripts.get(key);
         let loading = || if t.is_some_and(|t| !t.items().is_empty()) { Syncing } else { Opening };
         if state.hub.reconnecting || state.hub.last_error.is_some() && !state.hub.attached {
-            return Offline("The hub is disconnected.");
+            // The composer or hub card already owns reconnection. A history
+            // retry cannot reconnect the hub and obscures the cached transcript.
+            return if t.is_some_and(|t| !t.items().is_empty() || t.position.is_some()) {
+                Ready
+            } else {
+                Opening
+            };
         }
         if self.history_opening(key) { return loading(); }
         if let Some(target) = state.target(&key.target) {
@@ -4334,6 +4497,7 @@ impl Client {
             fast_note: None,
             plan_mode: false,
             draft: Draft::default(),
+            schedule: None,
         });
         self.state.selection = Selection::NewThread(id);
         id
@@ -4454,12 +4618,13 @@ impl Client {
     /// composer takes no other Send until `hirdd` answers.
     pub fn sending(&self, key: &ThreadKey) -> bool {
         let sending = |call: &Call| matches!(call, Call::TurnStart { key: k, .. } if k == key);
-        self.pending.values().any(sending) || self.unavailable.iter().any(sending)
+        self.unsent.contains_key(key) || self.pending.values().any(sending) || self.unavailable.iter().any(sending)
     }
 
     /// Whether the exact harness that will receive the first prompt supports native Plan at start.
+    /// Never for a schedule draft: a schedule does not save Plan Mode (P627).
     pub fn draft_plan_supported(&self, draft_id: u64) -> bool {
-        self.state.new_threads.iter().find(|d| d.id == draft_id)
+        self.state.new_threads.iter().find(|d| d.id == draft_id && d.schedule.is_none())
             .and_then(|d| {
                 let target = self.state.target(d.target.as_ref()?)?;
                 target.providers.iter().find(|p| p.status == hird_protocol::ProviderStatus::Ready
@@ -4491,6 +4656,11 @@ impl Client {
     pub fn start_thread(&mut self, draft_id: u64) -> bool {
         if self.state.hub.reconnecting || self.draft_start(draft_id) == Some(DraftStart::Starting) { return false; }
         let Some(draft) = self.state.new_threads.iter().find(|d| d.id == draft_id).cloned() else { return false };
+        // A schedule draft's primary action saves the schedule; it starts no thread (P627).
+        if draft.schedule.is_some() {
+            self.save_schedule(draft_id);
+            return false;
+        }
         if crate::compose::is_compact_command(&draft.draft.text) {
             self.error(None, "Start the conversation before compacting context.");
             return false;
@@ -4532,7 +4702,8 @@ impl Client {
         if let Some(e) = &draft.effort {
             params["effort"] = json!(e);
         }
-        if let Some(md) = &draft.mode {
+        // The user's choice, else the project's default tier (P628) on this instance.
+        if let Some(md) = crate::project_defaults::draft_mode(&self.state, &chosen) {
             params["mode"] = json!(md);
         }
         if draft.plan_mode {
@@ -4617,6 +4788,17 @@ impl Client {
             params["unseen"] = json!(u);
         }
         params
+    }
+
+    /// Turn "Tell me when it finishes" on (`Some`) or off (P629): applied at once, kept by the
+    /// hub with the thread's other view preferences.
+    pub fn set_finish_notice(&mut self, key: &ThreadKey, notice: Option<attach::FinishNotice>) {
+        if !self.state.hub.finish_notice {
+            return;
+        }
+        self.view_revision = None;
+        self.state.view.entry(key.clone()).or_default().finish_notice = notice.clone();
+        self.request(hub_names::VIEW_SET, json!({ "target": key.target, "threadId": key.thread, "finishNotice": notice }), Call::Ignore);
     }
 
     /// Settle or unsettle without changing the underlying pin or mute.
@@ -5011,6 +5193,20 @@ impl Client {
         let params = json!({ "opId": op, "projectId": p.wire_id, "name": name });
         self.routed(&p.target, m::PROJECT_RENAME, params,
             Call::TargetAction { target: p.target.clone(), action: "rename the project" });
+    }
+
+    /// Set the permission tier a project's new threads start in (`project/setDefaultTier`, P628);
+    /// `project/updated` brings the new state. Only for a project whose `hirdd` says it can, and
+    /// never Full access (the wire type has no such value). Returns the request id so a plate
+    /// can keep its draft and show a failure.
+    pub fn set_project_default_tier(&mut self, project_id: &str, tier: hird_protocol::ProjectDefaultTier) -> Option<RpcId> {
+        let p = self.state.projects.iter().find(|p| p.id == project_id && p.default_tier.is_some()).cloned()?;
+        let params = hird_protocol::ProjectSetDefaultTierParams {
+            op_id: self.op_id(),
+            project_id: p.wire_id.as_str().into(),
+            tier,
+        };
+        Some(self.project_registration_request(&p.target, m::PROJECT_SET_DEFAULT_TIER, &params))
     }
 
     /// Turn thread discovery off or back on for a project (`project/setDiscovery`, P428);
@@ -5610,6 +5806,12 @@ impl Client {
         self.request(hub_names::SETTINGS_UPDATE, json!({"agentCallPolicy": policy}), Call::AgentCallSettings);
     }
 
+    pub fn answer_agent_call(&mut self, id: &str) {
+        if self.incoming_agent_call.as_ref().is_some_and(|p| p["id"].as_str() == Some(id)) {
+            self.request(attach::names::AGENT_CALL_ANSWER, json!({"id": id}), Call::Ignore);
+        }
+    }
+
     pub fn dismiss_agent_call(&mut self, id: &str, action: attach::AgentCallAction) {
         if self.incoming_agent_call.as_ref().is_some_and(|p| p["id"].as_str() == Some(id)) {
             self.incoming_agent_call = None;
@@ -5620,6 +5822,23 @@ impl Client {
     pub fn set_auto_settle_on_pr_merge(&mut self, enabled: bool) {
         self.state.hub.auto_settle_on_pr_merge = enabled;
         self.request(hub_names::SETTINGS_UPDATE, json!({ "autoSettleOnPrMerge": enabled }), Call::HubSettings);
+    }
+
+    pub fn set_diagnostic_telemetry(&mut self, enabled: bool) {
+        self.request(hub_names::SETTINGS_UPDATE, json!({ "diagnosticTelemetry": enabled }), Call::HubSettings);
+    }
+
+    /// Only a current, opted-in attach may receive a report. Re-encode a closed schema.
+    pub fn report_diagnostics(&mut self, payload: &Value) {
+        let hub = &mut self.state.hub;
+        if hub.diagnostic_telemetry != Some(true) || !hub.attached { return; }
+        let Some(id) = payload["requestId"].as_u64().and_then(|id| u32::try_from(id).ok()) else { return };
+        if id != 0 && hub.diagnostic_request != Some(id) { return; }
+        let Some(events) = payload["events"].as_array().filter(|events| events.len() <= 128) else { return };
+        let Ok(events) = events.iter().map(|v| serde_json::from_value::<attach::DiagnosticEvent>(v.clone()))
+            .collect::<Result<Vec<_>, _>>() else { return };
+        if id != 0 { hub.diagnostic_request = None; }
+        self.notify("hub/diagnostics/events", json!({"requestId":id, "events":events}));
     }
 
     /// "Allow the Android client over Tailscale": the hub also accepts attaches on this host's
@@ -5734,6 +5953,18 @@ impl Client {
         self.routed(target, m::PROVIDER_INSTANCE_UPDATE, json!({ "opId": op, "id": id, "trustFolders": on }), Call::InstanceChanged(target.clone()));
     }
 
+    /// "When the limit is reached" (P630): **Resume when it resets** (`true`) or **Do nothing**,
+    /// stored in the instance's configuration on the target.
+    pub fn set_resume_at_limit(&mut self, target: &TargetId, id: &InstanceId, on: bool) {
+        let op = self.op_id();
+        let action = if on { hird_protocol::LimitAction::ResumeAtReset } else { hird_protocol::LimitAction::Nothing };
+        if let Some(c) = self.state.targets.iter_mut().find(|t| &t.entry.id == target).and_then(|t| t.instance_configs.as_mut()).and_then(|cs| cs.iter_mut().find(|c| &c.id == id)) {
+            // Shown at once; the reply replaces it with what the target stored.
+            c.on_limit = on.then_some(hird_protocol::LimitAction::ResumeAtReset);
+        }
+        self.routed(target, m::PROVIDER_INSTANCE_UPDATE, json!({ "opId": op, "id": id, "onLimit": action }), Call::InstanceChanged(target.clone()));
+    }
+
     /// Set a model recommendation on this target, or restore the generated value.
     pub fn set_model_best_use(&mut self, target: &TargetId, instance: InstanceId, model: hird_protocol::ModelId,
         expected_model: hird_protocol::ModelId, summary: Option<String>) {
@@ -5783,6 +6014,124 @@ impl Client {
     /// The user kept the current harness home.
     pub fn cancel_instance_home(&mut self) {
         self.state.home_confirm = None;
+    }
+
+    /// Run a harness's own sign-in, updater or daemon restart on the user's click (P633).
+    /// An update or a restart unconfirmed runs nothing on the target: it answers with what it
+    /// would run and interrupt ([`AppState::maintain_confirm`]); `confirmed` is the user's
+    /// acceptance, sent with a new operation id. A lost answer is shown as uncertain and is
+    /// never sent again (invariant 10).
+    pub fn maintain_instance(&mut self, target: &TargetId, instance: &InstanceId, action: hird_protocol::MaintenanceAction, confirmed: bool) {
+        use crate::settings::maintenance::MaintenanceState as S;
+        let key = (target.clone(), instance.clone());
+        if self.state.maintenance.get(&key).is_some_and(S::running) {
+            return;
+        }
+        self.state.maintain_confirm = None;
+        let op_id = self.op_id();
+        let params = hird_protocol::ProviderInstanceMaintainParams { op_id, instance: instance.clone(), action: action.clone(), confirmed };
+        self.state.maintenance.insert(key, S::Running(action.clone()));
+        self.routed(target, m::PROVIDER_INSTANCE_MAINTAIN, json!(params),
+            Call::Maintain { target: target.clone(), instance: instance.clone(), action });
+    }
+
+    /// The user confirmed the waiting update or restart (P633).
+    pub fn confirm_maintenance(&mut self) {
+        if let Some(c) = self.state.maintain_confirm.take() {
+            self.maintain_instance(&c.target, &c.instance, c.action, true);
+        }
+    }
+
+    /// The user cancelled it: nothing ran.
+    pub fn cancel_maintenance(&mut self) {
+        self.state.maintain_confirm = None;
+    }
+
+    /// Clear the line under an instance's row.
+    pub fn dismiss_maintenance(&mut self, target: &TargetId, instance: &InstanceId) {
+        let key = (target.clone(), instance.clone());
+        if !self.state.maintenance.get(&key).is_some_and(crate::settings::maintenance::MaintenanceState::running) {
+            self.state.maintenance.remove(&key);
+        }
+    }
+
+    /// Send the code a sign-in page showed (P633). A secret: it goes into the request and
+    /// nowhere else — never logged, never kept.
+    pub fn send_sign_in_code(&mut self, target: &TargetId, instance: &InstanceId, code: &str) {
+        use crate::settings::maintenance::CodeState;
+        let code = code.trim();
+        let waiting = self.state.maintenance.get(&(target.clone(), instance.clone()))
+            .is_some_and(crate::settings::maintenance::MaintenanceState::wants_code);
+        if code.is_empty() || !waiting {
+            return;
+        }
+        let op_id = self.op_id();
+        let params = hird_protocol::ProviderInstanceSignInCodeParams { op_id, instance: instance.clone(), code: code.to_owned() };
+        self.set_code_state(target, instance, CodeState::Sending);
+        self.routed(target, m::PROVIDER_INSTANCE_SIGN_IN_CODE, json!(params),
+            Call::SignInCode { target: target.clone(), instance: instance.clone() });
+    }
+
+    fn set_code_state(&mut self, target: &TargetId, instance: &InstanceId, next: crate::settings::maintenance::CodeState) {
+        if let Some(crate::settings::maintenance::MaintenanceState::SignIn(w)) = self.state.maintenance.get_mut(&(target.clone(), instance.clone())) {
+            w.code = next;
+        }
+    }
+
+    fn on_maintained(&mut self, target: TargetId, instance: InstanceId, action: hird_protocol::MaintenanceAction, result: Value) {
+        use crate::settings::maintenance::{MaintenanceConfirm, MaintenanceState as S, SignInWait};
+        use hird_protocol::MaintenanceOutcomeKind as O;
+        let key = (target.clone(), instance.clone());
+        let r = match serde_json::from_value::<hird_protocol::ProviderInstanceMaintainResult>(result) {
+            Ok(r) => r,
+            Err(e) => {
+                // It answered, but not in words this window reads: what happened is not known.
+                self.state.maintenance.insert(key, S::Uncertain { action, reason: Some(format!("the answer could not be read: {e}")) });
+                return;
+            }
+        };
+        let next = match r.outcome {
+            O::NeedsConfirmation => {
+                self.state.maintenance.remove(&key);
+                self.state.maintain_confirm = Some(MaintenanceConfirm {
+                    target, instance, action, command: r.command, interrupts: r.interrupts, steps: r.steps });
+                return;
+            }
+            // Several recorded steps (P674): one line each. One step reads as before.
+            _ if r.steps.len() > 1 => S::Steps { action, steps: r.steps },
+            O::Done => S::Done { action, output: r.output },
+            O::Failed => S::Failed { action, reason: r.reason.unwrap_or_else(|| "the command did not succeed.".to_owned()), output: r.output },
+            // The sign-in may already have ended: its notification can arrive before this answer
+            // (the answer waits for the operation log). Then its end stays shown.
+            O::SignInStarted if !matches!(self.state.maintenance.get(&key), Some(S::Running(_))) => return,
+            O::SignInStarted => S::SignIn(SignInWait { url: r.url, user_code: r.user_code, accepts_code: r.accepts_code, code: Default::default() }),
+            O::Uncertain | O::NotStarted | O::Other(_) => S::Uncertain { action, reason: r.reason },
+        };
+        // Something ran to the end: the descriptor changed.
+        let done = match &next {
+            S::Done { .. } => true,
+            S::Steps { steps, .. } => steps.iter().any(|s| s.outcome == Some(O::Done)),
+            _ => false,
+        };
+        self.state.maintenance.insert(key, next);
+        if done {
+            // The descriptor follows in `provider/updated`; read it now as well.
+            self.routed(&target, m::PROVIDER_LIST, json!({}), Call::Providers(target.clone()));
+        }
+    }
+
+    /// A sign-in the user started has ended (`providerInstance/maintenance`).
+    fn on_maintenance_ended(&mut self, target: TargetId, p: hird_protocol::ProviderInstanceMaintenanceParams) {
+        use crate::settings::maintenance::MaintenanceState as S;
+        use hird_protocol::MaintenanceOutcomeKind as O;
+        let action = p.action;
+        let next = match p.outcome {
+            O::Done => S::Done { action, output: None },
+            O::Failed => S::Failed { action, reason: p.reason.unwrap_or_else(|| "the harness did not finish it.".to_owned()), output: None },
+            O::Uncertain | O::NotStarted | O::Other(_) => S::Uncertain { action, reason: p.reason },
+            O::NeedsConfirmation | O::SignInStarted => return,
+        };
+        self.state.maintenance.insert((target, p.instance), next);
     }
 
     /// Remove an instance.
@@ -6534,7 +6883,10 @@ mod history_tests {
         assert_eq!(client.history_status(&key), Syncing);
         assert_eq!(client.state.transcripts[&key].items().len(), 1);
         client.state.hub.reconnecting = true;
-        assert_eq!(client.history_status(&key), Offline("The hub is disconnected."));
+        assert_eq!(client.history_status(&key), Ready, "no second retry above cached messages");
+        client.state.hub.offer_recovery = true;
+        assert_eq!(client.history_status(&key), Ready, "the hub card owns Retry");
+        assert_eq!(client.history_status(&ThreadKey::new(key.target.clone(), ThreadId::new("uncached"))), Opening);
         assert_eq!(client.state.transcripts[&key].items().len(), 1);
     }
 
@@ -7374,6 +7726,68 @@ mod voice_tests {
         assert!(params.get("encodings").is_none(), "{params}");
     }
 
+    #[test]
+    fn queue_during_reconnect_is_dispatched_once_after_a_verified_hello() {
+        let (mut c, wire, key) = setup(false);
+        c.state.transcripts.get_mut(&key).unwrap().control = Some(hird_protocol::Control::Free);
+        c.expect_hub(Some("same".into()));
+        c.state.hub.hub_id = Some("same".into());
+        c.state.hub.attached = true;
+        c.set_link_checking(true);
+        c.state.drafts.insert(key.clone(), crate::state::Draft { text: "first".into(), ..Default::default() });
+        assert!(!c.send_now(&key));
+        assert!(c.send(&key));
+        c.connection_lost();
+        c.state.drafts.insert(key.clone(), crate::state::Draft { text: "next".into(), ..Default::default() });
+        assert!(!c.send(&key));
+        let count = || wire.borrow().sent.iter().filter(|m| matches!(m, Message::Request { params, .. }
+            if params["method"] == "turn/start")).count();
+        assert_eq!(count(), 0);
+        let targets: Vec<_> = c.state.targets.iter().map(|t| t.entry.clone()).collect();
+        for _ in 0..2 {
+            c.rebind(Box::new(Recording(wire.clone())));
+            let (id, _) = last_request(&wire, attach::names::HELLO);
+            deliver(&mut c, &wire, Message::Response { id, result: json!({ "build":"test", "hubId":"same", "targets":targets }) });
+            assert_eq!(count(), 1);
+            assert_eq!(c.state.drafts[&key].text, "next");
+        }
+        settle_request(&wire);
+    }
+
+    #[test]
+    fn queue_during_a_probe_waits_for_progress_then_sends_once() {
+        let (mut c, wire, key) = setup(false);
+        c.state.hub.attached = true;
+        c.state.hub.hub_id = Some("same".into());
+        c.state.transcripts.get_mut(&key).unwrap().control = Some(hird_protocol::Control::Free);
+        c.set_link_checking(true);
+        c.state.drafts.insert(key.clone(), crate::state::Draft { text: "held".into(), ..Default::default() });
+        assert!(c.send(&key));
+        assert!(wire.borrow().sent.is_empty());
+        c.set_link_checking(false);
+        c.set_link_checking(false);
+        assert_eq!(wire.borrow().sent.len(), 1);
+        assert_eq!(last_request(&wire, attach::names::REQUEST).1["method"], "turn/start");
+    }
+
+    #[test]
+    fn diagnostic_reports_require_consent_and_a_closed_event_vocabulary() {
+        let (mut c, wire, _) = setup(false);
+        c.state.hub.attached = true;
+        let report = json!({"requestId":1,"events":[{"atMs":1,"kind":"probe","value":2,"detail":0}]});
+        c.report_diagnostics(&report);
+        c.on_notification("hub/diagnostics/config", json!({"enabled":true}));
+        c.report_diagnostics(&report);
+        c.on_notification("hub/diagnostics/request", json!({"requestId":1}));
+        let mut invalid = report.clone();
+        invalid["events"][0]["text"] = json!("forbidden");
+        c.report_diagnostics(&invalid);
+        assert!(wire.borrow().sent.is_empty());
+        c.report_diagnostics(&report);
+        c.report_diagnostics(&report);
+        assert_eq!(wire.borrow().sent, [Message::notification("hub/diagnostics/events", report)]);
+    }
+
     /// A Send whose answer was lost: after the reattach the window asks `op/settle` (P618).
     fn lost_send() -> (Client, Rc<RefCell<Wire>>, ThreadKey, OpId) {
         let (mut client, wire, key) = setup(false);
@@ -7559,6 +7973,187 @@ mod voice_tests {
         let starts = wire.borrow().sent.iter().filter(|m| matches!(m, Message::Request { method, .. } if method == attach::names::VOICE_START)).count();
         assert_eq!(starts, 1);
     }
+
+    /// A target whose instance offers every harness maintenance (P633).
+    fn maintainable() -> (Client, Rc<RefCell<Wire>>, TargetId, InstanceId) {
+        let wire = Rc::new(RefCell::new(Wire::default()));
+        let mut client = Client::new(Box::new(Recording(wire.clone())), "test", ClientId::new("window"));
+        let p = serde_json::from_value(json!({ "instance": "pi_one", "kind": "fake", "displayName": "Alpha", "backend": "daemon",
+            "store": { "key": null }, "status": "needsAuth", "revision": 1,
+            "capabilities": ["harnessSignIn", "harnessUpdate", "harnessDaemonRestart"],
+            "maintenance": { "updateAvailable": "2.0", "daemonRunning": "1.0", "daemonInstalled": "2.0",
+                "updateParts": [{ "part": "cli", "command": "fake update", "from": "1.0", "to": "2.0" }] } })).unwrap();
+        add_target(&mut client, "box", "Box", vec![p]);
+        wire.borrow_mut().sent.clear();
+        (client, wire, TargetId::new("box"), InstanceId::new("pi_one"))
+    }
+
+    fn maintains(wire: &Rc<RefCell<Wire>>, method: &str) -> Vec<(RpcId, Value)> {
+        wire.borrow().sent.iter().filter_map(|m| match m {
+            Message::Request { id, params, .. } if params["method"] == method => Some((id.clone(), params["params"].clone())),
+            _ => None,
+        }).collect()
+    }
+
+    fn row(client: &Client) -> crate::settings::InstanceRow {
+        crate::settings::providers_view(&client.state, &TargetId::new("box")).unwrap().rows.remove(0)
+    }
+
+    #[test]
+    fn a_restart_is_confirmed_and_sent_again_with_a_new_op_id() {
+        use hird_protocol::MaintenanceAction as A;
+        let (mut client, wire, target, instance) = maintainable();
+        assert_eq!(row(&client).offers.len(), 3);
+        client.maintain_instance(&target, &instance, A::RestartDaemon, false);
+        assert!(row(&client).offers.is_empty(), "no offer while a request is in flight");
+        client.maintain_instance(&target, &instance, A::RestartDaemon, false);
+        let sent = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN);
+        assert_eq!(sent.len(), 1, "a second click while in flight sends nothing");
+        let (id, first) = sent[0].clone();
+        assert_eq!(first["confirmed"], false);
+        assert_eq!(first["action"], "restartDaemon");
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "needsConfirmation",
+            "command": "fake daemon restart", "interrupts": [{ "threadId": "t9", "title": "Fix tests" }, { "threadId": "t8", "elsewhere": true }] }) });
+        let confirm = client.state.maintain_confirm.clone().expect("the user is asked");
+        assert_eq!(confirm.interrupt_lines(), ["Fix tests", "t8 · in use elsewhere"]);
+        assert_eq!(confirm.command.as_deref(), Some("fake daemon restart"));
+        assert_eq!(row(&client).offers.len(), 3, "nothing runs until the user confirms");
+        client.confirm_maintenance();
+        assert!(client.state.maintain_confirm.is_none());
+        let sent = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN);
+        assert_eq!(sent.len(), 2);
+        let (id, second) = sent[1].clone();
+        assert_eq!(second["confirmed"], true);
+        assert_eq!(second["action"], "restartDaemon");
+        assert_ne!(first["opId"], second["opId"], "a confirmed request is a new operation");
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "done", "command": "fake daemon restart" }) });
+        let line = row(&client).outcome.pop().unwrap();
+        assert_eq!(line.text, "Daemon restart done.");
+    }
+
+    #[test]
+    fn an_update_in_two_steps_is_confirmed_once_and_reports_each_step() {
+        use hird_protocol::MaintenanceAction as A;
+        let (mut client, wire, target, instance) = maintainable();
+        client.maintain_instance(&target, &instance, A::Update, false);
+        let (id, _) = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).remove(0);
+        let steps = json!([
+            { "part": "cli", "command": "fake update", "from": "1.0", "to": "2.0" },
+            { "part": "daemon", "command": "fake daemon update", "from": "1.0", "to": "2.0", "interruptsWork": true },
+        ]);
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "needsConfirmation",
+            "interrupts": [{ "threadId": "t9", "title": "Fix tests" }], "steps": steps }) });
+        let confirm = client.state.maintain_confirm.clone().expect("one confirmation for both steps");
+        assert_eq!(confirm.step_lines(), ["1. CLI 1.0 → 2.0 · fake update", "2. daemon 1.0 → 2.0 · fake daemon update"]);
+        assert!(confirm.interrupts_work());
+        client.confirm_maintenance();
+        let sent = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN);
+        assert_eq!(sent.len(), 2);
+        let (id, params) = sent[1].clone();
+        assert_eq!(params["confirmed"], true);
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "failed", "steps": [
+            { "part": "cli", "command": "fake update", "outcome": "failed", "reason": "exit 1", "output": "no network" },
+            { "part": "daemon", "command": "fake daemon update", "outcome": "notStarted" },
+        ] }) });
+        let lines: Vec<_> = row(&client).outcome.into_iter().map(|l| l.text).collect();
+        assert_eq!(lines, ["CLI update failed: exit 1", "Daemon update not started: the step before it did not finish."]);
+        assert_eq!(maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).len(), 2, "nothing is sent again");
+    }
+
+    #[test]
+    fn cancel_sends_nothing() {
+        use hird_protocol::MaintenanceAction as A;
+        let (mut client, wire, target, instance) = maintainable();
+        client.maintain_instance(&target, &instance, A::Update, false);
+        let (id, _) = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).remove(0);
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "needsConfirmation", "command": "fake update" }) });
+        client.cancel_maintenance();
+        assert!(client.state.maintain_confirm.is_none());
+        assert_eq!(maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).len(), 1);
+        assert!(row(&client).outcome.is_empty());
+    }
+
+    #[test]
+    fn a_lost_answer_is_uncertain_and_never_sent_again() {
+        use hird_protocol::MaintenanceAction as A;
+        let (mut client, wire, target, instance) = maintainable();
+        client.maintain_instance(&target, &instance, A::Update, true);
+        client.connection_lost();
+        let r = row(&client);
+        let line = r.outcome.last().cloned().unwrap();
+        assert!(line.text.contains("not known whether it ran — nothing was sent again"), "{}", line.text);
+        assert_eq!(maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).len(), 1);
+        // An `uncertain` answer from the target reads the same way.
+        let (mut client, wire, target, instance) = maintainable();
+        client.maintain_instance(&target, &instance, A::Update, true);
+        let (id, _) = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).remove(0);
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "uncertain", "reason": "timed out" }) });
+        let line = row(&client).outcome.pop().unwrap();
+        assert!(line.text.starts_with("Update: not known"));
+        assert_eq!(line.detail.as_deref(), Some("timed out"));
+        assert_eq!(maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).len(), 1);
+        assert_eq!(row(&client).offers.len(), 3, "the user may try again by clicking");
+    }
+
+    #[test]
+    fn a_sign_in_waits_for_its_code_and_the_notification_ends_it() {
+        use hird_protocol::MaintenanceAction as A;
+        let (mut client, wire, target, instance) = maintainable();
+        client.maintain_instance(&target, &instance, A::SignIn, false);
+        let (id, params) = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).remove(0);
+        assert_eq!(params["action"], "signIn");
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "signInStarted",
+            "url": "https://example.test/device", "userCode": "ABCD-1234", "acceptsCode": true }) });
+        let r = row(&client);
+        assert!(r.wants_code);
+        let wait = r.outcome.last().cloned().unwrap().sign_in.unwrap();
+        assert_eq!(wait.url.as_deref(), Some("https://example.test/device"));
+        assert_eq!(wait.user_code.as_deref(), Some("ABCD-1234"));
+        client.send_sign_in_code(&target, &instance, "  secret-code ");
+        let sent = maintains(&wire, m::PROVIDER_INSTANCE_SIGN_IN_CODE);
+        assert_eq!(sent.len(), 1);
+        let (id, params) = sent[0].clone();
+        assert_eq!(params["code"], "secret-code");
+        assert_eq!(params["instance"], "pi_one");
+        assert!(params["opId"].is_string());
+        assert!(!row(&client).wants_code, "no second code while one is on its way");
+        client.send_sign_in_code(&target, &instance, "again");
+        assert_eq!(maintains(&wire, m::PROVIDER_INSTANCE_SIGN_IN_CODE).len(), 1);
+        deliver(&mut client, &wire, Message::Response { id, result: json!({}) });
+        assert!(!format!("{:?}", client.state.maintenance).contains("secret-code"), "the code is not kept");
+        client.on_routed(RoutedNotification { target: target.clone(), method: m::PROVIDER_INSTANCE_MAINTENANCE.to_owned(),
+            params: json!({ "instance": "pi_one", "action": "signIn", "outcome": "done" }) });
+        assert_eq!(row(&client).outcome.pop().unwrap().text, "Sign-in done.");
+    }
+
+    #[test]
+    fn a_sign_in_that_ended_before_its_answer_stays_ended() {
+        use hird_protocol::MaintenanceAction as A;
+        let (mut client, wire, target, instance) = maintainable();
+        client.maintain_instance(&target, &instance, A::SignIn, false);
+        let (id, _) = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).remove(0);
+        // The end comes first (the answer waits for the operation log on the target)…
+        client.on_routed(RoutedNotification { target: target.clone(), method: m::PROVIDER_INSTANCE_MAINTENANCE.to_owned(),
+            params: json!({ "instance": "pi_one", "action": "signIn", "outcome": "failed", "reason": "it exited with code 1" }) });
+        // …then the answer that it started: the end stays, and no code field is offered.
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "signInStarted",
+            "url": "https://example.test/device", "acceptsCode": true }) });
+        let r = row(&client);
+        assert!(!r.wants_code);
+        assert!(r.outcome.last().unwrap().text.starts_with("Sign-in failed"), "{:?}", r.outcome);
+    }
+
+    #[test]
+    fn an_offline_target_offers_nothing() {
+        use hird_protocol::attach::ConnectionStatus;
+        let (mut client, _, target, _) = maintainable();
+        let mut entries: Vec<_> = client.state.targets.iter().map(|t| t.entry.clone()).collect();
+        entries[0].state.status = ConnectionStatus::Offline;
+        client.state.set_targets(entries);
+        let v = crate::settings::providers_view(&client.state, &target).unwrap();
+        assert!(v.rows[0].offers.is_empty());
+    }
+
 }
 
 /// A family operation whose outcome the user still has to see: accepted but not settled, or

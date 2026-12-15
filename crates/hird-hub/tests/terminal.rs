@@ -172,6 +172,7 @@ fn isolated_config(dir: &Path) -> LocalConfig {
         .with_env("HIRD_FAKE_PROVIDER", "1")
         .with_env("HIRD_CODEX_PROVIDER", "0")
         .with_env("HIRD_CLAUDE_PROVIDER", "0")
+        .with_env("HIRD_AGY_PROVIDER", "0")
 }
 
 #[test]

@@ -215,7 +215,17 @@ fn normalise(value: &Value) -> Value {
                 .filter(|(key, v)| {
                     let empty_tool_images = key.as_str() == "images" && v.as_array().is_some_and(Vec::is_empty)
                         && map.get("kind").and_then(Value::as_str) == Some("toolCall");
-                    !v.is_null() && key.as_str() != "zzIgnoredField" && !empty_tool_images
+                    // DesktopProbeResult and DesktopCertificate omit their empty lists.
+                    let empty_desktop_list = v.as_array().is_some_and(Vec::is_empty)
+                        && ((key.as_str() == "methods" && map.contains_key("reach")) || (key.as_str() == "dnsNames" && map.contains_key("sha256")));
+                    // An explicit `false` of a tool-call flag is its omitted default (D185 fields).
+                    let default_tool_flag = v.as_bool() == Some(false)
+                        && matches!(key.as_str(), "quiet" | "outputRedundant" | "incidental");
+                    !v.is_null()
+                        && key.as_str() != "zzIgnoredField"
+                        && !empty_tool_images
+                        && !empty_desktop_list
+                        && !default_tool_flag
                 })
                 .map(|(key, v)| (key.clone(), normalise(v)))
                 .collect(),
@@ -235,11 +245,15 @@ fn run(extras: bool) {
     let mut unknown = 0;
     let mut check = |label: &str, seed: u64, param_schema: &Value, roundtrip: fn(Value) -> Result<Value, String>| {
         let mut generator = Gen::new(&defs, seed, extras);
-        let input = generator.value(param_schema);
+        let mut input = generator.value(param_schema);
         unknown += generator.unknown_seen;
         let output = roundtrip(input.clone()).unwrap_or_else(|err| {
             panic!("{label} (seed {seed}) did not decode: {err}\n{}", serde_json::to_string_pretty(&input).unwrap())
         });
+        // P697 accepts explicit false, but the canonical tunnel/open omits it.
+        if label == "tunnel/open params" && input["opaque"] == false {
+            input.as_object_mut().unwrap().remove("opaque");
+        }
         assert_eq!(
             normalise(&output),
             normalise(&input),

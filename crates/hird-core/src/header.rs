@@ -521,7 +521,7 @@ pub fn composer(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Compos
         h.push_str(" · a message sent now waits in the queue");
     }
     let question_hint = match map.of(key) {
-        Some(Attention::Request(kind)) if kind.is_question_or_form() => {
+        Some(Attention::Request(kind)) if kind.leaves_composer_free() => {
             Some(format!("Pending {} · {}", kind.word(), if running {
                 "Queue delivers when the running turn ends"
             } else {
@@ -532,8 +532,8 @@ pub fn composer(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Compos
     };
     let support = crate::attachments::thread_image_support(state, key);
     let chips = chips(state.drafts.get(key), &support, Some(&key.target));
-    let blocked = if state.hub.reconnecting {
-        Some("Reconnecting to the hub…".to_owned())
+    let blocked = if state.hub.recovering() && !state.can_queue_offline(key) {
+        Some("Wait for the hub to reconnect.".to_owned())
     } else {
         crate::attachments::blocked(&chips)
     };
@@ -545,7 +545,7 @@ pub fn composer(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Compos
         stop: running && has_capability(caps, &Capability::Interrupt),
         steer: running && has_capability(caps, &Capability::Steer),
         running,
-        send_now: crate::queue::send_now(state, key),
+        send_now: if state.hub.recovering() { None } else { crate::queue::send_now(state, key) },
         editing: state.queue_edits.contains_key(key),
         chips,
         ready,

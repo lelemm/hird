@@ -2,6 +2,7 @@
 //! whose content starts at x = 20 (the UX refresh's shell spec, §2).
 
 use crate::anchors::PopupSurface as _;
+use crate::view_controller::sidebar_view;
 use egui::{self, Rect, Sense, pos2, vec2};
 use hird_core::attention::{AttentionMap, Mark};
 use hird_core::commands::Cmd;
@@ -319,6 +320,16 @@ pub(crate) fn search(app: &mut HirdApp, ctx: &egui::Context, opener: Option<egui
     app.ui.focus_search = true;
 }
 
+/// Shows the sidebar: the drawer over the forced strip on a narrow window, the inline
+/// sidebar otherwise. Does nothing when it is already shown.
+pub(crate) fn reveal(app: &mut HirdApp, ctx: &egui::Context, fallback: &'static str) {
+    if forced_strip(app, ctx) {
+        open_drawer(app, ctx, None, fallback);
+    } else {
+        app.ui.sidebar.collapsed = false;
+    }
+}
+
 fn open_drawer(app: &mut HirdApp, ctx: &egui::Context, opener: Option<egui::Id>, fallback: &'static str) {
     if app.ui.sidebar_drawer.is_none() {
         let opener = opener.or_else(|| ctx.memory(|m| m.focused()))
@@ -410,7 +421,7 @@ pub(crate) fn show_drawer(ui: &mut egui::Ui, app: &mut HirdApp, body: Rect, map:
         });
 
     if actions[before..].iter().any(|action| matches!(action,
-        Action::Open(_) | Action::OpenRequest(_) | Action::NewThread | Action::NewProject(_) | Action::NewAt { .. }
+        Action::Desktop(_) | Action::Open(_) | Action::OpenRequest(_) | Action::NewThread | Action::NewProject(_) | Action::NewAt { .. }
         | Action::Nav(_) | Action::NeedsNext | Action::Settings(true) | Action::SettingsPage(_)))
     {
         close_drawer(app, &ctx);
@@ -435,11 +446,23 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now
 
 fn show_contents(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, side: Rect, actions: &mut Vec<Action>) {
     // A fresh install: just the name, a disabled search field, and the footer (screen 07).
-    let fresh = hird_core::first_run::is_first_run(&app.client.state);
+    let fresh = hird_core::first_run::is_first_run(&app.client.state) && app.ui.sidebar_tab != hird_core::schedules::SidebarTab::Desktops && !app.client.state.targets.iter().any(|t| t.entry.state.daemon.as_ref().is_some_and(|d| d.remote_desktop));
     let bar = Rect::from_min_size(side.min, vec2(side.width(), crate::titlebar::HEIGHT));
     top_bar(ui, app, map, now, bar, fresh, actions);
-    let search = Rect::from_min_size(pos2(side.left() + INSET, bar.bottom()), vec2(side.width() - INSET * 2.0, control::HEIGHT));
+    // **Threads | Schedules | Desktops** (P627): a row of its own under the bar, so the bar's history
+    // buttons, Needs you and New keep their room at every width.
+    let mut below_bar = bar.bottom();
+    if !fresh {
+        let tabs = Rect::from_min_size(pos2(side.left() + INSET + row::PAD_X, below_bar), vec2(side.width() - (INSET + row::PAD_X) * 2.0, control::HEIGHT));
+        crate::schedules_ui::switch(ui, app, tabs, actions);
+        below_bar = tabs.bottom();
+    }
+    let search = Rect::from_min_size(pos2(side.left() + INSET, below_bar), vec2(side.width() - INSET * 2.0, control::HEIGHT));
     search_field(ui, app, search, !fresh);
+    sidebar_view::upkeep_search(app);
+    if let Some(at) = sidebar_view::search_deadline(app) {
+        ui.ctx().request_repaint_after(at.saturating_duration_since(std::time::Instant::now()));
+    }
     let foot = Rect::from_min_max(pos2(side.left() + INSET, side.bottom() - INSET - row::ONE), pos2(side.right() - INSET, side.bottom() - INSET));
     let mut bottom = foot.top() - space::S;
     let sel_bar = bar_height(ui, app, side.width() - INSET * 2.0).map(|h| {
@@ -448,16 +471,23 @@ fn show_contents(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: 
         r
     });
     let mut top = search.bottom() + space::S;
-    // Attached to a real hub, the search goes to the hub (by id or fuzzy title, across every
-    // cached target, paged); the demo filters its own list.
+    // Searching (P631): title matches from the hub, then In conversations; the find request is
+    // made by the shared upkeep (view_controller::sidebar_view::upkeep_search).
     let mut found = false;
-    if app.uses_hub_search() {
-        let q = app.ui.search.clone();
-        app.client.find(&q);
-        if app.client.state.find.is_some() {
-            find_results(ui, app, map, Rect::from_min_max(pos2(side.left(), top), pos2(side.right(), bottom)), actions);
-            found = true;
-        }
+    if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops {
+        crate::desktop_ui::list(ui, app, Rect::from_min_max(pos2(side.left(), top), pos2(side.right(), bottom)), actions);
+        footer(ui, app, now, foot, actions);
+        return;
+    }
+    // The Schedules tab (P627): its own list, filtered by the same search field.
+    if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Schedules {
+        crate::schedules_ui::list(ui, app, now, Rect::from_min_max(pos2(side.left(), top), pos2(side.right(), bottom)), actions);
+        footer(ui, app, now, foot, actions);
+        return;
+    }
+    if app.client.state.find.is_some() {
+        find_results(ui, app, map, Rect::from_min_max(pos2(side.left(), top), pos2(side.right(), bottom)), actions);
+        found = true;
     }
     if !found {
         top = inbox_rows(ui, app, side, top, actions);
@@ -470,8 +500,10 @@ fn show_contents(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: 
 }
 
 /// The bar (40, in the title-bar row): wordmark at 20 · back, forward, needs-you · flexible ·
-/// New · collapse (its hit area ending at width − 8). Measured: when back, forward and
-/// needs-you do not fit, they move together into one `⋯` that lists them with their keys.
+/// Mark all as read (open envelope, while anything is unread) · New · collapse (its hit area
+/// ending at width − 8). Measured: when back, forward and needs-you do not fit, they move
+/// together into one `⋯` that lists them with their keys; when the envelope does not fit
+/// beside that `⋯`, Mark all as read moves into it too.
 #[allow(clippy::too_many_arguments, reason = "the bar needs the window's state")]
 fn top_bar(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, bar: Rect, fresh: bool, actions: &mut Vec<Action>) {
     let p = app.p;
@@ -501,9 +533,20 @@ fn top_bar(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, b
     let size = ux_side::quiet_size(ui, "New");
     let new = Rect::from_min_size(pos2(collapse.left() - size.x, cy - size.y / 2.0), size);
     new_menu(ui, app, new, actions);
+    let unread = if app.startup_stale() { 0 } else { hird_core::sidebar::unseen_count(&app.client.state) };
+    // The envelope sits left of New only while it leaves room for the `⋯` (or back) at `x`;
+    // in a narrower bar it moves into the `⋯` menu instead of overlapping it.
+    let mark_rect = Rect::from_min_size(pos2(new.left() - row::ICON_HIT, cy - row::ICON_HIT / 2.0), egui::Vec2::splat(row::ICON_HIT));
+    let mark_inline = unread > 0 && x + row::ICON_HIT + space::S <= mark_rect.left();
+    let right_edge = if mark_inline {
+        mark_all_read_button(ui, app, mark_rect, unread, "sidebar.bar.markRead", actions);
+        mark_rect.left()
+    } else {
+        new.left()
+    };
     let needs = app.needs_count(map, now);
     let needs_w = if needs > 0 { ux_side::needs_width(ui, needs) } else { 0.0 };
-    if x + row::ICON_HIT * 2.0 + needs_w + space::S <= new.left() {
+    if x + row::ICON_HIT * 2.0 + needs_w + space::S <= right_edge {
         crate::nav::button(ui, app, ux_side::icon_hit(x, cy), false, actions);
         crate::nav::button(ui, app, ux_side::icon_hit(x + row::ICON_HIT, cy), true, actions);
         if needs > 0 {
@@ -511,7 +554,22 @@ fn top_bar(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, b
             needs_button(ui, app, r, needs, "sidebar.bar.needs", actions);
         }
     } else {
-        overflow(ui, app, ux_side::icon_hit(x, cy), needs, actions);
+        let folded_unread = if mark_inline { 0 } else { unread };
+        overflow(ui, app, ux_side::icon_hit(x, cy), needs, folded_unread, actions);
+    }
+}
+
+/// The global Mark all as read icon button (open envelope) beside New in the top bar and strip.
+/// `unread` is only the count for the tooltip; the keys are collected when it is clicked.
+pub(crate) fn mark_all_read_button(ui: &mut egui::Ui, app: &HirdApp, rect: Rect, unread: usize, anchor: &str, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let tip = hird_core::sidebar::mark_all_read_tooltip(unread);
+    let resp = ui.interact(rect, egui::Id::unique(anchor), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
+    let painted = ux_side::icon_action(ui.painter(), &p, rect, ux_side::state(&resp, anchor), icon::MAIL_READ);
+    crate::anchors::record(ui.ctx(), anchor, painted);
+    if resp.on_hover_text(crate::commander::tip(app, &tip, Cmd::MarkAllRead)).clicked() {
+        actions.push(Action::MarkRead(hird_core::sidebar::all_unseen_keys(&app.client.state)));
     }
 }
 
@@ -525,6 +583,17 @@ fn new_menu(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, actions: &mut Vec<
     let st = ux_side::or(ux_side::state(&resp, "sidebar.bar.new"), Interaction { open, ..Interaction::default() });
     let painted = ux_side::quiet(ui, &p, rect, st, "New");
     crate::anchors::record(ui.ctx(), "sidebar.bar.new", painted);
+    if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops {
+        if resp.on_hover_text("New desktop").clicked() { actions.push(Action::Desktop(None)); }
+        return;
+    }
+    if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Schedules {
+        // In the Schedules tab New starts a schedule draft (P627).
+        if resp.on_hover_text("New schedule").clicked() {
+            actions.push(Action::NewSchedule);
+        }
+        return;
+    }
     let resp = resp.on_hover_text(hird_core::sidebar::NEW_TIP);
     new_menu_popup(app, &resp, actions);
 }
@@ -583,7 +652,7 @@ pub(crate) fn needs_button(ui: &mut egui::Ui, app: &HirdApp, rect: Rect, n: usiz
 
 /// The bar's `⋯` when back, forward and needs-you do not fit: one menu listing them with
 /// their keys.
-fn overflow(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, needs: usize, actions: &mut Vec<Action>) {
+fn overflow(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, needs: usize, unread: usize, actions: &mut Vec<Action>) {
     let p = app.p;
     let resp = ui.interact(rect, egui::Id::unique("sidebar-overflow"), Sense::click()).on_hover_text("Back, forward and threads that need you");
     let popup_id = egui::Popup::default_response_id(&resp);
@@ -597,11 +666,16 @@ fn overflow(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, needs: usize, acti
         .map(|entry| Entry::Item(MenuRow { disabled: !entry.enabled, ..MenuRow::new(entry.label)
             .trailing(app.ui.bindings.label(entry.command)).id(entry.id) }))
         .collect();
+    // In a bar too narrow for the envelope, Mark all as read is listed here.
+    if unread > 0 {
+        entries.push(Entry::Item(MenuRow::new(hird_core::sidebar::MARK_ALL_READ).trailing(app.ui.bindings.label(Cmd::MarkAllRead)).id("nav.markAllRead")));
+    }
     entries.push(Entry::Scope("sidebar.overflow".into()));
     ux_side::placed(ux_side::popup(egui::Popup::menu(&resp)), resp.rect).show_surface("sidebar", |ui| match ux_side::menu_body(ui, &p, egui::Id::unique("sidebar-overflow-menu"), &entries, 220.0, resp.id) {
         Some(0) => actions.push(Action::Nav(-1)),
         Some(1) => actions.push(Action::Nav(1)),
         Some(2) => actions.push(Action::NeedsNext),
+        Some(3) if unread > 0 => actions.push(Action::MarkRead(hird_core::sidebar::all_unseen_keys(&app.client.state))),
         _ => {}
     });
 }
@@ -1039,25 +1113,43 @@ fn inbox_rows(ui: &mut egui::Ui, app: &HirdApp, side: Rect, top: f32, actions: &
     y + space::S
 }
 
-/// The thread menu (D109) as flat menu entries: a separator becomes a gap between groups.
+/// The thread menu (D109) as menu entries: a separator becomes a gap between groups, a row
+/// with children a submenu (P629). `acts[i]` is row `i`'s action, `subs[i]` its children's.
 pub(crate) fn thread_menu_entries(entries: &[MenuEntry], scope: &str) -> (Vec<Entry>, Vec<Option<MenuAction>>) {
+    let (out, acts, _) = thread_menu_tree(entries, scope);
+    (out, acts)
+}
+
+fn menu_row(i: &hird_core::thread_menu::MenuItem) -> MenuRow {
+    let row = MenuRow { disabled: !i.enabled, danger: i.danger, reason: i.reason.map(str::to_owned), ..MenuRow::new(i.label).id(menu_action_id(i.action)) };
+    match i.checked { Some(on) => row.checked(on), None => row }
+}
+
+/// [`thread_menu_entries`] with each submenu's actions.
+pub(crate) fn thread_menu_tree(entries: &[MenuEntry], scope: &str) -> (Vec<Entry>, Vec<Option<MenuAction>>, Vec<Vec<MenuAction>>) {
     let mut out = Vec::new();
     let mut acts = Vec::new();
+    let mut subs = Vec::new();
     for e in entries {
         match e {
             MenuEntry::Separator => {
                 out.push(Entry::Gap);
                 acts.push(None);
+                subs.push(Vec::new());
             }
             MenuEntry::Item(i) => {
-                out.push(Entry::Item(MenuRow { disabled: !i.enabled, danger: i.danger, reason: i.reason.map(str::to_owned), ..MenuRow::new(i.label).id(menu_action_id(i.action)) }));
+                let mut row = menu_row(i);
+                row.submenu = i.children.iter().map(|c| Entry::Item(menu_row(c))).collect();
+                out.push(Entry::Item(row));
                 acts.push(Some(i.action));
+                subs.push(i.children.iter().map(|c| c.action).collect());
             }
         }
     }
     out.push(Entry::Scope(scope.to_owned()));
     acts.push(None);
-    (out, acts)
+    subs.push(Vec::new());
+    (out, acts, subs)
 }
 
 /// A thread-menu action's stable id: its name in camelCase (`copyId`, `takeOver`, `createPr`).
@@ -1087,14 +1179,19 @@ pub(crate) fn row_menu(ui: &egui::Ui, app: &mut HirdApp, key: &hird_core::Thread
         return false;
     }
     let p = app.p;
-    let (entries, acts) = thread_menu_entries(&thread_menu(&app.client.state, key, now), scope);
+    let (entries, acts, subs) = thread_menu_tree(&thread_menu(&app.client.state, key, now), scope);
     let mut picked = None;
     ux_side::placed(ux_side::popup(egui::Popup::from_response(resp)), ux_side::menu_anchor(ui.ctx(), resp.rect))
         .kind(egui::PopupKind::Menu)
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .show_surface("sidebar", |ui| {
-            picked = ux_side::menu_body(ui, &p, egui::Id::unique(("thread-menu", salt, key.to_string())), &entries, 200.0, resp.id).and_then(|i| acts[i]);
+            picked = ux_side::menu_body_path(ui, &p, egui::Id::unique(("thread-menu", salt, key.to_string())), &entries, 200.0, resp.id)
+                .and_then(|path| match path[..] {
+                    [i] => acts[i],
+                    [i, j] => subs[i].get(j).copied(),
+                    _ => None,
+                });
         });
     if let Some(a) = picked {
         run_menu_action(app, ui.ctx(), key, a, actions);
@@ -1110,6 +1207,7 @@ pub(crate) fn row_menu(ui: &egui::Ui, app: &mut HirdApp, key: &hird_core::Thread
 fn find_results(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, area: Rect, actions: &mut Vec<Action>) {
     let p = app.p;
     let Some(f) = app.client.state.find.clone() else { return };
+    let conversations = sidebar_view::conversations::section(app);
     let inner = Rect::from_min_max(pos2(area.left() + INSET, area.top()), pos2(area.right() - INSET, area.bottom()));
     ui.scope_builder(egui::UiBuilder::new().max_rect(inner).id_salt("find-list-scope"), |ui| {
         ui.set_clip_rect(area);
@@ -1125,7 +1223,7 @@ fn find_results(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, area: 
                 let (r, _) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::hover());
                 ux_side::put(ui.painter(), ux_side::elided(ui, e, &ux::font(text::CAPTION), p.failed, w - row::PAD_X * 2.0), r.left() + row::PAD_X, r.top(), r.height(), p.failed);
             }
-            caption(ui, &if f.loading && f.results.is_empty() { "Searching…".to_owned() } else { format!("{} found", f.total) }, p.text2);
+            caption(ui, &if f.loading && f.results.is_empty() { "Searching…".to_owned() } else { format!("Title or ID · {}", f.total) }, p.text2);
             for key in &f.results {
                 let st = &app.client.state;
                 let Some(s) = st.summary(key) else { continue };
@@ -1134,14 +1232,12 @@ fn find_results(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, area: 
                 let machine = st.target_name(&key.target);
                 let mut stt = ux::interaction(&resp);
                 stt.selected = st.selected_thread() == Some(key);
-                ux::line_row(ui, &p, rect, stt, &ux::LineRow { lead: ux::Lead::Mark(mark), label: &s.title, trailing: Some((&machine, None)), depth: 0 });
+                let painted = ux::line_row(ui, &p, rect, stt, &ux::LineRow { lead: ux::Lead::Mark(mark), label: &s.title, trailing: Some((&machine, None)), depth: 0 });
+                ux_side::record_visible(ui, format!("sidebar.row.{key}"), painted);
                 if resp.clicked() {
                     actions.push(Action::Open(key.clone()));
                 }
                 row_menu(ui, app, key, &resp, app.now(), "sidebar.thread", "side", actions);
-            }
-            if f.results.is_empty() && !f.loading && f.error.is_none() {
-                caption(ui, "No thread matches.", p.text2);
             }
             if f.cursor.is_some() && !f.loading {
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::click());
@@ -1150,8 +1246,66 @@ fn find_results(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, area: 
                     app.client.find_more();
                 }
             }
+            if let Some(section) = conversations {
+                caption(ui, section.heading, p.text2);
+                for hit in &section.rows {
+                    conversation_row(ui, app, hit, actions);
+                }
+                if let Some(label) = section.more {
+                    let (rect, resp) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::click());
+                    ux::disclosure_line(ui, &p, rect, ux::interaction(&resp), label);
+                    if resp.clicked() {
+                        app.client.find_text_more();
+                    }
+                }
+                for line in section.notes {
+                    caption(ui, &line, p.text2);
+                }
+            }
         });
     });
+}
+
+/// Stable focus by thread, even when another machine inserts newer hits above it.
+fn conversation_row(ui: &mut egui::Ui, app: &mut HirdApp, hit: &sidebar_view::conversations::Row, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let height = 2.0 * space::S + text::UI.line + 3.0 * text::CAPTION.line;
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+    let id = egui::Id::unique(("conversation-hit", &hit.key));
+    let resp = ui.interact(rect, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} on {}", hit.title, hit.machine)));
+    ux::reveal_focus(ui, id, rect);
+    if resp.clicked() { actions.push(Action::Open(hit.key.clone())); }
+    if !ui.is_rect_visible(rect) { return; }
+    let mut st = ux::interaction(&resp);
+    st.selected = hit.selected;
+    let painter = ui.painter();
+    ux::row_back(painter, &p, rect, st);
+    let inner = rect.shrink2(vec2(row::PAD_X, space::S));
+    let title = ux_side::elided(ui, &hit.title, &ux::font(text::UI), p.text, inner.width());
+    let ink = ux_side::put(painter, title, inner.left(), inner.top(), text::UI.line, p.text);
+    ux_side::record_visible(ui, format!("sidebar.conversation.{}", hit.key), Painted { visual: rect, hit: rect, text: Some(ink) });
+    let font = ux::font(text::CAPTION);
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = inner.width();
+    job.wrap.max_rows = 2;
+    for span in &hit.snippet {
+        let mut style = egui::TextFormat::simple(font.clone(), p.text2);
+        style.line_height = Some(text::CAPTION.line);
+        if span.matched {
+            style.color = p.text;
+            style.background = p.selection_bg;
+        }
+        job.append(&span.text, 0.0, style);
+    }
+    let snippet = ui.fonts_mut(|f| f.layout_job(job));
+    let meta_top = inner.top() + text::UI.line + snippet.size().y;
+    painter.galley(inner.left_top() + vec2(0.0, text::UI.line), snippet, p.text2);
+    let meta = format!("{} · {}", hit.machine, hit.date);
+    let meta = ux_side::elided(ui, &meta, &font, p.text2, inner.width());
+    ux_side::put(painter, meta, inner.left(), meta_top, text::CAPTION.line, p.text2);
+    ux::row_front(painter, &p, rect, st);
+    row_menu(ui, app, &hit.key, &resp, app.now(), "sidebar.thread", "conversation", actions);
 }
 
 /// The footer (32): Settings (gear in the slot at 20) left; one labelled, focusable **Usage
@@ -1473,6 +1627,7 @@ fn header(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, rect: Rect, actions
     let discovery = app.client.state.header_discovery(h);
     let has_disclosure = s.discovery.as_ref().is_some_and(|d| d.count > 0);
     let has_menu = h.temporary || h.project.is_some() || discovery.is_some() || orphan_section_actions(app, s)
+        || !s.unseen_keys.is_empty()
         || (matches!(s.kind, SectionKind::Group | SectionKind::Pinned)
             && (has_rows || has_disclosure || !s.action_keys().is_empty()));
     let anchor = format!("sidebar.group.{}", s.id);
@@ -1600,6 +1755,7 @@ pub(crate) fn header_menu(app: &mut HirdApp, s: &Section, h: &hird_core::sidebar
     // (entry, what it does)
     enum Do {
         New,
+        MarkRead,
         Create,
         Dismiss,
         Archive,
@@ -1620,20 +1776,23 @@ pub(crate) fn header_menu(app: &mut HirdApp, s: &Section, h: &hird_core::sidebar
     if new_thread.is_some() {
         push(Entry::Item(MenuRow::new("New Thread").id("section.newThread")), Some(Do::New));
     }
-    if !compact {
-        if h.temporary {
-            push(Entry::Item(MenuRow::new("Create project…").id("section.createProject")), Some(Do::Create));
-            // Hide every thread of this folder in the window ("Show dismissed" lists them again).
-            push(Entry::Item(MenuRow::new("Dismiss all").id("section.dismissAll")), Some(Do::Dismiss));
-            if !keys.is_empty() {
-                push(Entry::Gap, None);
-            }
+    if !compact && h.temporary {
+        push(Entry::Item(MenuRow::new("Create project…").id("section.createProject")), Some(Do::Create));
+        // Hide every thread of this folder in the window ("Show dismissed" lists them again).
+        push(Entry::Item(MenuRow::new("Dismiss all").id("section.dismissAll")), Some(Do::Dismiss));
+        if !s.unseen_keys.is_empty() || !keys.is_empty() {
+            push(Entry::Gap, None);
         }
+    }
+    if !s.unseen_keys.is_empty() {
+        push(Entry::Item(MenuRow::new(hird_core::sidebar::MARK_ALL_READ).id("section.markAllRead")), Some(Do::MarkRead));
+    }
+    if !compact {
         if !keys.is_empty() && orphan_section_actions(app, s) {
             let delete = MenuRow { danger: true, ..MenuRow::new(format!("Delete all ({})…", keys.len())).id("section.deleteAll") };
             push(Entry::Item(delete), Some(Do::Delete));
             push(Entry::Item(MenuRow::new("Keep all as threads").id("section.keepAll")), Some(Do::Keep));
-        } else if !keys.is_empty() {
+        } else if matches!(s.kind, SectionKind::Group | SectionKind::Pinned) && !keys.is_empty() {
             push(Entry::Item(MenuRow::new(format!("Archive all ({})…", keys.len())).id("section.archiveAll")), Some(Do::Archive));
             push(Entry::Item(MenuRow::new("Mute all…").id("section.muteAll")), Some(Do::Mute));
         }
@@ -1686,7 +1845,7 @@ pub(crate) fn header_menu(app: &mut HirdApp, s: &Section, h: &hird_core::sidebar
     }
     // A user project's thread discovery (P428), last.
     if !compact && let Some((label, resumes, _)) = &discovery {
-        if !keys.is_empty() || new_thread.is_some() {
+        if !keys.is_empty() || new_thread.is_some() || !s.unseen_keys.is_empty() {
             push(Entry::Gap, None);
         }
         if *resumes {
@@ -1711,6 +1870,7 @@ pub(crate) fn header_menu(app: &mut HirdApp, s: &Section, h: &hird_core::sidebar
     let mut create = None;
     match picked.and_then(|i| does[i].as_ref()) {
         Some(Do::New) => actions.extend(new_thread),
+        Some(Do::MarkRead) => actions.push(Action::MarkRead(s.unseen_keys.clone())),
         Some(Do::Create) => create = h.folder.clone(),
         Some(Do::Dismiss) => actions.extend(keys.iter().map(|k| Action::Dismiss(k.clone(), true))),
         Some(Do::Archive) => actions.push(Action::OpenBulkArchive(keys.clone())),
@@ -1928,6 +2088,10 @@ pub(crate) fn run_menu_action(app: &mut HirdApp, ctx: &egui::Context, key: &hird
         MenuAction::KeepOrphan => actions.push(Action::KeepOrphans(vec![k], true)),
         MenuAction::UndoKeepOrphan => actions.push(Action::KeepOrphans(vec![k], false)),
         MenuAction::CreatePr => actions.push(Action::OpenCreatePr(k)),
+        MenuAction::FinishNotice => {}
+        MenuAction::FinishNotify => app.client.set_finish_notice(&k, Some(hird_protocol::attach::FinishNotice::Notify)),
+        MenuAction::FinishCall => app.client.set_finish_notice(&k, Some(hird_protocol::attach::FinishNotice::Call)),
+        MenuAction::FinishOff => app.client.set_finish_notice(&k, None),
     }
 }
 

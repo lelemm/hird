@@ -82,7 +82,7 @@ class TranscriptStates {
     fun of(thread: String, row: String) = map.getOrPut("$thread\u0000$row") { RowState() }
 }
 
-private val CardKinds = setOf("workflow", "artifact", "approval", "permission", "question", "form", "budget", "dialog")
+private val CardKinds = setOf("workflow", "artifact", "approval", "permission", "scheduleProposal", "question", "form", "budget", "dialog")
 
 internal fun isTranscriptCard(kind: String) = kind in CardKinds
 private val ProseKinds = setOf("agent", "task", "notice", "file", "mesh")
@@ -317,6 +317,20 @@ private fun HandoffRow(row: JsonObject) {
     }
 }
 
+/**
+ * Whether an activity row opens. A tool or agent call opens only when the controller offers its
+ * toggle (unified-tool-presentation zero-redundancy): its parts, heading or pills alone may only repeat the row (a bare
+ * **Success**, *Will tell* and the peer), so they do not make it tappable.
+ */
+internal fun activityCanExpand(row: JsonObject): Boolean {
+    if (row["alwaysExpanded"].flag()) return false
+    if (ActionItem.of(row["groupToggle"])?.enabled == true || ActionItem.of(row["activityToggle"])?.enabled == true) return true
+    if (row["kind"].str == "tool" || row["kind"].str == "call") return false
+    return row["pills"].objects.isNotEmpty() ||
+        row["parts"].objects.any { it["kind"].str == "image" || it["text"].text != null } ||
+        listOf("detail", "message", "result", "receipt", "heading").any { row[it].text != null }
+}
+
 @Composable
 private fun ActivityRow(row: JsonObject, state: RowState, submit: (ActionItem, Boolean) -> Unit) {
     val c = LocalHird.current
@@ -327,9 +341,7 @@ private fun ActivityRow(row: JsonObject, state: RowState, submit: (ActionItem, B
     val toggle = ActionItem.of(row["activityToggle"])
     val isGroup = group?.enabled == true
     val alwaysExpanded = row["alwaysExpanded"].flag()
-    val canExpand = !alwaysExpanded && (isGroup || toggle?.enabled == true || peers.isNotEmpty() ||
-        row["parts"].objects.any { it["kind"].str == "image" || it["text"].text != null } ||
-        listOf("detail", "message", "result", "receipt", "heading").any { row[it].text != null })
+    val canExpand = activityCanExpand(row)
     val open = if (isGroup) row["groupOpen"].flag() else
         row["activityOpen"].flag(state.expanded["activity"] ?: row["defaultExpanded"].flag())
     val stepLabel = if (canExpand && !isGroup) row["stepLabel"].text ?:
@@ -369,7 +381,10 @@ private fun ActivityRow(row: JsonObject, state: RowState, submit: (ActionItem, B
                 horizontalArrangement = Arrangement.spacedBy(m.xs), verticalAlignment = Alignment.CenterVertically,
             ) {
                 row["icon"].text?.let { ActivityIcon(it, row["tone"].text) }
-                BasicText(title, Modifier.weight(1f), style = type.ui.copy(color = c.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                BasicText(title, Modifier.weight(1f, fill = row["kind"].str != "changes" && row["failures"].text == null), style = type.ui.copy(color = c.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // A script group's failures (P752), in the failed colour; never cut.
+                row["failures"].text?.let { T("·", type.ui, c.muted); T(it, type.ui, c.failure) }
+                if (row["failures"].text != null) Spacer(Modifier.weight(1f))
                 row["added"].text?.let { T(it, type.small, c.gitAdded) }
                 row["removed"].text?.let { T(it, type.small, c.gitDeleted) }
                 (stepLabel ?: row["tail"].text?.takeIf { isGroup }?.let { "· $it" })?.let { label ->

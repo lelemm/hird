@@ -58,6 +58,9 @@ pub struct Options {
     pub custom_fonts: bool,
 }
 
+/// One compressed picture in flight per viewer. Only a wake travels through the frame queue.
+pub(crate) type Picture = std::sync::Arc<Mutex<Option<(hird_protocol::StreamId, Vec<Vec<u8>>, crate::desktop_frame::Decoder)>>>;
+
 /// One controller, running on its own thread. Every method takes `&self` and the type is
 /// `Sync`, so one controller can be shared between a thread that waits for frames and one that
 /// sends commands and stops it.
@@ -66,6 +69,9 @@ pub struct ViewController {
     /// Unbounded, so sending a command never blocks; a relay thread feeds the loop's own
     /// bounded input (which its wakes share).
     commands: mpsc::Sender<Input>,
+    picture: Picture,
+    /// The shown browser cast's picture (P748), beside the desktop's.
+    cast_picture: Picture,
     frames: Mutex<mpsc::Receiver<String>>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -126,6 +132,8 @@ impl ViewController {
     pub fn start(options: Options) -> io::Result<Self> {
         let connection = Connection::channel();
         let input = connection.sender();
+        let picture = connection.picture.clone();
+        let cast_picture = connection.cast_picture.clone();
         if options.browser_host {
             let _ = input.send(Input::Command(json!({ "command": "shell.browserHost", "payload": {} })));
         }
@@ -166,7 +174,32 @@ impl ViewController {
             };
             let _ = sink.frames.send(json!({ "stopped": { "error": error } }).to_string());
         })?;
-        Ok(Self { commands, frames: Mutex::new(frames), thread: Mutex::new(Some(thread)) })
+        Ok(Self { commands, picture, cast_picture, frames: Mutex::new(frames), thread: Mutex::new(Some(thread)) })
+    }
+
+    /// Called on the Android frame reader, never the renderer. The stream id
+    /// identifies the viewer even if a late frame races a switch of desktop.
+    pub fn desktop_tile(&self) -> Option<([u8; 16], Vec<u8>)> {
+        self.tile(&self.picture, "desktop.invalid")
+    }
+
+    /// The browser cast's picture, as [`ViewController::desktop_tile`] (P748).
+    pub fn cast_tile(&self) -> Option<([u8; 16], Vec<u8>)> {
+        self.tile(&self.cast_picture, "browser.castInvalid")
+    }
+
+    fn tile(&self, slot: &Picture, invalid: &str) -> Option<([u8; 16], Vec<u8>)> {
+        let (stream, bytes, decoder) = slot.lock().ok()?.take()?;
+        let Some((rect, pixels)) = crate::desktop_frame::picture(&mut *decoder.lock().ok()?, &bytes) else {
+            let _ = self.command(&json!({"command":invalid,"payload":{"stream":stream}}).to_string());
+            return None;
+        };
+        let mut header = [0; 16];
+        header[..4].copy_from_slice(&stream.0.to_le_bytes());
+        let mut encoded = Vec::with_capacity(13);
+        rect.encode_header(&mut encoded);
+        header[4..].copy_from_slice(&encoded[1..]);
+        Some((header, pixels))
     }
 
     /// Queues one UI command (`{"command": …, "payload": …}`). Never blocks.

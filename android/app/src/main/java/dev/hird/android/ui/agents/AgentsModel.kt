@@ -63,10 +63,10 @@ sealed interface PillEntry {
     /** The hairline between clusters (and before "more"). */
     data object Rule : PillEntry
     /** A cluster's direction glyph: ↑ spawned by, ⑂/↓ workers, ⇄/↔ in contact. */
-    data class Cluster(val id: String, val glyph: String, val label: String) : PillEntry
+    data class Cluster(val id: String, val glyph: String, val label: String, val alive: Int? = null, val summary: String? = null) : PillEntry
     data class Agent(val id: String, val row: JsonObject, val marks: AgentMarks) : PillEntry
     /** "more (23)" with "4 alive"; [needsYou] when a hidden agent needs you. */
-    data class More(val hidden: Int, val alive: Int, val needsYou: Boolean, val firstHiddenId: String?, val unseen: Boolean = false) : PillEntry {
+    data class More(val hidden: Int, val alive: Int, val needsYou: Boolean, val firstHiddenId: String?, val unseen: Boolean = false, val running: Boolean = false, val summary: String? = null) : PillEntry {
         val lines: List<String> get() = listOfNotNull("more", "($hidden)", if (alive > 0) "$alive alive" else null)
     }
     /** The desktop compact trigger, using the controller's total rather than filtered rows. */
@@ -88,6 +88,8 @@ fun pillEntries(view: JsonElement?, variant: JsonElement? = null): List<PillEntr
     val explicit = pill["rowIds"] is kotlinx.serialization.json.JsonArray
     val order = (if (explicit) pill["rowIds"].list.map { it.str } else all.take(7).map { it["id"].str })
         .distinct().withIndex().associate { (i, id) -> id to i }
+    val header = groups.firstOrNull { g -> g["id"].str == "workers" && g["rows"].objects.any { it["id"].str in order } }
+        ?: groups.firstOrNull { g -> g["rows"].objects.any { it["id"].str in order } }
     var hasGroup = false
     val seen = HashSet<String>()
     for (g in groups) {
@@ -98,7 +100,8 @@ fun pillEntries(view: JsonElement?, variant: JsonElement? = null): List<PillEntr
         hasGroup = true
         val (heading, glyph) = clusterDefaults(id)
         val shownGlyph = g["glyph"].text ?: glyph
-        if (shownGlyph.isNotEmpty()) out += PillEntry.Cluster(id, shownGlyph, g["label"].text ?: heading)
+        if (shownGlyph.isNotEmpty()) out += PillEntry.Cluster(id, shownGlyph, g["label"].text ?: heading,
+            view["aliveTotal"].int.takeIf { g === header }, pill["summary"].text)
         for (r in visible) {
             val marks = marksOf(r)
             out += PillEntry.Agent(r["id"].str, r, marks.copy(unseen = r["pillUnseen"].flag(marks.unseen)))
@@ -110,7 +113,8 @@ fun pillEntries(view: JsonElement?, variant: JsonElement? = null): List<PillEntr
         else all.firstOrNull { it["id"].str !in order }?.get("id").text
     if (hidden > 0) {
         if (hasGroup) out += PillEntry.Rule
-        out += PillEntry.More(hidden, alive, (pill["needsYou"].int ?: 0) > 0, firstHidden, (pill["unseen"].int ?: 0) > 0)
+        out += PillEntry.More(hidden, alive, (pill["needsYou"].int ?: 0) > 0, firstHidden, (pill["unseen"].int ?: 0) > 0,
+            (pill["running"].int ?: 0) > 0, pill["summary"].text)
     }
     val compact = view["compact"]
     val count = compact["count"].int ?: 0

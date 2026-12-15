@@ -5,7 +5,7 @@
   "description": "hirdd — the HIRD daemon that runs on each target",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.16"
   },
   "bin": {
     "hirdd": "dist/hirdd.mjs"

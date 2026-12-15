@@ -30,14 +30,16 @@ mod browser;
 mod composer;
 pub(crate) use composer::TextUpdates;
 mod dialogs;
+mod desktops;
 mod files;
 mod header;
 mod inbox;
 mod markdown_view;
 mod navigation;
 mod pull_requests;
+mod schedules;
 mod settings;
-mod sidebar_view;
+pub(crate) mod sidebar_view;
 mod transcript;
 mod terminal;
 #[cfg(test)]
@@ -59,6 +61,7 @@ fn scenario_name(scenario: Scenario) -> &'static str {
     match scenario {
         Scenario::Fleet => "fleet",
         Scenario::Fresh => "fresh",
+        Scenario::ToolShowcase => "tools",
     }
 }
 
@@ -67,8 +70,9 @@ pub(super) fn stdio_main(scenario: Option<&str>, theme: Option<&str>) -> ExitCod
     let scenario = match scenario {
         Some("fleet") => Scenario::Fleet,
         Some("fresh") => Scenario::Fresh,
+        Some("tools") => Scenario::ToolShowcase,
         _ => {
-            eprintln!("HIRD: expected a demo scenario (fleet or fresh)");
+            eprintln!("HIRD: expected a demo scenario (fleet, fresh or tools)");
             return ExitCode::FAILURE;
         }
     };
@@ -119,6 +123,8 @@ pub(crate) enum Input {
 pub(crate) struct Connection {
     sender: mpsc::SyncSender<Input>,
     receiver: mpsc::Receiver<Input>,
+    pub(crate) picture: crate::view_protocol::Picture,
+    pub(crate) cast_picture: crate::view_protocol::Picture,
 }
 
 impl Connection {
@@ -126,7 +132,7 @@ impl Connection {
     /// loop) through [`Connection::sender`].
     pub(crate) fn channel() -> Self {
         let (sender, receiver) = mpsc::sync_channel(64);
-        Self { sender, receiver }
+        Self { sender, receiver, picture: Default::default(), cast_picture: Default::default() }
     }
 
     pub(crate) fn sender(&self) -> mpsc::SyncSender<Input> {
@@ -148,14 +154,17 @@ impl Connection {
             }
             let _ = stdin_sender.send(Input::Closed);
         });
-        Self { sender, receiver }
+        Self { sender, receiver, picture: Default::default(), cast_picture: Default::default() }
     }
 }
 
 /// Runs the window controller until the input closes or the window quits. Each view frame is
 /// written to `stdout` as one line of JSON and flushed.
 pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: impl Write, startup_cache: bool) -> io::Result<()> {
-    let Connection { sender, receiver } = commands;
+    let Connection { sender, receiver, picture, cast_picture } = commands;
+    let mut area = None;
+    let mut drawing = None;
+    let mut decoder: Option<(_, crate::desktop_frame::Decoder)> = None;
     let browser_dirty = Arc::new(AtomicBool::new(false));
     let wake_browser = {
         let sender = sender.clone();
@@ -208,6 +217,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
     let mut markdown = markdown_view::MarkdownView::default();
     let mut preview_markdown = markdown_view::MarkdownView::default();
     let mut browser = browser::BrowserPipe::default();
+    browser.cast_slot(cast_picture);
     let mut refresh_browser = true;
     let mut browser_deadline = None;
     let result = (|| loop {
@@ -215,6 +225,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
             .lock()
             .expect("repaint deadline")
             .is_some_and(|at| at <= Instant::now())
+            || sidebar_view::search_deadline(&app).is_some_and(|at| at <= Instant::now())
             || composer::markdown_deadline(&app).is_some_and(|at| at <= Instant::now());
         if once || due {
             let frame_started = Instant::now();
@@ -268,6 +279,14 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                     }
                 },
             );
+            if crate::desktop_ui::prepare_session(&mut app) && window_shown {
+                desktops::present(&mut app, area, &ctx);
+            } else {
+                // A backgrounded activity may keep the same measured viewport
+                // on resume. Retain that size while its selection survives.
+                if app.client.desktops.selected.is_none() { area = None; }
+                crate::desktop_ui::suspend(&mut app);
+            }
             app.persist_prefs();
             if let Some(image) = app.images.take_viewer_frame() {
                 write_frame(&mut stdout, &json!({ "imageViewer": image }))?;
@@ -419,6 +438,22 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                 .update(&mut app, window_shown, wake_browser.clone(), &mut stdout)?
                 .and_then(|delay| Instant::now().checked_add(delay));
         }
+        if window_shown && let Some(pointer) = app.client.desktops.take_pointer() {
+            write_frame(&mut stdout, &json!({"desktopPointer": pointer}))?;
+        }
+        // The frame reader decodes all bands into one patch. JNI owns it until
+        // the renderer draws and acknowledges the complete picture.
+        if decoder.as_ref().is_some_and(|(stream, _)| Some(*stream) != app.client.desktops.stream) {
+            decoder = None;
+            picture.lock().expect("desktop tile").take();
+        }
+        if drawing != app.client.desktops.stream { drawing = None; }
+        if window_shown && drawing.is_none() && let Some(tile) = app.client.desktops.take_frame() {
+            drawing = Some(tile.0);
+            let (_, reference) = decoder.get_or_insert_with(|| (tile.0, Default::default()));
+            *picture.lock().expect("desktop tile") = Some((tile.0, tile.1, reference.clone()));
+            write_frame(&mut stdout, &json!({"desktopTile": true}))?;
+        }
         // A demo hub answers in place and has no waker: when the browser's requests (a folder,
         // a file, a diff) were answered just now, take another pass instead of waiting for input.
         if app.demo.is_some() && app.pump_demo() {
@@ -428,6 +463,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
         let next = (*deadline.lock().expect("repaint deadline"))
             .into_iter()
             .chain(browser_deadline)
+            .chain(sidebar_view::search_deadline(&app))
             .chain(composer::markdown_deadline(&app))
             .min();
         let input = match next {
@@ -456,7 +492,10 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                     && app.demo.is_some() && app.ui.platform == hird_core::input::Platform::Android;
                 let recovery = (command == "settings.action" && settings::hub_recovery_command_allowed(&app, payload))
                     || (command == "settings.close" && app.hub_recovery_action(&Action::Settings(false)));
-                if !demo_fixture && !recovery && !hird_core::startup::frame_command_allowed(stale, frame["startupRevision"].as_u64(), app.startup_revision(), command) {
+                // Call notifications can arrive before the cached thread list is reconciled.
+                // Only a live invitation or an exact running peer can bypass the stale UI gate.
+                let live_call = crate::voice_call::live_command(&app, command, payload);
+                if !demo_fixture && !recovery && !live_call && !hird_core::startup::frame_command_allowed(stale, frame["startupRevision"].as_u64(), app.startup_revision(), command) {
                     continue;
                 }
                 if command == "shell.threadVisible" {
@@ -511,11 +550,29 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                     once = true;
                     continue;
                 }
+                if command.starts_with("desktop.") {
+                    if window_shown && app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops {
+                        if command == "desktop.ack" && drawing.is_some()
+                            && payload["stream"] == json!(drawing) && payload["id"] == json!(app.client.desktops.selected)
+                        {
+                            if let Some(stream) = drawing.take() { app.client.desktop_ack(stream); }
+                        } else {
+                            once |= desktops::command(&mut app, command, payload, &mut area);
+                        }
+                    }
+                    continue;
+                }
+                if command == "browser.castInvalid" {
+                    if let Ok(stream) = serde_json::from_value(payload["stream"].clone()) {
+                        app.client.target_pictures_failed(stream);
+                    }
+                    continue;
+                }
                 if command.starts_with("browser.") || command.starts_with("files.") || command.starts_with("terminal.") {
                     match browser.command(&mut app, window_shown, command, payload) {
                         Ok(changed) => {
                             refresh_browser |= changed;
-                            once |= changed && matches!(command, "files.add" | "files.mode" | "terminal.add" | "terminal.pasteDecision" | "terminal.panelHeight");
+                            once |= changed && matches!(command, "browser.targetBrowserPair" | "files.add" | "files.mode" | "terminal.add" | "terminal.pasteDecision" | "terminal.panelHeight");
                         }
                         Err(message) => write_frame(&mut stdout, &json!({ "error": hird_core::client::notice_sentence(&message) }))?,
                     }
@@ -635,9 +692,11 @@ fn notification_digest(app: &HirdApp) -> Option<Value> {
     let call = crate::voice_call::shell_view(app);
     let attention = crate::sidebar_cache::attention(app);
     Some(json!([
-        call, feed.revision, app.needs_count(&attention, app.now()), app.client.incoming_agent_call, app.ui.tray_on_close,
+        call, feed.revision, state.hub.activity, app.needs_count(&attention, app.now()), app.client.incoming_agent_call, app.ui.tray_on_close,
         state.hub.attached, state.hub.build, state.hub.hub_id, state.hub.host_name, state.hub.last_error,
-        app.hub_unreachable(), state.hub.moved_from, state.hub.moved.as_ref().map(|m| (&m.hub_id, &m.address)),
+        state.hub.diagnostic_telemetry, state.hub.diagnostic_request, app.diagnostic_events().last(),
+        state.hub.offer_recovery, app.hub_unreachable(), state.hub.moved_from, state.hub.moved.as_ref().map(|m| (&m.hub_id, &m.address)),
+        app.client.finished.back().map(|n| (n.id, n.at_ms)),
     ]))
 }
 
@@ -730,6 +789,10 @@ fn view(
         "hub": {
             "reachable": footer.reachable, "up": footer.up, "down": footer.down,
             "attached": state.hub.attached, "unreachable": app.hub_unreachable(),
+            "offerRecovery": state.hub.offer_recovery || matches!(state.hub.outcome, hird_core::state::HelloOutcome::Rejected(_)),
+            "diagnosticTelemetry": state.hub.diagnostic_telemetry,
+            "diagnosticRequest": state.hub.diagnostic_request,
+            "diagnosticEvents": app.diagnostic_events(),
             "error": state.hub.last_error,
             "movedFrom": state.hub.moved_from,
             "hubKind": state.hub.hub_kind,
@@ -756,6 +819,9 @@ fn view(
         "back": back, "forward": forward, "sidebarNavigation": sidebar_navigation,
         "incomingAgentCall": app.client.incoming_agent_call,
         "voiceCall": crate::voice_call::shell_view(app),
+        "activity": state.hub.activity.map(|counts| {
+            if app.client.background() { counts } else { sidebar::activity_counts(state, &attention) }
+        }),
         "needs": needs, "trayTooltip": hird_core::display::tray_tooltip(needs),
         "dismissStatusLabel": hird_core::shell_layout::DISMISS_NOTICE,
         "status": app.client.window_notice().map(|e| json!({ "id": e.id, "text": e.text, "tone": e.tone.as_str() })),
@@ -787,6 +853,10 @@ fn view(
     // Request feeds are opt-in (`shell.requestFeed`).
     if let Some(feed) = &state.hub.request_feed {
         shell["requests"] = requests_view(feed);
+    }
+    // "Tell me when it finishes" (P629): only a client on the request feed receives them.
+    if !app.client.finished.is_empty() {
+        shell["finished"] = finished_view(&app.client.finished);
     }
     if let (Some(shell), Value::Object(header)) =
         (shell.as_object_mut(), header::fields(app, &attention))
@@ -820,6 +890,28 @@ fn view(
         ("agents".into(), agents::view(app, &attention, agent_ages_ctx)),
         ("settings".into(), settings::view(app, settings_target)),
     ])
+}
+
+/// The threads the user asked about that finished (`shell.finished`, P629), newest last: each
+/// shown once by its `key`. It names the thread and its state only.
+fn finished_view(notices: &std::collections::VecDeque<hird_protocol::attach::FinishedNotice>) -> Value {
+    json!(notices.iter().map(|n| json!({
+        "key": format!("{}-{}", n.at_ms, n.id),
+        "threadId": ThreadKey::new(n.target.clone(), n.thread_id.clone()).address(),
+        "title": n.title,
+        "state": finished_state_word(&n.state),
+        "target": n.target_name,
+        "at": n.at_ms,
+    })).collect::<Vec<_>>())
+}
+
+/// The state a finished thread ended in, as its notification reads it.
+fn finished_state_word(state: &hird_protocol::ThreadState) -> &'static str {
+    match state {
+        hird_protocol::ThreadState::Failed => "Failed",
+        hird_protocol::ThreadState::Stopped => "Stopped",
+        _ => "Done",
+    }
 }
 
 /// The hub's request reminder as a list (`shell.requests`): exactly the unseen requests the
@@ -956,6 +1048,29 @@ fn a_refused_older_client_still_reports_the_hubs_build() {
     assert_eq!(shell["hub"]["build"], "0.1.0+1100");
     assert_eq!(shell["hub"]["mismatch"], true);
     assert_eq!(shell["firstRun"], true, "the update page covers the window");
+}
+
+#[cfg(test)]
+#[test]
+fn incoming_actions_require_a_live_invite_and_identical_refusals_have_distinct_attempts() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    let mut offer = json!({"key":"thread:box/thread", "sdpOffer":"offer", "incomingCallId":"invite"});
+    let start = "shell.voiceCallStart";
+    app.client.incoming_agent_call = Some(json!({"id":"invite","threadId":"box/thread"}));
+    assert!(crate::voice_call::live_command(&app, start, &offer));
+    assert!(!crate::voice_call::live_command(&app, start, &json!({"key":"thread:box/thread"})));
+    assert!(!crate::voice_call::live_command(&app, "shell.answerAgentCall", &json!({"id":"old"})));
+    app.client.incoming_agent_call = None;
+    assert!(!crate::voice_call::live_command(&app, start, &offer));
+    for id in ["first", "second"] {
+        offer["attemptId"] = json!(id);
+        dispatch(&mut app, &ctx, &mut None, start, &offer).unwrap();
+        let frame = crate::voice_call::shell_view(&app).unwrap();
+        assert_eq!(frame["attemptId"], id);
+        assert_eq!(frame["state"], "error");
+        assert!(frame["error"].as_str().unwrap().contains("expired"));
+    }
 }
 
 #[cfg(test)]
@@ -1102,6 +1217,8 @@ fn dispatch(
             header::command(app, payload);
             None
         }
+        // In the Schedules tab New starts a schedule (P627).
+        "sidebar.new" if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Schedules => Some(Action::NewSchedule),
         "sidebar.new" | "shell.new" => Some(Action::NewThread),
         "settings.start" => Some(Action::StartFirstThread),
         "shell.settings" => Some(Action::Settings(true)),
@@ -1170,6 +1287,20 @@ fn dispatch(
             None
         }
         // The device's network came up or changed (Android's network callback, P618).
+        "shell.wake" => {
+            #[cfg(feature = "hub")]
+            app.screen_woke();
+            None
+        }
+        "shell.networkState" => {
+            #[cfg(feature = "hub")]
+            if let Some(h) = &mut app.hub { h.mobile_vpn = payload["mobileVpn"] == true; }
+            None
+        }
+        "shell.diagnostics" => {
+            app.client.report_diagnostics(payload);
+            None
+        }
         "shell.network" => {
             app.check_hub_link(true);
             None
@@ -1223,22 +1354,31 @@ fn dispatch(
             if let Some(address) = string(payload, "key").strip_prefix("thread:")
                 && let Some(key) = ThreadKey::from_address(&Address(address.to_owned()))
             {
+                app.voice_call.attempt = optional_string(payload, "attemptId").map(|id| (key.clone(), id.to_owned()));
                 if let Some(invite) = optional_string(payload, "incomingCallId") {
                     crate::voice_call::invited(app, &key, string(payload, "sdpOffer").to_owned(), optional_string(payload, "language"), invite);
-                } else if app.client.state.may_act(&key) {
-                    let _ = crate::voice_call::start(app, &key, string(payload, "sdpOffer").to_owned(), optional_string(payload, "language"));
+                } else if !app.client.state.may_act(&key) {
+                    app.voice_call.refused = Some((key, "This thread is not available for a call right now.".into()));
+                } else if let Err(why) = crate::voice_call::start(app, &key, string(payload, "sdpOffer").to_owned(), optional_string(payload, "language")) {
+                    app.voice_call.refused = Some((key, why));
                 }
             }
             None
         }
         "shell.voiceCallEnd" | "shell.voiceCallPause" | "shell.voiceCallReady" => {
-            if app.client.voice_call().is_some_and(|c| format!("thread:{}", c.key) == string(payload, "key")) {
+            if app.client.voice_call().is_some_and(|c| format!("thread:{}", c.key) == string(payload, "key"))
+                && (payload.get("attemptId").is_none() || crate::voice_call::live_command(app, command, payload))
+            {
                 match command {
                     "shell.voiceCallEnd" => app.client.voice_call_end(),
                     "shell.voiceCallPause" => app.client.voice_call_pause(),
                     _ => app.client.voice_call_media(payload["connected"].as_bool().unwrap_or(true)),
                 }
             }
+            None
+        }
+        "shell.answerAgentCall" => {
+            app.client.answer_agent_call(string(payload, "id"));
             None
         }
         "shell.dismissAgentCall" => {

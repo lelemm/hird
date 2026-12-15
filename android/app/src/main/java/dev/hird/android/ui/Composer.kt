@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +43,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,22 +68,27 @@ import kotlinx.serialization.json.JsonObject
  * and the control row. Commands carry the composer's `key`.
  */
 @Composable
-fun Composer(view: JsonElement?, send: (String, Any?) -> Unit, history: JsonElement? = null, logo: Pair<String, Color?>? = null) {
+fun Composer(view: JsonElement?, send: (String, Any?) -> Unit, history: JsonElement? = null, logo: Pair<String, Color?>? = null, short: Boolean = false) {
     val composer = view as? JsonObject ?: return
     CompositionLocalProvider(LocalType provides LocalComposerType.current, LocalComposerChrome provides true) {
-        ComposerContent(composer, send, history, logo)
+        ComposerContent(composer, send, history, logo, short)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ComposerContent(composer: JsonObject, send: (String, Any?) -> Unit, history: JsonElement?, logo: Pair<String, Color?>?) {
+private fun ComposerContent(composer: JsonObject, send: (String, Any?) -> Unit, history: JsonElement?, logo: Pair<String, Color?>?, short: Boolean) {
     val c = LocalHird.current
     val type = LocalType.current
     val key = composer["key"].str
     val act: (ActionItem) -> Unit = { a -> if (a.enabled) send("composer.action", mapOf("key" to key, "id" to a.id)) }
+    // A phone held sideways with the keyboard open (P626): one line of text, the controls behind one button.
+    val folded = foldsComposer(short, androidx.compose.foundation.layout.WindowInsets.isImeVisible, dictating(composer))
+    var controlsOpen by remember(key) { mutableStateOf(false) }
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         ComposerNotices(composer, send)
+        TodoList(composer["todoList"].obj(), key, type)
         RunningCommands(composer["runningCommands"].obj(), type, act)
         Queue(composer, act)
 
@@ -93,7 +100,7 @@ private fun ComposerContent(composer: JsonObject, send: (String, Any?) -> Unit, 
         }
         if (composer["showEditor"].flag(true)) {
             // A different conversation must not inherit the previous editor's focus.
-            androidx.compose.runtime.key(key) { Editor(composer, key, send, history) }
+            androidx.compose.runtime.key(key) { Editor(composer, key, send, history, onControls = if (folded) ({ controlsOpen = true }) else null) }
         }
         if (composer["btwCommand"].flag()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -108,7 +115,46 @@ private fun ComposerContent(composer: JsonObject, send: (String, Any?) -> Unit, 
                 TextAction("Cancel") { send("planning.cancelChanges", null) }
             }
         }
-        ControlRow(composer, act, logo, send)
+        if (!folded) ControlRow(composer, act, logo, send)
+        // The sheet takes the keyboard's focus, so the row unfolds behind it; it stays open regardless.
+        if (controlsOpen) {
+            ActionSheet(null, foldedControls(composer), { controlsOpen = false }) { a ->
+                if (a.id == FOLDED_PLAN) send("planning.toggle", null) else act(a)
+            }
+        }
+    }
+}
+
+/** The id of Plan among the folded controls; it is not a composer action but `planning.toggle`. */
+internal const val FOLDED_PLAN = "planning.toggle"
+
+/** The control row's order: model, effort, speed, mode, agents, then the rest, Fork last. */
+internal fun orderedControls(composer: JsonObject): List<JsonObject> {
+    val rank = mapOf("model" to 0, "effort" to 1, "fast" to 2, "speed" to 2, "mode" to 3, "agents" to 4)
+    return composer["controls"].objects.sortedBy { if (it["id"].str == "fork") 9 else rank[it["id"].str] ?: 5 }
+}
+
+/**
+ * The control row as one sheet (P626): the same controls in the same order, each opening its own
+ * choices, and Plan after effort when the thread offers it. Named in words, since the row's icons
+ * are not shown.
+ */
+internal fun foldedControls(composer: JsonObject): List<ActionItem> {
+    val plan = composer["planning"]
+    val planItem = if (!plan["available"].flag()) null else ActionItem(FOLDED_PLAN,
+        if (plan["enabled"].flag()) "Turn Plan off" else "Turn Plan on", plan["canToggle"].flag(),
+        "Applies to the next turn".takeIf { plan["nextTurn"].flag() }, false, null, emptyList(), false)
+    val controls = orderedControls(composer).mapNotNull { ctl -> ActionItem.of(ctl) }
+    val planAfter = controls.indexOfFirst { it.id == "effort" }
+    return buildList {
+        if (planAfter < 0) planItem?.let(::add)
+        controls.forEachIndexed { i, a ->
+            val label = a.detail ?: a.label
+            // The current choice beside the name, unless the name already says it ("effort: high").
+            val choice = a.children.firstOrNull { it.checked == true }?.label?.takeUnless { label.contains(it, ignoreCase = true) }
+            add(a.copy(label = label, detail = choice))
+            if (i == planAfter) planItem?.let(::add)
+        }
     }
 }
 
@@ -148,6 +194,68 @@ fun DraftSentence(composer: JsonObject, send: (String, Any?) -> Unit, modifier: 
         sentence["detail"].text?.let { T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.padding(top = 8.dp)) }
     }
     open?.let { o -> ActionSheet(o.label, o.children, { open = null }) { act(it) } }
+}
+
+/**
+ * The thread's open plan (`todoList`) as a card: the title, the count and a progress rule. Folded
+ * (the default, to keep the transcript in view) it shows the step under way on one line; open, every
+ * step. The heading toggles it, remembered per conversation.
+ */
+@Composable
+private fun TodoList(list: JsonObject?, key: String, type: HirdType) {
+    list ?: return
+    val c = LocalHird.current
+    val metrics = LocalMetrics.current
+    var open by remember(key) { mutableStateOf(false) }
+    val steps = list["steps"].objects
+    val done = list["done"].int ?: steps.count { it["state"].str == "done" }
+    val total = (list["total"].int ?: steps.size).coerceAtLeast(1)
+    val current = steps.firstOrNull { it["state"].str == "active" } ?: steps.firstOrNull { it["state"].str != "done" }
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = metrics.xs)
+            .clip(RoundedCornerShape(metrics.cardRadius)).background(c.raised)
+            .border(metrics.hairline, c.rule, RoundedCornerShape(metrics.cardRadius)),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().clickable { open = !open }
+                .semantics { contentDescription = list["title"].str + if (open) ", open" else ", folded" }
+                .padding(horizontal = metrics.s + metrics.xs, vertical = metrics.s),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                T("Todo list", type.composerAction, weight = FontWeight.SemiBold)
+                T("$done of $total done", type.small, c.muted, modifier = Modifier.padding(start = metrics.s).weight(1f), maxLines = 1)
+            }
+            Box(Modifier.fillMaxWidth().padding(top = metrics.xs).height(metrics.hair).clip(RoundedCornerShape(metrics.hair / 2)).background(c.input)) {
+                Box(Modifier.fillMaxWidth(done.toFloat() / total).height(metrics.hair).background(c.accent))
+            }
+            if (!open) current?.let { TodoStep(it, type, maxLines = 1, modifier = Modifier.padding(top = metrics.xs)) }
+        }
+        if (!open) return@Column
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = metrics.touch * 4).verticalScroll(rememberScrollState())
+                .padding(start = metrics.s + metrics.xs, end = metrics.s + metrics.xs, bottom = metrics.s),
+        ) {
+            for (s in steps) TodoStep(s, type, maxLines = 2, modifier = Modifier.padding(bottom = metrics.xs))
+        }
+    }
+}
+
+/** One step: its mark, its text — strong while pending or under way, struck through once done. */
+@Composable
+private fun TodoStep(step: JsonObject, type: HirdType, maxLines: Int, modifier: Modifier = Modifier) {
+    val c = LocalHird.current
+    val metrics = LocalMetrics.current
+    val state = step["state"].str
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        val (glyph, color) = when (state) {
+            "done" -> "✓" to c.muted
+            "active" -> "●" to c.accent
+            else -> "○" to c.muted
+        }
+        T(glyph, type.small, color, modifier = Modifier.padding(end = metrics.s))
+        val style = if (state == "done") type.small.copy(textDecoration = TextDecoration.LineThrough) else type.small
+        T(step["text"].str, style, if (state == "done") c.muted else c.text, maxLines = maxLines, weight = if (state == "active") FontWeight.SemiBold else null)
+    }
 }
 
 @Composable
@@ -203,7 +311,7 @@ private fun Queue(composer: JsonObject, act: (ActionItem) -> Unit) {
 }
 
 @Composable
-private fun Editor(composer: JsonObject, key: String, send: (String, Any?) -> Unit, history: JsonElement?) {
+private fun Editor(composer: JsonObject, key: String, send: (String, Any?) -> Unit, history: JsonElement?, onControls: (() -> Unit)? = null) {
     val c = LocalHird.current
     val type = LocalType.current
     val remote = composer["text"]?.str
@@ -273,8 +381,13 @@ private fun Editor(composer: JsonObject, key: String, send: (String, Any?) -> Un
             Box(Modifier.clip(RoundedCornerShape(6.dp)).clickable { setText(value.text.removePrefix("!"), 0) }.padding(8.dp)) { Icon(YIcon.Close, c.muted, size = 15.dp) }
         }
     }
+    // Folded (P626): the buttons sit on the editor's row. The editor keeps its place in the tree
+    // either way, so folding (which the keyboard opening causes) does not take its focus.
+    val folded = onControls != null
+    // (The editor's block below keeps its indentation so its lines stay as they were.)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
     Box(
-        Modifier.fillMaxWidth().padding(top = 8.dp).clip(shape).background(c.input)
+        Modifier.weight(1f).padding(top = LocalMetrics.current.s).clip(shape).background(c.input)
             .then(if (focused) Modifier.border(2.dp, c.focus, shape) else Modifier)
             .heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 14.dp),
     ) {
@@ -286,7 +399,7 @@ private fun Editor(composer: JsonObject, key: String, send: (String, Any?) -> Un
                 if (changed) sendEdit(v.text, v.selection.end)
                 else send("composer.caret", mapOf("key" to key, "caret" to v.selection.end))
             },
-            enabled = editable, maxLines = 5, interactionSource = interaction,
+            enabled = editable, maxLines = if (onControls != null) 1 else 5, interactionSource = interaction,
             // A command is typed as is: no capital first letter, no autocorrect.
             keyboardOptions = if (shell) androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
                 autoCorrectEnabled = false, keyboardType = androidx.compose.ui.text.input.KeyboardType.Ascii)
@@ -297,8 +410,10 @@ private fun Editor(composer: JsonObject, key: String, send: (String, Any?) -> Un
             modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
         )
     }
-    if (shell) shellView?.get("hint").text?.let { T(it, type.small, c.muted, modifier = Modifier.padding(top = 4.dp, start = 4.dp)) }
-    ButtonRow(composer, key, send, shell, value.text.isEmpty(), history, clear = { setText("", 0) }) { text -> setText(text, text.length) }
+    if (folded) Column { ButtonRow(composer, key, send, shell, value.text.isEmpty(), history, onControls, clear = { setText("", 0) }) { text -> setText(text, text.length) } }
+    }
+    if (shell && !folded) shellView?.get("hint").text?.let { T(it, type.small, c.muted, modifier = Modifier.padding(top = LocalMetrics.current.xs, start = LocalMetrics.current.xs)) }
+    if (!folded) ButtonRow(composer, key, send, shell, value.text.isEmpty(), history, null, clear = { setText("", 0) }) { text -> setText(text, text.length) }
 }
 
 /** Focus is an edge-triggered command, not a property to restore when mounting an editor.
@@ -378,7 +493,7 @@ private fun decodeThumbnail(t: JsonObject): androidx.compose.ui.graphics.ImageBi
 }
 
 @Composable
-private fun ButtonRow(composer: JsonObject, key: String, send: (String, Any?) -> Unit, shell: Boolean, empty: Boolean, history: JsonElement?, clear: () -> Unit, recall: (String) -> Unit) {
+private fun ButtonRow(composer: JsonObject, key: String, send: (String, Any?) -> Unit, shell: Boolean, empty: Boolean, history: JsonElement?, onControls: (() -> Unit)?, clear: () -> Unit, recall: (String) -> Unit) {
     val act: (ActionItem) -> Unit = { a -> if (a.enabled) send("composer.action", mapOf("key" to key, "id" to a.id)) }
     var historySheet by remember(key, shell) { mutableStateOf(false) }
     var attachMenu by remember { mutableStateOf(false) }
@@ -405,7 +520,10 @@ private fun ButtonRow(composer: JsonObject, key: String, send: (String, Any?) ->
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val voiceUi = remember(key) { VoiceUi(key, send) { dev.hird.android.core.VoiceLanguage.current(appContext) } }
     SideEffect { voiceUi.updateSender(send) }
-    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    // Folded (P626) the row sits after the editor: no spacer, and dictation, calls, clear and
+    // history wait until the keyboard closes.
+    val folded = onControls != null
+    Row(if (folded) Modifier.padding(top = LocalMetrics.current.s) else Modifier.fillMaxWidth().padding(top = LocalMetrics.current.composerRowGap), verticalAlignment = Alignment.CenterVertically) {
         // + attaches; touch and hold offers Paste, which goes through the controller (a large
         // paste then offers Attach as file, as on desktop).
         if (!shell) attach?.let { a ->
@@ -427,16 +545,18 @@ private fun ButtonRow(composer: JsonObject, key: String, send: (String, Any?) ->
             }
         }
         ActionItem.of(composer["cancelEdit"])?.let { a -> TextAction(a.label, a.enabled && editable) { act(a) } }
-        Spacer(Modifier.weight(1f))
+        if (!folded) Spacer(Modifier.weight(1f))
         // Clear the draft: shown whenever there is text (leaving `!` mode too, since the `!` goes).
         // Dictation (voice input): on every composer, a draft's too; disabled with the reason when no
         // connected machine can transcribe (P392).
         // The microphone is the call's while one runs (docs/plan/voice-call.md): no dictation then.
-        if (voice != null && !shell) VoiceButton(voice, voiceUi, editable && !dev.hird.android.core.CallManager.phase.live && !dev.hird.android.core.CallManager.closing, composer["voiceStopToken"].text)
+        if (voice != null && !shell && !folded) VoiceButton(voice, voiceUi, editable && !dev.hird.android.core.CallManager.phase.live && !dev.hird.android.core.CallManager.closing, composer["voiceStopToken"].text)
         // A voice call with the thread, only where the composer carries `call` (the capability).
-        if (!shell) CallButton(composer, key, editable)
-        if (!empty && editable) IconButton(YIcon.Close, "Clear the message") { clear() }
-        if (if (shell) composer["shell"]["history"].list.isNotEmpty() else empty) {
+        if (!shell && !folded) CallButton(composer, key, editable)
+        if (!empty && editable && !folded) IconButton(YIcon.Close, "Clear the message") { clear() }
+        // Folded (P626): model, effort, mode and the rest behind one button.
+        onControls?.let { IconButton(YIcon.Controls, "Model and controls", onClick = it) }
+        if (!folded && (if (shell) composer["shell"]["history"].list.isNotEmpty() else empty)) {
             IconButton(YIcon.History, if (shell) "Command history" else "Message history") {
                 if (!shell) send("composer.loadHistory", null)
                 historySheet = true
@@ -455,9 +575,9 @@ private fun ButtonRow(composer: JsonObject, key: String, send: (String, Any?) ->
         }
     }
     if (attachMenu) ActionSheet(null, listOfNotNull(attach, ActionItem.of(composer["paste"])), { attachMenu = false }) { act(it) }
-    if (voice != null && !shell) VoiceStatus(voice, voiceUi, composer["voiceStopToken"].text)
+    if (voice != null && !shell && !folded) VoiceStatus(voice, voiceUi, composer["voiceStopToken"].text)
     turnStopError?.let { T(it, type.small, c.failure) }
-    composer["hint"].text?.let { T(it, type.small, c.muted, modifier = Modifier.padding(top = 2.dp, start = 4.dp)) }
+    if (!folded) composer["hint"].text?.let { T(it, type.small, c.muted, modifier = Modifier.padding(top = LocalMetrics.current.hair, start = LocalMetrics.current.xs)) }
 }
 
 /**
@@ -472,9 +592,7 @@ private fun ControlRow(composer: JsonObject, act: (ActionItem) -> Unit, logo: Pa
     val c = LocalHird.current
     val type = LocalType.current
     var open by remember { mutableStateOf<ActionItem?>(null) }
-    // Control order: model, effort, speed, mode, agents, then the rest, Fork last.
-    val rank = mapOf("model" to 0, "effort" to 1, "fast" to 2, "speed" to 2, "mode" to 3, "agents" to 4)
-    val controls = composer["controls"].objects.sortedBy { if (it["id"].str == "fork") 9 else rank[it["id"].str] ?: 5 }
+    val controls = orderedControls(composer)
     val plan = composer["planning"]
     @Composable fun PlanControl() {
         if (!plan["available"].flag()) return

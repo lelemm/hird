@@ -583,6 +583,7 @@ impl HirdApp {
             let live_prefs = self.ui.prefs();
             self.ui.load_prefs(&prefs);
             display.state.hub.last_error.clone_from(&self.client.state.hub.last_error);
+            display.state.hub.offer_recovery = self.client.state.hub.offer_recovery;
             display.state.hub.request_feed.clone_from(&self.client.state.hub.request_feed);
             self.painting_hub_recovery = self.hub_recovery();
             std::mem::swap(&mut self.client, &mut display);
@@ -628,7 +629,7 @@ impl HirdApp {
     pub(crate) fn needs_count(&self, map: &AttentionMap, now: i64) -> usize {
         #[cfg(feature = "hub")]
         if self.startup_stale() && let Some(hub) = &self.hub { return hub.startup.needs; }
-        sidebar::needs_you(&self.client.state, map, now).len()
+        sidebar::needs_you(&self.client.state, map, now).len() + self.client.desktops.needs().count()
     }
 
     pub(crate) fn startup_chat(&self) -> bool {

@@ -81,7 +81,7 @@ if (args === "hub-info") {
   }
   const daemon = await startDaemon(root, {
     env: {
-      ...process.env, HIRD_FAKE_PROVIDER: "1", HIRD_CLAUDE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0",
+      ...process.env, HIRD_FAKE_PROVIDER: "1", HIRD_CLAUDE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0", HIRD_AGY_PROVIDER: "0",
       HIRD_CONFIG_DIR: "", HIRD_DATA_DIR: "", HIRD_RUNTIME_DIR: "", HIRD_AUTOSTART_DIR: "",
       HIRD_TEST_HUB_DATA: data,
       HIRD_EXE: options.windows && !options.windows.noExe ? hirdExe : undefined,

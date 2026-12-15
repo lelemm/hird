@@ -376,6 +376,13 @@ mod tests {
                 images: Vec::new(),
                 source: Some(ToolCallSource::UserShell),
                 duration_ms: Some(1234),
+                active_title: None,
+                name: None,
+                holds_label: None,
+                quiet: false,
+                output_format: None,
+                output_redundant: false,
+                wake_schedule_id: None,
             }),
         )
     }

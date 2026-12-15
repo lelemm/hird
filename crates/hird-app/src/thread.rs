@@ -58,10 +58,35 @@ fn set_column_margin(ctx: &egui::Context, pill: bool) {
 
 
 pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: ChatWidth, alignment: ChatAlignment, contents: impl FnOnce(&mut egui::Ui) -> Option<Rect>) -> Option<ChatWidth> {
+    composer_column_to(ui, preferred, alignment, None, contents).0
+}
+
+/// Where the thread's Todo list fits beside its composer this frame: the composer's narrowed
+/// right edge and the columns shown. `None` puts the list above the composer.
+fn todo_beside(ui: &egui::Ui, preferred: ChatWidth, alignment: ChatAlignment, columns: usize) -> Option<hird_core::todo_list::Beside> {
+    let bounds = ui.available_rect_before_wrap();
+    if hird_core::shell_layout::reflow_chat(bounds.width()) {
+        return None;
+    }
+    let margin = column_margin(ui.ctx());
+    let column = column_with(bounds, preferred, alignment, margin);
+    let min = hird_core::design::shell::COLUMN_MIN.min(column.width());
+    hird_core::todo_list::beside(column.left(), column.right(), bounds.right() - margin, columns, min)
+}
+
+/// As [`composer_column`], the composer ending at `right` when given (the Todo list beside it).
+/// Also returns the composer's own rect, when it drew one.
+fn composer_column_to(ui: &mut egui::Ui, preferred: ChatWidth, alignment: ChatAlignment, right: Option<f32>, contents: impl FnOnce(&mut egui::Ui) -> Option<Rect>) -> (Option<ChatWidth>, Option<Rect>) {
     let viewport = ui.available_width();
     let margin = column_margin(ui.ctx());
     let bounds = ui.available_rect_before_wrap();
     let column = column_with(bounds, preferred, alignment, margin);
+    // A drag starts from the chat's own width, which the transcript keeps.
+    let chat_width = column.width();
+    let column = match right {
+        Some(r) => column.with_max_x(r.clamp(column.left(), column.right())),
+        None => column,
+    };
     let width = column.width();
     let spacing = column.left() - bounds.left();
     let visible = bounds.intersect(column).intersect(ui.clip_rect());
@@ -78,7 +103,13 @@ pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: ChatWidth, alignment
             }
             contents(ui)
         }).inner
-    }).inner?;
+    }).inner;
+    let Some(editor) = editor else { return (None, None) };
+    (resize_grips(ui, editor, chat_width, preferred, alignment, viewport, margin), Some(editor))
+}
+
+/// The grips on the composer's edges: drag to resize the chat, double-click for full width.
+fn resize_grips(ui: &mut egui::Ui, editor: Rect, width: f32, preferred: ChatWidth, alignment: ChatAlignment, viewport: f32, margin: f32) -> Option<ChatWidth> {
     let mut delta = 0.0;
     let mut toggle = false;
     for (x, direction, side) in [(editor.left(), -1.0, "left"), (editor.right(), 1.0, "right")] {
@@ -126,7 +157,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key
         ui.advance_cursor_after_rect(Rect::from_min_max(avail.min, pos2(avail.right(), lines.response.rect.bottom())));
         ui.add_space(-ui.spacing().item_spacing.y);
     }
-    if app.browsers.areas.contains_key(key) {
+    if app.ui.sidebar_tab != hird_core::schedules::SidebarTab::Desktops && app.browsers.areas.contains_key(key) {
         let split_at = app.ui.chat_column.map(|r| r.right());
         if let Some(chat) = crate::preview_ui::layout(ui, app, map, key, split_at, pane_bottom) {
             app.ui.chat_column = Some(chat);
@@ -215,7 +246,10 @@ fn body(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key: &ThreadKe
 fn transcript_and_composer(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key: &ThreadKey, now: i64, actions: &mut Vec<Action>) -> bool {
     let p = app.p;
     let mut contents = |ui: &mut egui::Ui| {
-        if let Some(width) = composer_column(ui, app.ui.chat_width, app.ui.chat_alignment, |ui| {
+        // The Todo list beside the composer, which narrows for it; above it when there is no room.
+        let todo = crate::composer::todo_columns(ui, app, key);
+        let beside = todo.and_then(|cols| todo_beside(ui, app.ui.chat_width, app.ui.chat_alignment, cols));
+        let (width, editor) = composer_column_to(ui, app.ui.chat_width, app.ui.chat_alignment, beside.map(|b| b.composer_right), |ui| {
             let focus = app.ui.focus_wake.take_if(|(thread, _)| thread == key);
             if let Some(wake) = hird_core::wake::sticky(&app.client.state, key) {
                 let focus = focus.is_some_and(|(_, id)| id == wake.id);
@@ -226,6 +260,11 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut HirdApp, map: &Attention
                     ui.label(format!("Changes to plan v{r}"));
                     if ui.button("Cancel").clicked(){crate::planning::command(app,key,"planning.cancelChanges",&serde_json::Value::Null);}
                 });
+            }
+            if let Some(cols) = todo.filter(|_| beside.is_none()) {
+                let shown = hird_core::todo_list::columns_above(ui.available_width(), cols);
+                crate::composer::todo_list(ui, app, key, shown);
+                ui.add_space(hird_core::design::space::XS);
             }
             crate::composer::running_commands(ui, app, key, actions);
             for error in app.client.errors.iter().filter(|e| e.key.as_ref() == Some(key)) {
@@ -254,8 +293,15 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut HirdApp, map: &Attention
                 }
                 None => crate::composer::bottom(ui, app, map, key, actions),
             }
-        }) {
+        });
+        if let Some(width) = width {
             app.ui.chat_width = width;
+        }
+        if let (Some(b), Some(editor)) = (beside, editor) {
+            use hird_core::todo_list::{BESIDE_GAP, card_width};
+            let left = b.composer_right + BESIDE_GAP;
+            let place = Rect::from_min_max(pos2(left, editor.top()), pos2(left + card_width(b.columns), ui.max_rect().bottom().max(editor.bottom())));
+            ui.scope_builder(UiBuilder::new().max_rect(place), |ui| crate::composer::todo_list(ui, app, key, b.columns));
         }
     };
     let height_limit = ui.available_height();
@@ -622,6 +668,78 @@ fn opening_run_rows_id() -> egui::Id {
     egui::Id::unique("transcript-opening-run-rows")
 }
 
+/// Collect only the files of open summaries. A run can also contain commands,
+/// thoughts and other tools that belong in their original place.
+fn group_turn_diffs(blocks: Vec<Block>) -> Vec<Block> {
+    let open: std::collections::HashSet<_> = blocks.iter().filter_map(|block| match block {
+        Block::TurnChanges { items, expanded: true, .. } => Some(items),
+        _ => None,
+    }).flatten().cloned().collect();
+    if open.is_empty() {
+        return blocks;
+    }
+    let mut result = Vec::with_capacity(blocks.len());
+    let mut files = Vec::new();
+    for block in blocks {
+        match block {
+            Block::Run { mut lines } => {
+                files.extend(lines.extract_if(.., |l| l.diff.is_some() && open.contains(&l.id)));
+                if !lines.is_empty() {
+                    result.push(Block::Run { lines });
+                }
+            }
+            Block::TurnChanges { expanded: true, .. } => {
+                result.push(block);
+                result.push(Block::Run { lines: std::mem::take(&mut files) });
+            }
+            _ => result.push(block),
+        }
+    }
+    result
+}
+
+/// The review occupies the last selection slots of the turn, in display order.
+fn review_start(blocks: &[Block], i: usize, t: &Transcript) -> Option<Unit> {
+    let summary = blocks.get(i.checked_sub(1)?)?;
+    let Block::TurnChanges { expanded: true, .. } = summary else { return None };
+    let mut unit = block_unit(summary, t);
+    unit.sub += 1;
+    Some(unit)
+}
+
+fn line_unit(first: Unit, n: usize, line: &ActivityLine) -> Unit {
+    // Normal runs start at their first item's sub-index zero. Grouped diffs
+    // follow the summary in consecutive slots on the last item of the turn.
+    if first.sub == 0 {
+        Unit::new(line.index, line.diff.map_or(0, |d| d.file))
+    } else {
+        Unit::new(first.item, first.sub + n)
+    }
+}
+
+fn grouped_file_units(blocks: &[Block], t: &Transcript) -> Vec<(Unit, Unit)> {
+    let mut files = Vec::new();
+    for (i, block) in blocks.iter().enumerate() {
+        if let Block::Run { lines } = block
+            && let Some(start) = review_start(blocks, i, t)
+        {
+            for (n, line) in lines.iter().enumerate() {
+                let source = Unit::new(line.index, line.diff.expect("grouped file").file);
+                files.push((source, line_unit(start, n, line)));
+            }
+        }
+    }
+    files
+}
+
+fn file_summary_id(key: &ThreadKey) -> egui::Id {
+    egui::Id::unique(("transcript-file-summary", key.to_string()))
+}
+
+fn sticky_collapse_id(key: &ThreadKey) -> egui::Id {
+    egui::Id::unique(("transcript-sticky-collapse", key.to_string()))
+}
+
 /// Which block this is, whatever it says now: its kind and the item it starts at. A block
 /// keeps this while its item streams, so its last measured height places it until it is
 /// measured again (D152).
@@ -678,7 +796,7 @@ fn block_unit(b: &Block, t: &Transcript) -> Unit {
         Block::Run { lines } => lines.first().map_or(Unit::new(0, 0), |l| Unit::new(l.index, l.diff.map_or(0, |d| d.file))),
         Block::Copy { .. } => Unit::new(t.items().len(), 0),
         Block::Folded { first, .. } => Unit::new(t.index_of(first).unwrap_or(0), 0),
-        Block::TurnChanges { turn, .. } => Unit::new(t.items().iter().rposition(|i| &i.turn_id == turn).unwrap_or(0), Unit::END_OF_TURN),
+        Block::TurnChanges { turn, totals, .. } => Unit::new(t.items().iter().rposition(|i| &i.turn_id == turn).unwrap_or(0), Unit::END_OF_TURN - totals.files),
         // Right after the turn's prompt; the line itself is not selectable text.
         Block::Worked { turn, .. } => Unit::new(t.items().iter().position(|i| &i.turn_id == turn).unwrap_or(0), Unit::END_OF_TURN - 1),
     }
@@ -705,7 +823,7 @@ fn item_units(blocks: &[Block], t: &Transcript, index: usize) -> Vec<(Unit, Vec<
         markdown::plain_parts(&refs)
     };
     let mut out = Vec::new();
-    for b in blocks {
+    for (i, b) in blocks.iter().enumerate() {
         match b {
             // What the user typed keeps its line breaks (D157), as it is drawn.
             Block::User { index: i } if *i == index && let Some(cb) = hird_core::shell_block::block(t, index) => {
@@ -750,7 +868,10 @@ fn item_units(blocks: &[Block], t: &Transcript, index: usize) -> Vec<(Unit, Vec<
                 }
             }
             Block::Run { lines } => {
-                for l in lines.iter().filter(|l| l.index == index) {
+                let first = review_start(blocks, i, t).unwrap_or_else(|| block_unit(b, t));
+                for (n, l) in lines.iter().enumerate() {
+                    let unit = line_unit(first, n, l);
+                    if unit.item != index { continue; }
                     let mut text = l.text.clone();
                     if let Some(d) = l.diff {
                         let (a, r) = hird_core::diff::counts(d.added, d.removed);
@@ -760,13 +881,13 @@ fn item_units(blocks: &[Block], t: &Transcript, index: usize) -> Vec<(Unit, Vec<
                     if l.expanded && let Some(thought) = thought_text(item) {
                         parts.extend(md(thought));
                     }
-                    out.push((Unit::new(index, l.diff.map_or(0, |d| d.file)), parts));
+                    out.push((unit, parts));
                 }
             }
             Block::Folded { first, text, .. } if t.index_of(first) == Some(index) => out.push((Unit::new(index, 0), vec![text.clone()])),
             Block::TurnChanges { turn, totals, .. } if t.items().iter().rposition(|i| &i.turn_id == turn) == Some(index) => {
                 let (a, r) = hird_core::diff::counts(totals.added, totals.removed);
-                out.push((Unit::new(index, Unit::END_OF_TURN), vec![format!("{}  {a} {r}", totals.text())]));
+                out.push((block_unit(b, t), vec![format!("{}  {a} {r}", totals.text())]));
             }
             _ => {}
         }
@@ -817,7 +938,11 @@ fn guess(cache: &mut std::collections::HashMap<u64, (u64, f32, f32)>, ident: u64
         }
         Block::Folded { .. } | Block::TurnChanges { .. } | Block::Worked { .. } => return hird_core::design::row::ACTIVITY,
         Block::Copy { .. } => return 60.0,
-        Block::Wake { .. } => return hird_core::wake::TRANSCRIPT_HEIGHT,
+        Block::Wake { index } => {
+            #[allow(clippy::cast_precision_loss, reason = "at most DETAIL_LINES lines")]
+            let lines = hird_core::wake::run_details(&t.items()[*index]).len() as f32;
+            return hird_core::wake::TRANSCRIPT_HEIGHT + lines * hird_core::wake::DETAIL_LINE;
+        }
         Block::Compaction { summary, .. } => return hird_core::design::row::TWO
             + summary.as_ref().map_or(0.0, |_| hird_core::design::row::ACTIVITY),
         _ if flat => return 60.0,
@@ -884,8 +1009,53 @@ pub(crate) struct Geom {
     pub guessed: Vec<(f32, f32)>,
 }
 
+/// The chat pane's opening state (`docs/07-ui.md` § Opening a conversation): a block
+/// centred in the pane and the chat column — the status line (with the spinner once it is
+/// due), the explanation beneath it, and **Try again** after a failure. Same as Android.
+#[allow(clippy::too_many_arguments)]
+fn opening_status(
+    ui: &mut egui::Ui, app: &HirdApp, p: &Palette, title: &str, detail: Option<&str>, failed: bool, spinner: bool,
+    retry: impl FnOnce(&mut egui::Ui, &mut Vec<Action>), actions: &mut Vec<Action>,
+) {
+    use hird_core::design::{space, text};
+    const SPINNER: f32 = 16.0;
+    let room = ui.available_rect_before_wrap();
+    let column = column_with(room, app.ui.chat_width, app.ui.chat_alignment, column_margin(ui.ctx()));
+    let wrap = (column.width() - 2.0 * space::L).max(SPINNER);
+    let title_text = egui::RichText::new(title).font(theme::ui(text::UI.size)).color(if failed { p.failed } else { p.text });
+    let title_galley = egui::WidgetText::from(title_text.clone())
+        .into_galley(ui, Some(egui::TextWrapMode::Wrap), wrap - if spinner { SPINNER + space::S } else { 0.0 }, egui::FontSelection::Default);
+    let detail_galley = detail.filter(|d| !d.is_empty()).map(|d| {
+        egui::WidgetText::from(widgets::secondary(d, p)).into_galley(ui, Some(egui::TextWrapMode::Wrap), wrap, egui::FontSelection::Default)
+    });
+    let row_height = title_galley.size().y.max(text::UI.line).max(if spinner { SPINNER } else { 0.0 });
+    let height = row_height
+        + detail_galley.as_ref().map_or(0.0, |g| space::XS + g.size().y)
+        + if failed { space::XS + text::UI.line } else { 0.0 };
+    // Optical centre: a little above the middle of the pane, like a dialog.
+    let top = (room.center().y - height / 2.0 - space::XL).max(room.top());
+    let block = Rect::from_min_size(pos2(column.left(), top), vec2(column.width(), height));
+    ui.scope_builder(UiBuilder::new().max_rect(block).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
+        ui.spacing_mut().item_spacing.y = space::XS;
+        let row_width = title_galley.size().x + if spinner { SPINNER + space::S } else { 0.0 };
+        ui.allocate_ui_with_layout(vec2(row_width, row_height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = space::S;
+            if spinner {
+                ui.add(egui::Spinner::new().size(SPINNER).color(p.text2));
+            }
+            ui.add(egui::Label::new(title_galley).selectable(false));
+        });
+        if let Some(g) = detail_galley {
+            ui.add(egui::Label::new(g).selectable(false));
+        }
+        if failed { retry(ui, actions); }
+    });
+}
+
 pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key: &ThreadKey, now: i64, actions: &mut Vec<Action>) {
     let p = app.p;
+    // "Open in …" for this transcript's links (P747), before the state is borrowed.
+    let link_open = crate::preview_ui::link_open_rows(app, key, "https://", true);
     let state = &app.client.state;
     use hird_core::transcript::HistoryStatus;
     let t = state.transcripts.get(key);
@@ -924,21 +1094,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
                 }
                 remaining == 0.0
             } else { false };
-            ui.add_space((ui.available_height() / 2.0 - 40.0).max(0.0));
-            ui.vertical_centered(|ui| {
-                if show_spinner {
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center), |ui| {
-                        ui.add(egui::Spinner::new().size(14.0));
-                        ui.label(widgets::secondary(title, &p));
-                    });
-                } else {
-                    ui.label(widgets::secondary(title, &p));
-                }
-                if let Some(detail) = detail {
-                    ui.label(widgets::secondary(detail, &p));
-                }
-                if can_retry { retry(ui, actions); }
-            });
+            opening_status(ui, app, &p, title, detail, can_retry, show_spinner, |ui, actions| retry(ui, actions), actions);
             return;
         }
     } else {
@@ -961,6 +1117,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
     let (bl, step_counts) = hird_core::turns::collapse_with_step_counts(t, key, &bl, &app.ui.worked, &app.ui.expansion, focus);
     let bl = hird_core::copies::with_copies(state, key, bl);
     let bl = hird_core::activity::with_open_run_headers(state, map, key, &app.ui.expansion, bl);
+    let bl = group_turn_diffs(bl);
     if *DEBUG_LAYOUT {
         eprintln!("transcript rect {:?} avail {}", ui.max_rect(), ui.available_width());
     }
@@ -1053,7 +1210,14 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
     {
         app.ui.scroll_to = Some(item.clone());
     }
-    let jumping = app.ui.scroll_to.is_some() || app.ui.timeline.go_to.is_some()
+    let summary = ui.ctx().data_mut(|d| d.remove_temp::<hird_protocol::TurnId>(file_summary_id(key)));
+    let summary_index = summary.as_ref().and_then(|id| bl.iter().position(|b|
+        matches!(b, Block::TurnChanges { turn, .. } if turn == id)));
+    let sticky_collapse = ui.ctx().data_mut(|d| d.remove_temp::<(u64, f32)>(sticky_collapse_id(key)));
+    let sticky_collapse_target = sticky_collapse.and_then(|(ident, inset)| {
+        idents.iter().position(|x| *x == ident).map(|i| (i, inset))
+    });
+    let jumping = summary_index.is_some() || sticky_collapse_target.is_some() || app.ui.scroll_to.is_some() || app.ui.timeline.go_to.is_some()
         || app.ui.timeline.force_inset.is_some() || app.ui.restore.is_some();
     let following_end = app.ui.scroll_end || app.ui.at_end.as_ref() == Some(key);
     let was_away = app.ui.away_from_end.as_ref().is_some_and(|(thread, _)| thread == key);
@@ -1108,12 +1272,19 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
         sa = sa.vertical_scroll_offset(offset).stick_to_bottom(false);
     } else if preview {
         sa = sa.vertical_scroll_offset((total - ui.available_height()).max(0.0));
+    } else if let Some(i) = summary_index {
+        app.ui.scroll_end = false;
+        sa = sa.vertical_scroll_offset(tops[i].min((total - available).max(0.0))).stick_to_bottom(false);
+    } else if let Some((i, inset)) = sticky_collapse_target {
+        app.ui.scroll_end = false;
+        sa = sa.vertical_scroll_offset((tops[i] + inset).clamp(0.0, (total - available).max(0.0))).stick_to_bottom(false);
     } else if let Some(a) = app.ui.restore.take() {
         // Back or forward: the same lines the user was reading, even if items arrived since.
         app.ui.scroll_end = false;
         app.ui.scroll_to = None;
         if let Some(i) = t.index_of(&a.item)
-            && let Some(bi) = bl.iter().position(|b| block_unit(b, t).item >= i)
+            && let Some(bi) = bl.iter().position(|b| block_items(b).contains(&i))
+                .or_else(|| bl.iter().position(|b| block_unit(b, t).item >= i))
         {
             sa = sa.vertical_scroll_offset((tops[bi] + a.offset).max(0.0));
         }
@@ -1208,8 +1379,10 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
     let mut actions_local = Vec::new();
     let original_selection = preview.then(|| std::mem::take(&mut app.ui.textsel));
     app.ui.textsel.begin(key);
+    app.ui.textsel.group_files(grouped_file_units(&bl, t));
     if !preview {
         app.ui.textsel.worktree_links = crate::file_pane::FileLinkContext::for_thread(&app.client, key);
+        app.ui.textsel.link_open = link_open;
     }
     let mut area = ui.max_rect();
     let mut rail_area = area;
@@ -1234,6 +1407,10 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
     }
     let mut opening_run_rows = Vec::new();
     let mut drawn_view_top = 0.0;
+    let open_groups = hird_core::turns::open_groups(&bl, t);
+    let mut sticky_covered = viewport_top;
+    let mut sticky_rects: Vec<Rect> = Vec::new();
+    let mut collapsed_sticky: Option<(u64, f32)> = None;
     let out = sa.show_viewport(ui, |ui, view| {
         drawn_view_top = view.top();
         if let Some(scroll) = ui.stack().iter().find(|stack| stack.kind() == Some(egui::UiKind::ScrollArea)) {
@@ -1264,12 +1441,29 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
         };
         let safe = area.with_min_x((area.left() + hird_core::timeline::COLUMN).min(x0))
             .with_max_x((area.right() - right_inset).max(column.right()));
-        ui.set_clip_rect(safe);
         // Blocks are placed in the same unrounded space as the offset the anchor (D163) sets:
         // the content ui's own top is `viewport_top - offset` rounded to a pixel, and a
         // fractional correction of the offset could round it a whole pixel the other way,
         // stepping the content against the wheel.
         let origin = viewport_top - view.top();
+        // A failed turn pins only its **Worked for** line; its error scrolls with the content.
+        let header_heights: std::borrow::Cow<'_, [f32]> = if open_groups.iter().any(|g| pins_header_only(&bl[g.header])) {
+            let mut h = heights.to_vec();
+            for g in &open_groups {
+                if pins_header_only(&bl[g.header]) {
+                    h[g.header] = hird_core::design::row::ACTIVITY;
+                }
+            }
+            std::borrow::Cow::Owned(h)
+        } else {
+            std::borrow::Cow::Borrowed(&heights[..])
+        };
+        let sticky = hird_core::turns::sticky_headers(&open_groups, &tops, &header_heights, view.top());
+        let covered = sticky.iter().flatten()
+            .map(|s| (origin + s.top + s.height).max((origin + s.clip_top).max(safe.top())))
+            .fold(safe.top(), f32::max);
+        sticky_covered = covered;
+        ui.set_clip_rect(safe.with_min_y(covered));
         if let Some(label) = partial_head.filter(|_| view.top() < head_height) {
             let rect = Rect::from_min_size(pos2(x0, origin), vec2(width, head_height));
             let response = ui.put(rect, egui::Label::new(egui::RichText::new(label).weak()).selectable(false));
@@ -1277,6 +1471,19 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
                 crate::anchors::Anchor { visual: response.rect, hit: None, text: Some(response.rect) });
         }
         for (i, b) in bl.iter().enumerate() {
+            // The sticky overlay owns the header while it is pinned at the top of the view,
+            // so one widget keeps keyboard focus and hover state through the transition.
+            if sticky.iter().flatten().any(|s| s.header == i) {
+                // A pinned failed turn leaves its error in the flow, under where its line was.
+                if let Block::Worked { error: Some(e), .. } = b {
+                    let at = Rect::from_min_size(pos2(x0, origin + tops[i] + hird_core::design::row::ACTIVITY), vec2(width, (heights[i] - hird_core::design::row::ACTIVITY).max(1.0)));
+                    ui.scope_builder(UiBuilder::new().max_rect(at).id_salt(("worked-error", idents[i])), |ui| {
+                        ui.set_width(width);
+                        crate::messages::worked_error(ui, &p, e);
+                    });
+                }
+                continue;
+            }
             let top = tops[i];
             let est = heights[i];
             if top + est < view.top() - 300.0 || top > view.bottom() + 300.0 {
@@ -1321,7 +1528,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
                 }
                 bg
             });
-            let unit = block_unit(b, t);
+            let unit = review_start(&bl, i, t).unwrap_or_else(|| block_unit(b, t));
             // Ids by identity, so a streaming block's widgets (an open menu, a hovered link)
             // live on through its updates.
             let r = ui.scope_builder(UiBuilder::new().max_rect(rect).id_salt(("block", idents[i])), |ui| {
@@ -1364,7 +1571,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
             #[cfg(test)]
             {
                 geom.drawn.push(unit.item);
-                geom.placed.push((idents[i], r.response.rect.top() - ui.clip_rect().top()));
+                geom.placed.push((idents[i], r.response.rect.top() - safe.top()));
                 if !app.ui.heights.contains_key(&idents[i]) {
                     geom.estimated.push(unit.item);
                     geom.guessed.push((heights[i], h));
@@ -1420,7 +1627,49 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
             changed |= (est - height).abs() > 0.5;
             app.ui.heights.insert(hash, height);
         }
-        app.ui.textsel.autoscroll(ui, ui.clip_rect());
+        // Sticky group headers: inner (depth 1) first, clipped below outer (depth 0), then outer.
+        for s in sticky.iter().rev().flatten() {
+            let i = s.header;
+            let b = &bl[i];
+            let anchor_clip = safe.with_min_y((origin + s.clip_top).max(safe.top()));
+            let rect = Rect::from_min_size(pos2(x0, origin + s.top), vec2(width, s.height.max(1.0)));
+            let visible = rect.intersect(anchor_clip);
+            if !visible.is_positive() {
+                continue;
+            }
+            ui.set_clip_rect(anchor_clip);
+            let back = Rect::from_min_max(pos2(safe.left(), rect.top()), pos2(safe.right(), rect.bottom()));
+            ui.painter().rect_filled(back, 0.0, p.bg);
+            let r = ui.scope_builder(UiBuilder::new().max_rect(rect).id_salt(("block", idents[i])), |ui| {
+                ui.set_width(width);
+                let steps = match b {
+                    Block::Worked { turn, .. } => step_counts.get(turn).copied().unwrap_or_default(),
+                    _ => 0,
+                };
+                render_sticky_group_header(ui, &mut View { p, state: &app.client.state, attention: map, ui: &mut app.ui, md: &mut app.md, images: &mut app.images }, key, t, b, steps, &mut actions_local)
+            });
+            let drawn = r.response.rect;
+            let line = hird_core::design::line::HAIRLINE;
+            let y = ui.painter().round_to_pixel_center(drawn.bottom() - line / 2.0);
+            let left = (x0 - hird_core::design::space::S).max(safe.left());
+            let right = (x0 + width + hird_core::design::space::S).min(safe.right());
+            ui.painter().hline(left..=right, y, egui::Stroke::new(line, p.border));
+            sticky_rects.push(drawn.intersect(anchor_clip));
+            if r.inner {
+                collapsed_sticky = Some((idents[i], -(s.top - view.top()).max(0.0)));
+            }
+            // A header-only pin is shorter than its block; the block keeps its measured height.
+            if !pins_header_only(b) {
+                let h = drawn.height();
+                let moved = app.ui.heights.get(&idents[i]).is_none_or(|old| (old - h).abs() > 0.5);
+                if moved {
+                    app.ui.heights.insert(idents[i], h);
+                }
+                changed |= moved;
+            }
+        }
+        ui.set_clip_rect(safe);
+        app.ui.textsel.autoscroll(ui, safe.with_min_y(covered));
         // Where the user is reading: the first block reaching into the view.
         reading = bl.iter().enumerate().find(|(i, _)| tops[*i] + heights[*i] > view.top()).and_then(|(i, b)| {
             let item = t.items().get(block_unit(b, t).item)?.id.clone();
@@ -1437,8 +1686,18 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
     if repositioning {
         ui.spacing_mut().scroll.kinetic = kinetic;
     }
+    if let Some((ident, inset)) = collapsed_sticky {
+        ui.ctx().data_mut(|d| d.insert_temp(sticky_collapse_id(key), (ident, inset)));
+        ui.ctx().request_repaint();
+    }
     // Re-measure changed blocks before showing the frame.
     if changed {
+        if let Some(turn) = summary {
+            ui.ctx().data_mut(|d| d.insert_temp(file_summary_id(key), turn));
+        }
+        if let Some(collapse) = sticky_collapse {
+            ui.ctx().data_mut(|d| d.insert_temp(sticky_collapse_id(key), collapse));
+        }
         if jumped_to_end {
             app.ui.scroll_end = true;
         }
@@ -1475,8 +1734,13 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
         }
     }
     if let Some(target) = reveal {
+        let reveal_top = if sticky_rects.iter().any(|r| r.contains(target.center())) {
+            view_rect.top()
+        } else {
+            sticky_covered.max(view_rect.top())
+        };
         let reveal_bottom = view_rect.bottom() - jump_band;
-        let delta = if target.top() < view_rect.top() { target.top() - view_rect.top() } else { (target.bottom() - reveal_bottom).max(0.0) };
+        let delta = if target.top() < reveal_top { target.top() - reveal_top } else { (target.bottom() - reveal_bottom).max(0.0) };
         let next = (view_top + delta).clamp(0.0, scroll_range);
         if (next - view_top).abs() > 0.5 {
             ui.ctx().data_mut(|d| d.insert_temp(drag_id, next));
@@ -1549,7 +1813,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
             at_start: view_top <= 1.0 && t.older_cursor.is_none(),
             at_end: scroll_range - view_top <= 1.0 && !t.history_away && t.newer_cursor.is_none(),
         };
-        if !hird_core::shell_layout::reflow_chat(rail_area.width())
+        if app.ui.sidebar_tab != hird_core::schedules::SidebarTab::Desktops && !hird_core::shell_layout::reflow_chat(rail_area.width())
             && let Some(item) = crate::timeline::show(ui, &mut app.ui.timeline, &p, key, rail_area, &markers, &view, now, app.zone)
         {
             if t.item(&item).is_none() {
@@ -1697,8 +1961,11 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
             }
         }
     }
-    if app.ui.textsel.end(ui, area, jump_hit, |n| item_units(&bl, t, n)) {
+    if app.ui.textsel.end(ui, area.with_min_y(sticky_covered.max(area.top())), jump_hit, |n| item_units(&bl, t, n)) {
         ui.ctx().request_repaint();
+    }
+    if let Some((url, choice)) = app.ui.textsel.take_link_choice() {
+        actions_local.push(Action::OpenLinkIn(key.clone(), url, choice));
     }
     if let Some(url) = app.ui.textsel.take_opened_link() {
         if crate::browser::openable(&url) {
@@ -1949,7 +2216,7 @@ impl View<'_> {
 
 }
 
-fn wake_clock(painter: &egui::Painter, center: egui::Pos2, ink: egui::Color32) {
+pub(crate) fn wake_clock(painter: &egui::Painter, center: egui::Pos2, ink: egui::Color32) {
     use hird_core::wake::{CLOCK, CLOCK_STROKE};
     let stroke = egui::Stroke::new(CLOCK_STROKE, ink);
     let radius = (CLOCK - CLOCK_STROKE) / 2.0;
@@ -2017,12 +2284,21 @@ fn sticky_wake(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, wake: &hird_prot
 fn wake_row(ui: &mut egui::Ui, p: &Palette, state: &hird_core::state::AppState, key: &ThreadKey, item: &hird_protocol::Item, zone: hird_core::time::Zone, actions: &mut Vec<Action>) {
     use hird_core::wake::{self, Row};
     let Some(row) = wake::row(item, zone) else { return };
+    let mut run_of = None;
+    let mut details = Vec::new();
     let (label, divider) = match row {
         Row::Ended { label } => (label, false),
         Row::Delivery { label, .. } => (label, true),
+        Row::ScheduleRun { label, schedule, details: lines } => {
+            run_of = Some(hird_core::schedules::ScheduleKey { target: key.target.clone(), id: schedule });
+            details = lines;
+            (label, true)
+        }
     };
+    // A run's divider opens its schedule while it exists (P627).
+    let run_of = run_of.filter(|k| hird_core::schedules::find(state, k).is_some());
     let destination = wake::destination(state, key, item);
-    let navigable = destination.is_some();
+    let navigable = destination.is_some() || run_of.is_some();
     let sense = if navigable { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), wake::TRANSCRIPT_HEIGHT), sense);
     let response = crate::ux::scroll_control(ui, response);
@@ -2058,14 +2334,25 @@ fn wake_row(ui: &mut egui::Ui, p: &Palette, state: &hird_core::state::AppState, 
         let anchor: crate::anchors::Anchor = if navigable { crate::ux::Painted::same(rect).into() }
             else { crate::ux_side::passive(crate::ux::Painted::same(rect)) };
         crate::ux_side::record_visible(ui, "wake.delivery", anchor);
-        if response.clicked()
-            && let Some(destination) = destination
-        {
-            actions.push(Action::GoToWakeSchedule(key.clone(), destination));
+        if response.clicked() {
+            if let Some(destination) = destination {
+                actions.push(Action::GoToWakeSchedule(key.clone(), destination));
+            } else if let Some(schedule) = run_of {
+                actions.push(Action::SidebarTab(hird_core::schedules::SidebarTab::Schedules));
+                actions.push(Action::OpenSchedule(schedule));
+            }
         }
     } else {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
         crate::ux_side::record_visible(ui, "wake.schedule.ended", crate::ux::Painted::same(rect));
+    }
+    // What started a forge run (P627): the event's data under the divider, one muted line each,
+    // so the user sees what the agent was given.
+    for line in &details {
+        let (line_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), wake::DETAIL_LINE), Sense::hover());
+        let galley = ui.painter().layout_no_wrap(line.clone(), theme::ui(wake::CAPTION.size), p.text2);
+        let at = pos2((line_rect.center().x - galley.size().x / 2.0).max(line_rect.left()), line_rect.center().y - galley.size().y / 2.0);
+        ui.painter().with_clip_rect(line_rect.intersect(ui.clip_rect())).galley(at, galley, p.text2);
     }
 }
 
@@ -2258,7 +2545,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             });
             if let Some(summary) = summary {
                 let gap = ui.spacing().item_spacing.y;
-                activity_line(ui, &mut v, key, t, summary, now, gap, actions);
+                activity_line(ui, &mut v, key, t, summary, unit, now, gap, actions);
             }
         }
         Block::Run { lines } => {
@@ -2266,8 +2553,8 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             ui.spacing_mut().item_spacing.y = 0.0;
             let measure = ui.ctx().data(|d| d.get_temp::<Vec<OpeningRunRow>>(opening_run_rows_id()).is_some());
             let mut rows = Vec::new();
-            for l in lines {
-                let rect = activity_line(ui, &mut v, key, t, l, now, prose_gap, actions);
+            for (n, l) in lines.iter().enumerate() {
+                let rect = activity_line(ui, &mut v, key, t, l, line_unit(unit, n, l), now, prose_gap, actions);
                 if measure {
                     rows.push(OpeningRunRow { item: l.id.clone(), part: l.diff.map_or(0, |diff| diff.file), rect });
                 }
@@ -2276,56 +2563,176 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
                 ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<OpeningRunRow>>(opening_run_rows_id()).extend(rows));
             }
         }
-        Block::Folded { first, text, failed, .. } => {
-            let open = v.ui.expansion.runs.contains(&(key.clone(), first.clone()));
-            let resp = line_row(ui, &mut v.sel(unit), &p, Row { state_mark: if *failed { Some(Mark::Failed) } else { None }, mark: LineMark::Other, text, highlighted: false, folded: true, counts: None, trailer: None, open: Some(open), label: open.then_some(hird_core::activity::GENERIC_HOLDS), running: false, anchor: None, names: Vec::new(), context_menu: false }, actions);
-            crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.~folded:{first}"), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
-            if resp.clicked() {
-                v.ui.expansion.toggle_run(key, first);
-            }
+        Block::Folded { first, text, failed, script, .. } => {
+            render_folded_block(ui, &mut v, key, Some(unit), first, text, *failed, script.as_ref(), actions);
         }
         Block::TurnChanges { turn, totals, expanded, items } => {
-            let resp = line_row(
-                ui,
-                &mut v.sel(unit),
-                &p,
-                Row {
-                    state_mark: None,
-                    mark: LineMark::Tool,
-                    text: &totals.text(),
-                    highlighted: false,
-                    folded: true,
-                    counts: Some((totals.added, totals.removed)),
-                    trailer: Some(if *expanded { "hide all" } else { "show all" }),
-                    open: None,
-                    label: None,
-                    running: false,
-                    anchor: None,
-                    names: Vec::new(),
-                    context_menu: false,
-                },
-                actions,
-            );
-            crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.~changes:{turn}"), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
-            if resp.clicked() {
-                v.ui.expansion.toggle_turn(key, turn, items);
-            }
+            render_turn_changes_block(ui, &mut v, key, Some(unit), turn, totals, *expanded, items, actions);
         }
         Block::Worked { turn, text, failed, error, expanded } => {
-            if crate::messages::worked_line(ui, &p, text, steps, *failed, error.as_deref(), *expanded, turn.as_str()).clicked() {
-                v.ui.worked.toggle(key, turn);
-                // Closing a turn whose "show all" is open closes that too, or it would stay open.
-                if *expanded && v.ui.expansion.turns.contains(&(key.clone(), turn.clone())) {
-                    let items: Vec<hird_protocol::ItemId> = t.items().iter().filter(|i| &i.turn_id == turn).map(|i| i.id.clone()).collect();
-                    v.ui.expansion.toggle_turn(key, turn, &items);
-                    if v.ui.worked.is_open(key, turn) {
-                        v.ui.worked.toggle(key, turn);
-                    }
-                }
-            }
+            render_worked_block(ui, &mut v, key, t, turn, text, steps, *failed, error.as_deref(), *expanded);
         }
     }
     None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_turn_changes_block(
+    ui: &mut egui::Ui,
+    v: &mut View<'_>,
+    key: &ThreadKey,
+    unit: Option<Unit>,
+    turn: &hird_protocol::TurnId,
+    totals: &hird_core::diff::TurnTotals,
+    expanded: bool,
+    items: &[hird_protocol::ItemId],
+    actions: &mut Vec<Action>,
+) -> bool {
+    let p = v.p;
+    let mut sel = unit.map(|unit| v.sel(unit));
+    let resp = line_row(
+        ui,
+        sel.as_mut(),
+        &p,
+        Row {
+            state_mark: None,
+            mark: LineMark::Tool,
+            text: &totals.text(),
+            highlighted: false,
+            folded: true,
+            counts: Some((totals.added, totals.removed)),
+            failures: None,
+            prompt: false,
+            trailer: Some(if expanded { "hide all" } else { "show all" }),
+            open: None,
+            label: None,
+            running: false,
+            anchor: None,
+            names: Vec::new(),
+            context_menu: false,
+        },
+        actions,
+    );
+    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.~changes:{turn}"), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
+    if resp.clicked() {
+        v.ui.expansion.toggle_turn(key, turn, items);
+        ui.ctx().data_mut(|d| d.insert_temp(file_summary_id(key), turn.clone()));
+        ui.ctx().request_repaint();
+        return expanded;
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_folded_block(
+    ui: &mut egui::Ui,
+    v: &mut View<'_>,
+    key: &ThreadKey,
+    unit: Option<Unit>,
+    first: &hird_protocol::ItemId,
+    text: &str,
+    failed: bool,
+    script: Option<&hird_core::activity::ScriptGroup>,
+    actions: &mut Vec<Action>,
+) -> bool {
+    let p = v.p;
+    let open = v.ui.expansion.runs.contains(&(key.clone(), first.clone()));
+    // A script group leads with the shell prompt (a spinner while one runs) and keeps
+    // its failures in the failed colour after the text, not as the failed mark (P752).
+    let (state_mark, failures, running) = match script {
+        Some(s) => (None, s.failures(), s.running),
+        None => (failed.then_some(Mark::Failed), None, false),
+    };
+    let mut sel = unit.map(|unit| v.sel(unit));
+    let resp = line_row(
+        ui,
+        sel.as_mut(),
+        &p,
+        Row {
+            state_mark,
+            mark: LineMark::Other,
+            text,
+            highlighted: false,
+            folded: true,
+            counts: None,
+            failures,
+            prompt: script.is_some(),
+            trailer: None,
+            open: Some(open),
+            label: open.then_some(hird_core::activity::GENERIC_HOLDS),
+            running,
+            anchor: None,
+            names: Vec::new(),
+            context_menu: false,
+        },
+        actions,
+    );
+    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.~folded:{first}"), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
+    if resp.clicked() {
+        v.ui.expansion.toggle_run(key, first);
+        return open;
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_worked_block(
+    ui: &mut egui::Ui,
+    v: &mut View<'_>,
+    key: &ThreadKey,
+    t: &Transcript,
+    turn: &hird_protocol::TurnId,
+    text: &str,
+    steps: usize,
+    failed: bool,
+    error: Option<&str>,
+    expanded: bool,
+) -> bool {
+    let p = v.p;
+    if crate::messages::worked_line(ui, &p, text, steps, failed, error, expanded, turn.as_str()).clicked() {
+        v.ui.worked.toggle(key, turn);
+        // Closing a turn whose "show all" is open closes that too, or it would stay open.
+        if expanded && v.ui.expansion.turns.contains(&(key.clone(), turn.clone())) {
+            let items: Vec<hird_protocol::ItemId> = t.items().iter().filter(|i| &i.turn_id == turn).map(|i| i.id.clone()).collect();
+            v.ui.expansion.toggle_turn(key, turn, &items);
+            if v.ui.worked.is_open(key, turn) {
+                v.ui.worked.toggle(key, turn);
+            }
+        }
+        return expanded;
+    }
+    false
+}
+
+/// Draw a pinned group header (`Block::Worked`, open `Block::Folded`, or open `Block::TurnChanges`)
+/// in the sticky overlay, returning `true` when clicked to collapse its group.
+fn render_sticky_group_header(
+    ui: &mut egui::Ui,
+    v: &mut View<'_>,
+    key: &ThreadKey,
+    t: &Transcript,
+    b: &Block,
+    steps: usize,
+    actions: &mut Vec<Action>,
+) -> bool {
+    match b {
+        Block::Folded { first, text, failed, script, .. } => {
+            render_folded_block(ui, v, key, None, first, text, *failed, script.as_ref(), actions)
+        }
+        // Only the line itself is pinned; a failed turn's error scrolls with the content.
+        Block::Worked { turn, text, failed, expanded, .. } => {
+            render_worked_block(ui, v, key, t, turn, text, steps, *failed, None, *expanded)
+        }
+        Block::TurnChanges { turn, totals, expanded, items } => {
+            render_turn_changes_block(ui, v, key, None, turn, totals, *expanded, items, actions)
+        }
+        _ => false,
+    }
+}
+
+/// A pinned header drawn shorter than its block: a failed turn's line without its error.
+fn pins_header_only(b: &Block) -> bool {
+    matches!(b, Block::Worked { error: Some(_), .. })
 }
 
 /// Under the echo of a sent message (D165): "Sending…" quietly in the line kept free under it
@@ -2620,6 +3027,10 @@ struct Row<'a> {
     folded: bool,
     /// Lines added and removed, in the git colours after the text.
     counts: Option<(u32, u32)>,
+    /// A script group's failures ("2 failed"), in the failed colour after the text (P752).
+    failures: Option<String>,
+    /// The slot holds the shell prompt (a script group, P752) unless failed or running.
+    prompt: bool,
     /// A quiet word at the end ("show all").
     trailer: Option<&'a str>,
     /// The line opens to show more: `Some(true)` while it is open (D158). It then ends in
@@ -2649,7 +3060,7 @@ fn activity_rect(ui: &mut egui::Ui) -> Rect {
 /// what it holds, `Hide` while open. Its text is selectable (a drag selects; a click still
 /// expands it).
 #[allow(clippy::needless_pass_by_value, reason = "a row is built for this call")]
-fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>, actions: &mut Vec<Action>) -> egui::Response {
+fn line_row(ui: &mut egui::Ui, mut sc: Option<&mut SelCx<'_>>, p: &Palette, row: Row<'_>, actions: &mut Vec<Action>) -> egui::Response {
     let clickable = row.folded || row.open.is_some();
     let focusable = clickable || row.context_menu;
     let rect = activity_rect(ui);
@@ -2665,6 +3076,7 @@ fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>, ac
     let mark = match (row.state_mark, row.mark) {
         (Some(Mark::Failed), _) => crate::ux::StepMark::Failed,
         _ if row.running => crate::ux::StepMark::Running,
+        _ if row.prompt => crate::ux::StepMark::Prompt,
         (_, LineMark::Sent) => crate::ux::StepMark::Out,
         (_, LineMark::Received) => crate::ux::StepMark::In,
         _ => crate::ux::StepMark::None,
@@ -2675,8 +3087,11 @@ fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>, ac
         Some(open) => row.label.map(|l| (hird_core::activity::step_label(l, open), hird_core::activity::step_label_at(l, open, active).is_some(), open)),
         None => row.trailer.or(row.label).map(|l| (l, true, false)),
     };
-    let (_, names) = crate::ux::step_line(ui, p, rect, st, mark, row.text, &row.names, counts, label,
-        &mut |ui, at, g, c| sc.paint(ui, at, g, c));
+    let (_, names) = crate::ux::step_line(ui, p, rect, st, mark, row.text, &row.names, counts, row.failures.as_deref(), label,
+        &mut |ui, at, g, c| match sc.as_deref_mut() {
+            Some(sc) => sc.paint(ui, at, g, c),
+            None => { ui.painter().galley(at, g, c); }
+        });
     for (index, logo, label) in names {
         let peer = &row.names[index];
         let text = &row.text[peer.range.clone()];
@@ -2767,12 +3182,12 @@ fn draw_pill(
 const BODY_MARGIN: Margin = Margin { left: 24, right: 0, top: 4, bottom: 8 };
 
 #[allow(clippy::too_many_arguments)]
-fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Transcript, l: &ActivityLine, now: i64, prose_gap: f32, actions: &mut Vec<Action>) -> Rect {
+fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Transcript, l: &ActivityLine, unit: Unit, now: i64, prose_gap: f32, actions: &mut Vec<Action>) -> Rect {
     let p = v.p;
     let item = &t.items()[l.index];
-    let unit = Unit::new(l.index, l.diff.map_or(0, |d| d.file));
     let state_mark = if l.failed { Some(Mark::Failed) } else { None };
-    let holds = hird_core::activity::holds(item, l);
+    let thread_cwd = v.state.summary(key).map(|s| s.cwd.as_str());
+    let holds = hird_core::activity::holds_with_cwd(Some(t), thread_cwd, item, l);
     let raw_tool = match &item.body {
         ItemBody::ToolCall(tool) if l.diff.is_none_or(|d| d.file == 0) && hird_core::activity::has_raw_tool_payload(tool) => Some(tool),
         _ => None,
@@ -2814,7 +3229,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
     };
     let resp = line_row(
         ui,
-        &mut v.sel(unit),
+        Some(&mut v.sel(unit)),
         &p,
         Row {
             anchor: Some(&anchor),
@@ -2824,6 +3239,8 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
             highlighted: l.highlighted,
             folded: false,
             counts: l.diff.map(|d| (d.added, d.removed)),
+            failures: None,
+            prompt: false,
             trailer: None,
             open: holds.as_ref().map(|_| l.expanded),
             label: holds.as_deref(),
@@ -2915,18 +3332,37 @@ fn activity_detail(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Tra
                 if let Some(command) = hird_core::activity::command_detail(tc) {
                     code_surface(ui, &mut sc, &p, &bounded(command), command, ui.scope_id().with(("in-copy", &item.id)));
                 }
-                if let Some(cwd) = &tc.cwd {
-                    sc.text(ui, cwd.as_str(), small.clone(), p.text2);
+                // The working directory only when it is not the thread's own.
+                if let Some(cwd) = hird_core::activity::cwd_detail(tc, v.state.summary(key).map(|s| s.cwd.as_str())) {
+                    sc.text(ui, cwd, small.clone(), p.text2);
                 }
                 if let Some(output) = hird_core::activity::tool_output_detail(tc) {
-                    let out = bounded(output);
-                    code_surface(ui, &mut sc, &p, &out, output, ui.scope_id().with(("out-copy", &item.id)));
+                    // Terminal colour codes are dropped from what is shown; Copy keeps the bytes.
+                    let out = bounded(&hird_core::activity::strip_ansi(output));
+                    if tc.output_format == Some(hird_protocol::ToolOutputFormat::Markdown) {
+                        // Output `hirdd` wrote itself (a PR's checks, a fetched page's summary):
+                        // headings, lists and paragraphs, not one run-on line. Only open rows
+                        // parse it, and `bounded` caps its size.
+                        let parsed = markdown::parse(&out);
+                        let refs: Vec<&markdown::Block> = parsed.iter().collect();
+                        markdown::show(ui, &mut sc, &refs, &p, p.text, hird_core::design::text::UI.size);
+                    } else {
+                        code_surface(ui, &mut sc, &p, &out, output, ui.scope_id().with(("out-copy", &item.id)));
+                    }
                 }
                 if tc.output_truncated {
                     sc.text(ui, &format!("Output is longer ({} bytes); the rest is on the target.", tc.output_bytes.unwrap_or(0)), small.clone(), p.text2);
                 }
+                // Failure is the item's status (`hirdd` decides it per harness); the exit code
+                // only decorates it.
+                let failed = item.status == hird_protocol::ItemStatus::Failed;
                 if let Some(c) = tc.exit_code {
-                    let label = if c == 0 { "Success".to_owned() } else { format!("Failed (exit {c})") };
+                    let label = match (failed, c) {
+                        (false, _) => "Success".to_owned(),
+                        (true, 0) => "Failed".to_owned(),
+                        (true, c) => format!("Failed (exit {c})"),
+                    };
+                    let c = i32::from(failed);
                     use hird_core::design::{icon, text};
                     body_line(ui, text::CAPTION.line, |ui| {
                         crate::ux::status_glyph(ui, if c == 0 { icon::CHECK } else { icon::ERROR }, if c == 0 { p.done } else { p.failed }, text::CAPTION.line);
@@ -3411,6 +3847,25 @@ mod tests {
         };
         let opening = draw(&mut app);
         assert!(opening.iter().any(|s| s == "Loading conversation…"));
+        assert!(opening.iter().any(|s| s == "Fetching the latest messages."));
+        // Centred in the pane, the explanation beneath the status line (docs/07-ui.md).
+        let mut placed = |text: &str| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(680.0, 480.0))), ..Default::default() };
+            let map = AttentionMap::compute(&app.client.state);
+            let mut output = ctx.run_ui(input, |ui| transcript(ui, &mut app, &map, &key, 0, &mut Vec::new()));
+            output.textures_delta.clear();
+            output.shapes.into_iter().find_map(|s| match s.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                _ => None,
+            }).expect("drawn")
+        };
+        let (status, detail) = (placed("Loading conversation…"), placed("Fetching the latest messages."));
+        let mid = 340.0;
+        // Both lines share the chat column's centre (no spinner yet: it waits 200 ms).
+        assert!((status.center().x - detail.center().x).abs() < 1.0, "{status:?} {detail:?}");
+        assert!((detail.center().x - mid).abs() < 12.0, "detail centred: {detail:?}");
+        assert!(detail.top() >= status.bottom() && detail.top() - status.bottom() < 12.0, "{status:?} {detail:?}");
+        assert!(status.top() > 120.0 && detail.bottom() < 300.0, "middle of the pane: {status:?} {detail:?}");
         assert!(!opening.iter().any(|s| s == "No messages yet"));
         app.client.state.transcripts.get_mut(&key).unwrap().history_error = Some("Target did not answer.".into());
         let failed = draw(&mut app);
@@ -3619,7 +4074,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 2000.0))), ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| {
                 let mut view = View { p: Palette::DARK, state: &app.client.state, attention: &AttentionMap::compute(&app.client.state), ui: &mut app.ui, md: &mut app.md, images: &mut app.images };
-                activity_line(ui, &mut view, &key, &t, line, 0, 0.0, &mut Vec::new());
+                activity_line(ui, &mut view, &key, &t, line, Unit::new(line.index, 0), 0, 0.0, &mut Vec::new());
             });
             output.textures_delta.clear();
             output.shapes.into_iter().filter_map(|shape| {
@@ -3679,7 +4134,7 @@ mod tests {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let rect = activity_rect(ui);
                 crate::ux::step_line(ui, &palette, rect, Default::default(), crate::ux::StepMark::None,
-                    "9 steps · 8 commands", &[], None, Some((label, true, hide)),
+                    "9 steps · 8 commands", &[], None, None, Some((label, true, hide)),
                     &mut |ui, at, g, ink| { ui.painter().galley(at, g, ink); });
             });
             let ink = palette.text2;
@@ -4037,6 +4492,97 @@ mod tests {
         assert_eq!(pressed.or(released).as_deref(), Some(want.as_str()), "Copy copies the selection");
     }
 
+    #[test]
+    fn turn_changes_click_keeps_summary_and_first_diff_together_across_a_long_reply() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let key = threads::parser();
+        app.open(&key, None);
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        let mut items = t.items().to_vec();
+        let edit = items.iter_mut().find(|item| item.id.as_str() == "parser-3").unwrap();
+        let ItemBody::ToolCall(tool) = &mut edit.body else { unreachable!() };
+        tool.tool = hird_protocol::ToolKind::FileChange;
+        tool.exit_code = None;
+        tool.output = ["first", "second"].map(|path| {
+            format!("--- a/{path}\n+++ b/{path}\n@@ -1 +1,30 @@\n-before\n{}", "+after\n".repeat(30))
+        }).concat();
+        let answer = items.iter_mut().find(|item| item.id.as_str() == "parser-12").unwrap();
+        let ItemBody::AgentMessage(message) = &mut answer.body else { unreachable!() };
+        message.text = "A long answer.\n\n".repeat(60);
+        t.replace_all(items, 99);
+
+        // The command next to the edit stays before the reply. Selection and
+        // offscreen copy follow the new visual order, including both files.
+        let mut expansion = hird_core::activity::Expansion::default();
+        expansion.turns.insert((key.clone(), "p-t1".into()));
+        let state = &app.client.state;
+        let t = &state.transcripts[&key];
+        let review = group_turn_diffs(blocks(state, &AttentionMap::compute(state), &key, &expansion));
+        let units = item_units(&review, t, t.items().len() - 1);
+        assert_eq!(units.len(), 4);
+        assert!(units.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert!(units[1].1[0].starts_with("Changed 2 files"));
+        assert!(units[2].1[0].contains("first"));
+        assert!(units[3].1[0].contains("second"));
+        assert!(item_units(&review, t, 2).is_empty());
+        assert_eq!(item_units(&review, t, 3).len(), 1);
+
+        // Copy across the same turn before grouping, while grouped and after
+        // hiding. Include the following item so the old review slots are in range.
+        let mut selection = crate::seltext::TextSel::default();
+        expansion.turns.clear();
+        expansion.runs.insert((key.clone(), "parser-3".into()));
+        let activity = blocks(state, &AttentionMap::compute(state), &key, &expansion);
+        let pos = |i| hird_core::selection::TextPos::new(Unit::new(i, 0), 0, 0);
+        for layout in [&activity, &review, &activity] {
+            selection.begin(&key);
+            selection.group_files(grouped_file_units(layout, t));
+            selection.drag.select(pos(0), pos(t.items().len()));
+            let copied = selection.copy(|index| item_units(layout, t, index));
+            for title in [&units[2].1[0], &units[3].1[0]] {
+                assert_eq!(copied.matches(title.as_str()).count(), 1);
+            }
+        }
+
+        app.ui.scroll_end = true;
+        crate::anchors::enable(true);
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 320.0))),
+                events, ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                crate::anchors::clear(ui.ctx());
+                let map = AttentionMap::compute(&app.client.state);
+                transcript(ui, &mut app, &map, &key, 0, &mut Vec::new());
+            });
+            output.textures_delta.clear();
+        };
+        let summary = "transcript.row.~changes:p-t1";
+        let file = "transcript.row.parser-3#0";
+        for expanded in [true, false] {
+            for _ in 0..8 { frame(vec![]); }
+            let at = crate::anchors::snapshot(&ctx)[summary].visual.center();
+            frame(vec![egui::Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                frame(vec![egui::Event::PointerButton {
+                    pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            for _ in 0..8 { frame(vec![]); }
+            let found = crate::anchors::snapshot(&ctx);
+            let heading = found[summary].visual;
+            assert!(found["thread.transcript"].visual.contains_rect(heading));
+            assert_eq!(found.contains_key(file), expanded);
+            if expanded {
+                let gap = found[file].visual.top() - heading.bottom();
+                assert!((0.0..=hird_core::design::space::L).contains(&gap), "gap {gap}");
+            }
+        }
+        assert!(app.ui.expansion.turns.is_empty());
+    }
+
     /// Going to an item puts its top `timeline::ITEM_MARGIN` below the view's top, and keeps it
     /// there while the heights around it are measured: sticking to the bottom never wins.
     #[test]
@@ -4162,5 +4708,275 @@ mod tests {
         frame(&mut app, vec![egui::Event::PointerMoved(beside)]);
         frame(&mut app, click(beside));
         assert!(app.ui.expansion.lines.contains(&(key.clone(), "ac5".into())), "the line opens");
+    }
+
+    #[test]
+    fn sticky_group_headers_pin_stack_exit_and_collapse_in_place() {
+        use hird_protocol::{Epoch, Item, ItemBody, ItemId, ItemStatus, JournalPosition, Seq, TargetId, ThreadId, ToolCallItem, ToolKind, TurnId, UserMessageItem};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let key = ThreadKey::new(TargetId::new("local"), ThreadId::new("sticky-test"));
+        let mut t = Transcript::new();
+        let mut seq = 1u64;
+        let mut push = |id: &str, turn: &str, body: ItemBody, at: i64| {
+            t.upsert(Item {
+                id: ItemId::new(id),
+                turn_id: TurnId::new(turn),
+                status: ItemStatus::Completed,
+                body,
+                started_at: Some(hird_core::time::timestamp(at)),
+                completed_at: Some(hird_core::time::timestamp(at + 1)),
+            }, seq);
+            seq += 1;
+        };
+        let user_msg = |text: &str| ItemBody::UserMessage(UserMessageItem {
+            parts: vec![InputPart::text(text)], op_id: None, sent_from: None,
+        });
+        let tool_cmd = |title: &str| ItemBody::ToolCall(ToolCallItem {
+            tool: ToolKind::Command, title: title.to_owned(), input: None, output: String::new(),
+            output_truncated: false, output_bytes: None, exit_code: Some(0), cwd: None,
+            agent_call: None, workflow: None, skill: None, images: Vec::new(), source: None, duration_ms: None,
+            active_title: None, name: None, holds_label: None, quiet: false, output_format: None, output_redundant: false, wake_schedule_id: None,
+        });
+        let prose = |text: &str| ItemBody::AgentMessage(hird_protocol::AgentMessageItem { text: text.to_owned() });
+
+        // Turn 1 (finished): user prompt, 12 non-script commands (folds into Block::Folded), then long final prose.
+        push("u1", "t1", user_msg("Investigate the sticky headers"), 1000);
+        for n in 1..=12 {
+            push(&format!("c{n}"), "t1", tool_cmd(&format!("Checked step {n}")), 1000 + n);
+        }
+        let long_reply = (1..=30).map(|i| format!("Final reply paragraph {i} with enough content to scroll well past the group.")).collect::<Vec<_>>().join("\n\n");
+        push("a1", "t1", prose(&long_reply), 1030);
+        t.position = Some(JournalPosition { epoch: Epoch(1), seq: Seq(seq) });
+
+        app.client.state.transcripts.insert(key.clone(), t);
+        app.ui.worked.toggle(&key, &TurnId::new("t1"));
+        app.ui.expansion.toggle_run(&key, &ItemId::new("c1"));
+        app.ui.scroll_end = false;
+        app.ui.at_end = None;
+        crate::anchors::enable(true);
+
+        let run = |app: &mut HirdApp, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 220.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let map = AttentionMap::compute(&app.client.state);
+                transcript(ui, app, &map, &key, 0, &mut Vec::new());
+            });
+            out.textures_delta.clear();
+        };
+
+        // Measure blocks first at top.
+        for _ in 0..4 {
+            run(&mut app, Vec::new());
+        }
+
+        // Scroll into the middle of the 12-step run (past both Worked and Folded headers).
+        let drag_id = egui::Id::unique(("transcript-scroll-drag", key.to_string()));
+        ctx.data_mut(|d| d.insert_temp(drag_id, 220.0_f32));
+        for _ in 0..3 {
+            run(&mut app, Vec::new());
+        }
+        let found = crate::anchors::snapshot(&ctx);
+        let view = found.get("thread.transcript").expect("transcript anchor").visual;
+        let worked = found.get("transcript.row.~worked:t1").expect("sticky worked header").visual;
+        let folded = found.get("transcript.row.~folded:c1").expect("sticky folded header").visual;
+        assert!((worked.top() - view.top()).abs() < 1.5, "worked pinned at top: worked={worked:?} view={view:?}");
+        assert!((folded.top() - worked.bottom()).abs() < 1.5, "folded pinned directly below worked: folded={folded:?} worked={worked:?}");
+
+        // Scroll well past the end of the group into the final prose: both sticky headers exit.
+        ctx.data_mut(|d| d.insert_temp(drag_id, 900.0_f32));
+        for _ in 0..3 {
+            run(&mut app, Vec::new());
+        }
+        let found = crate::anchors::snapshot(&ctx);
+        assert!(!found.contains_key("transcript.row.~worked:t1"), "worked exited after group ended");
+        assert!(!found.contains_key("transcript.row.~folded:c1"), "folded exited after group ended");
+
+        // Scroll back into the group and click the sticky Folded header to collapse it.
+        ctx.data_mut(|d| d.insert_temp(drag_id, 220.0_f32));
+        for _ in 0..3 {
+            run(&mut app, Vec::new());
+        }
+        let found = crate::anchors::snapshot(&ctx);
+        let folded = found.get("transcript.row.~folded:c1").expect("sticky folded header").visual;
+        let at = folded.center();
+        run(&mut app, vec![egui::Event::PointerMoved(at)]);
+        run(&mut app, vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+            egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ]);
+        assert!(!app.ui.expansion.runs.contains(&(key.clone(), ItemId::new("c1"))), "clicking sticky folded header closes the group");
+        for _ in 0..3 {
+            run(&mut app, Vec::new());
+        }
+        let after = crate::anchors::snapshot(&ctx);
+        let collapsed = after.get("transcript.row.~folded:c1").expect("collapsed folded row stays visible in place").visual;
+        let view = after.get("thread.transcript").expect("transcript anchor").visual;
+        assert!(collapsed.top() >= view.top() - 1.0 && collapsed.bottom() <= view.bottom() + 1.0,
+            "collapsed header stays in viewport: collapsed={collapsed:?} view={view:?}");
+    }
+
+    #[test]
+    fn sticky_script_group_header_pins_while_scrolling_scripts_and_exits_after() {
+        use hird_protocol::{Epoch, Item, ItemBody, ItemId, ItemStatus, JournalPosition, Seq, TargetId, ThreadId, ToolCallItem, ToolKind, TurnId, UserMessageItem};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let key = ThreadKey::new(TargetId::new("local"), ThreadId::new("sticky-scripts"));
+        let mut t = Transcript::new();
+        let mut seq = 1u64;
+        let mut push = |id: &str, body: ItemBody| {
+            t.upsert(Item {
+                id: ItemId::new(id),
+                turn_id: TurnId::new("t1"),
+                status: ItemStatus::Completed,
+                body,
+                started_at: None,
+                completed_at: None,
+            }, seq);
+            seq += 1;
+        };
+        push("u1", ItemBody::UserMessage(UserMessageItem {
+            parts: vec![InputPart::text("Run scripts")], op_id: None, sent_from: None,
+        }));
+        for n in 1..=10 {
+            push(&format!("s{n}"), ItemBody::ToolCall(ToolCallItem {
+                tool: ToolKind::Command,
+                title: format!("Ran `bash -c 'echo step {n}'`"),
+                input: Some(serde_json::json!({ "command": format!("bash -c 'echo step {n}'") })),
+                output: String::new(), output_truncated: false, output_bytes: None,
+                exit_code: Some(0), cwd: None, agent_call: None, workflow: None,
+                skill: None, images: Vec::new(), source: None, duration_ms: None,
+            active_title: None, name: None, holds_label: None, quiet: false, output_format: None, output_redundant: false, wake_schedule_id: None,
+            }));
+        }
+        let trailing = (1..=25).map(|i| format!("Following line {i} after the script group.")).collect::<Vec<_>>().join("\n\n");
+        push("a1", ItemBody::AgentMessage(hird_protocol::AgentMessageItem { text: trailing }));
+        t.active_turn = Some(TurnId::new("t1"));
+        t.position = Some(JournalPosition { epoch: Epoch(1), seq: Seq(seq) });
+
+        app.client.state.transcripts.insert(key.clone(), t);
+        app.ui.expansion.toggle_run(&key, &ItemId::new("s1"));
+        app.ui.scroll_end = false;
+        app.ui.at_end = None;
+        crate::anchors::enable(true);
+
+        let run = |app: &mut HirdApp| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 200.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let map = AttentionMap::compute(&app.client.state);
+                transcript(ui, app, &map, &key, 0, &mut Vec::new());
+            });
+            out.textures_delta.clear();
+        };
+
+        for _ in 0..4 {
+            run(&mut app);
+        }
+        let drag_id = egui::Id::unique(("transcript-scroll-drag", key.to_string()));
+        ctx.data_mut(|d| d.insert_temp(drag_id, 180.0_f32));
+        for _ in 0..3 {
+            run(&mut app);
+        }
+        let found = crate::anchors::snapshot(&ctx);
+        let view = found.get("thread.transcript").expect("transcript anchor").visual;
+        let scripts = found.get("transcript.row.~folded:s1").expect("sticky script group header").visual;
+        assert!((scripts.top() - view.top()).abs() < 1.5, "script group header pinned at top: scripts={scripts:?} view={view:?}");
+
+        ctx.data_mut(|d| d.insert_temp(drag_id, 700.0_f32));
+        for _ in 0..3 {
+            run(&mut app);
+        }
+        let found = crate::anchors::snapshot(&ctx);
+        assert!(!found.contains_key("transcript.row.~folded:s1"), "script group header exited after scripts ended");
+    }
+
+    #[test]
+    fn sticky_failed_turn_pins_its_line_without_its_error() {
+        use hird_protocol::{Epoch, Item, ItemBody, ItemId, ItemStatus, JournalPosition, Seq, TargetId, ThreadId, ToolCallItem, ToolKind, TurnId, UserMessageItem};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let key = ThreadKey::new(TargetId::new("local"), ThreadId::new("sticky-failed"));
+        let mut t = Transcript::new();
+        let mut seq = 1u64;
+        let mut push = |id: &str, turn: &str, body: ItemBody, at: i64| {
+            t.upsert(Item {
+                id: ItemId::new(id),
+                turn_id: TurnId::new(turn),
+                status: ItemStatus::Completed,
+                body,
+                started_at: Some(hird_core::time::timestamp(at)),
+                completed_at: Some(hird_core::time::timestamp(at + 1)),
+            }, seq);
+            seq += 1;
+        };
+        let user_msg = |text: &str| ItemBody::UserMessage(UserMessageItem {
+            parts: vec![InputPart::text(text)], op_id: None, sent_from: None,
+        });
+        let tool_cmd = |title: &str| ItemBody::ToolCall(ToolCallItem {
+            tool: ToolKind::Command, title: title.to_owned(), input: None, output: String::new(),
+            output_truncated: false, output_bytes: None, exit_code: Some(0), cwd: None,
+            agent_call: None, workflow: None, skill: None, images: Vec::new(), source: None, duration_ms: None,
+            active_title: None, name: None, holds_label: None, quiet: false, output_format: None, output_redundant: false, wake_schedule_id: None,
+        });
+        let prose = |text: &str| ItemBody::AgentMessage(hird_protocol::AgentMessageItem { text: text.to_owned() });
+
+        // Turn 1 (finished): user prompt, 12 non-script commands (folds into Block::Folded), then long final prose.
+        push("u1", "t1", user_msg("Investigate the sticky headers"), 1000);
+        for n in 1..=12 {
+            push(&format!("c{n}"), "t1", tool_cmd(&format!("Checked step {n}")), 1000 + n);
+        }
+        let long_reply = (1..=30).map(|i| format!("Final reply paragraph {i} with enough content to scroll well past the group.")).collect::<Vec<_>>().join("\n\n");
+        push("a1", "t1", prose(&long_reply), 1030);
+        t.position = Some(JournalPosition { epoch: Epoch(1), seq: Seq(seq) });
+        let error = (1..=6).map(|i| format!("error line {i}")).collect::<Vec<_>>().join("\n");
+        t.turns.entry(TurnId::new("t1")).or_default().ended = Some(hird_core::turns::TurnEnd {
+            status: hird_protocol::TurnStatus::Failed, at: None, error: Some(error),
+        });
+
+        app.client.state.transcripts.insert(key.clone(), t);
+        app.ui.worked.toggle(&key, &TurnId::new("t1"));
+        app.ui.expansion.toggle_run(&key, &ItemId::new("c1"));
+        app.ui.scroll_end = false;
+        app.ui.at_end = None;
+        crate::anchors::enable(true);
+
+        let run = |app: &mut HirdApp, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 220.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let map = AttentionMap::compute(&app.client.state);
+                transcript(ui, app, &map, &key, 0, &mut Vec::new());
+            });
+            out.textures_delta.clear();
+        };
+
+        // Measure blocks first at top.
+        for _ in 0..4 {
+            run(&mut app, Vec::new());
+        }
+
+        // Scroll into the middle of the 12-step run (past both Worked and Folded headers).
+        let drag_id = egui::Id::unique(("transcript-scroll-drag", key.to_string()));
+        ctx.data_mut(|d| d.insert_temp(drag_id, 220.0_f32));
+        for _ in 0..3 {
+            run(&mut app, Vec::new());
+        }
+        let found = crate::anchors::snapshot(&ctx);
+        let view = found.get("thread.transcript").expect("transcript anchor").visual;
+        let worked = found.get("transcript.row.~worked:t1").expect("sticky worked header").visual;
+        let folded = found.get("transcript.row.~folded:c1").expect("sticky folded header").visual;
+        assert!((worked.top() - view.top()).abs() < 1.5, "worked pinned at top: worked={worked:?} view={view:?}");
+        assert!((folded.top() - worked.bottom()).abs() < 1.5, "only the failed line is pinned, so the folded header sits right below it: folded={folded:?} worked={worked:?}");
     }
 }

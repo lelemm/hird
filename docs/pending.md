@@ -101,3 +101,15 @@ in `terminals.ts` `pump()` racing late output. Not seen without artificial load.
    history page and that recovery still shows genuinely live items.
    See [the shared reducer](../crates/hird-core/src/transcript.rs) and
    [the Workers item publisher](../daemon/src/mesh/mesh.ts).
+
+## Windows 365 session follow-ups
+
+The owner put both proposals on hold on 2026-12-14 after the
+[Cloud PC diagnosis](18-desktop.md#windows-365-and-azure-virtual-desktop-sessions).
+
+- **P744.** Read local Windows session information to warn before a direct connection may
+  disconnect another client and explain when HIRD has opened a separate session.
+- **P745.** Test the FreeRDP 3 AVD/ARM route with the owner signing in. Resume work on an
+  embedded gateway connection only if that test joins the session the owner already uses.
+
+The design and estimates are in the [decision log](decisions.md).
