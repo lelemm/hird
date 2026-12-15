@@ -340,7 +340,12 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
             app.client.target_picture_drawn(&cast_id);
             // The next picture may already be waiting, with nothing left to wake this window:
             // without a pass it would sit there, and the hub would wait for its acknowledgement.
-            ui.ctx().request_repaint();
+            let waiting = app.client.state.target_browser.casts.get(&cast_id).is_some_and(|c| {
+                c.picture_pieces.iter().any(|p| p.first() == Some(&hird_protocol::attach::DesktopFrame::TILES_END))
+            });
+            if waiting {
+                ui.ctx().request_repaint();
+            }
         }
         if invalid || !fed {
             app.client.target_pictures_failed(stream);

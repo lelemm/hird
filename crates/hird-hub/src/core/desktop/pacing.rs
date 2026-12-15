@@ -10,6 +10,10 @@ use std::collections::VecDeque;
 
 use std::time::{Duration, Instant};
 
+/// Bytes per second under which a link is slow (P749), and over which it is not any more.
+const LEAN_BELOW: f64 = 400_000.;
+const LEAN_ABOVE: f64 = 600_000.;
+
 /// Credit turnaround includes the real route, even over a command or
 /// a TCP proxy. Estimate queuing relative to the fastest recent response.
 /// Only adjust once per flight so one delayed burst cannot collapse the window.
@@ -80,7 +84,12 @@ pub(super) struct Pictures {
     window: usize,
     ready: bool,
     next: Instant,
-    sent: VecDeque<Instant>,
+    sent: VecDeque<(Instant, usize)>,
+    /// The link's rate as fragments' credits show it (P749): `(bytes per second, the last
+    /// credit and when its fragment was sent)`.
+    rate: Option<f64>,
+    last_credit: Option<(Instant, Instant)>,
+    lean: bool,
     feedback: Option<Feedback>,
     frames: VecDeque<Vec<u8>>,
     offset: usize,
@@ -94,6 +103,9 @@ impl Pictures {
             ready: false,
             next: Instant::now(),
             sent: VecDeque::new(),
+            rate: None,
+            last_credit: None,
+            lean: false,
             feedback: None,
             frames: VecDeque::new(),
             offset: 0,
@@ -105,6 +117,37 @@ impl Pictures {
             feedback: Some(Feedback::default()),
             ..Self::new(stream, 24)
         }
+    }
+
+    /// The link is slow (under about 4 Mbit/s): pictures in motion should be cheap (P749).
+    pub(super) fn lean(&self) -> bool {
+        self.lean
+    }
+
+    /// Credits of fragments sent close together arrive spaced by the bottleneck's time to carry
+    /// one: that spacing gives the link's rate. Lean below `LEAN_BELOW`, not again until over
+    /// `LEAN_ABOVE`.
+    fn measure(&mut self, sent: Instant, bytes: usize) {
+        self.measure_at(Instant::now(), sent, bytes);
+    }
+
+    fn measure_at(&mut self, now: Instant, sent: Instant, bytes: usize) {
+        if let Some((credited, previous)) = self.last_credit
+            && sent.saturating_duration_since(previous) < Duration::from_millis(25)
+        {
+            let gap = now.saturating_duration_since(credited).max(sent.saturating_duration_since(previous));
+            if !gap.is_zero() {
+                let sample = bytes as f64 / gap.as_secs_f64();
+                let rate = self.rate.map_or(sample, |r| r + (sample - r) / 8.);
+                self.rate = Some(rate);
+                if rate < LEAN_BELOW {
+                    self.lean = true;
+                } else if rate > LEAN_ABOVE {
+                    self.lean = false;
+                }
+            }
+        }
+        self.last_credit = Some((now, sent));
     }
 
     pub(super) fn pending(&self) -> bool {
@@ -135,12 +178,13 @@ impl Pictures {
                 }
             }
             [1] => {
-                let Some(sent) = self.sent.pop_front() else {
+                let Some((sent, bytes)) = self.sent.pop_front() else {
                     return;
                 };
                 if let Some(feedback) = &mut self.feedback {
                     feedback.sample(sent.elapsed(), &mut self.window);
                 }
+                self.measure(sent, bytes);
             }
             _ => return,
         }
@@ -163,8 +207,9 @@ impl Pictures {
             piece.push(u8::from(last));
             piece.extend_from_slice(&frame[self.offset..end]);
             let at = self.next.max(Instant::now());
+            let len = piece.len();
             tx.paced_data(self.stream, piece, at)?;
-            self.sent.push_back(at);
+            self.sent.push_back((at, len));
             self.next = at + self.feedback.as_ref().map_or(Duration::ZERO, |f| f.gap);
             self.offset = end;
             if last {
@@ -179,6 +224,28 @@ impl Pictures {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_link_goes_lean_and_a_fast_one_comes_back() {
+        let mut p = Pictures::adaptive(StreamId(9));
+        let start = Instant::now();
+        // 1 KiB fragments sent together, credited 8 ms apart: about 128 KB/s, a 1 Mbit/s link.
+        for i in 0..12u32 {
+            p.measure_at(start + Duration::from_millis(100 + 8 * u64::from(i)), start + Duration::from_micros(u64::from(i) * 100), 1024);
+        }
+        assert!(p.lean(), "rate {:?}", p.rate);
+        // Credited 0.2 ms apart: about 5 MB/s. Lean ends once the estimate is over the upper bound.
+        let later = start + Duration::from_secs(1);
+        for i in 0..40u32 {
+            p.measure_at(later + Duration::from_micros(200 * u64::from(i)), later + Duration::from_micros(u64::from(i) * 100), 1024);
+        }
+        assert!(!p.lean(), "rate {:?}", p.rate);
+        // Fragments sent far apart say nothing about the link.
+        let apart = later + Duration::from_secs(1);
+        p.measure_at(apart + Duration::from_millis(500), apart, 1024);
+        p.measure_at(apart + Duration::from_millis(900), apart + Duration::from_millis(400), 1024);
+        assert!(!p.lean());
+    }
     use crate::attach_writer::{self, Packet};
 
     #[test]

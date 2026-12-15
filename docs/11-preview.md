@@ -799,8 +799,12 @@ watching, in a HIRD cast or at the tab itself, sees where an agent points.
   takes the cast's JPEG frames itself: it decodes each off its loop into a screen, marks the
   64 × 64 tiles that changed, and the desktop encoder sends only those, with the desktop's
   adaptive tiles (lossless where the page is still), paced fragments and acknowledgements.
-  The viewer may hold two pictures not yet drawn; while it holds two, the hub holds back its
-  acknowledgement to `hirdd`, so the browser paints no faster than the viewer draws. Input
+  The viewer may hold three pictures not yet drawn. The hub acknowledges each frame to `hirdd`
+  once it has decoded it, whatever the viewer is doing: the browser captures the next while a
+  picture crosses the link, a newer frame replaces one still waiting, and each picture carries
+  the newest screen (holding the acknowledgement while the viewer was busy made every picture
+  about 120 ms old on a 1 Mbit/s link). On a slow link the pictures in motion are lean
+  ([18](18-desktop.md), decision `cast-slow-link`). Input
   stays on the cast's own path. Hiding the stream, an older hub (`method_not_found`), or a
   picture the viewer cannot decode returns the cast to JPEG frames; on a hide the hub forwards
   the newest frame it took at once, so a still page is not left on an older picture. The
