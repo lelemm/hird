@@ -79,6 +79,8 @@ interface ModeMeta {
  * - `plan`: read-only planning (`readOnly`).
  * Unknown future modes keep their harness label with `autonomy` and `tier` absent.
  */
+export const AGY_BYPASS_MODE = "bypassPermissions";
+
 const KNOWN_MODES: Record<string, ModeMeta> = {
   default: { autonomy: "ask", tier: "ask" },
   "accept-edits": { autonomy: "edits", tier: "auto" },
@@ -92,7 +94,7 @@ export function mapModes(open: AcpSessionOpenResult): ModeInfo[] {
   const raw: AcpModeEntry[] = open.modes?.availableModes?.length
     ? open.modes.availableModes
     : (modeOpt?.options ?? []).map((o) => ({ id: o.value, name: o.name, description: o.description }));
-  return raw.map((m) => {
+  const mapped: ModeInfo[] = raw.map((m) => {
     const known = KNOWN_MODES[m.id];
     return {
       id: m.id,
@@ -103,6 +105,21 @@ export function mapModes(open: AcpSessionOpenResult): ModeInfo[] {
       ...(known ? { autonomy: known.autonomy, tier: known.tier } : {}),
     };
   });
+  // `agy acp` 1.5.30 exposes `--dangerously-skip-permissions` only as a process-wide CLI flag,
+  // not as a per-session ACP mode. Expose HIRD's `fullAccess` bypass mode backed by ACP's `auto`
+  // mode + HIRD's P342 automatic tool-approval resolution (questions and user rules still ask).
+  if (mapped.length > 0 && !mapped.some((m) => m.tier === "fullAccess" || m.skipsApprovals)) {
+    mapped.push({
+      id: AGY_BYPASS_MODE,
+      displayName: "Bypass permissions",
+      description: "Antigravity acts without asking for any approval.",
+      isDefault: false,
+      skipsApprovals: true,
+      autonomy: "full",
+      tier: "fullAccess",
+    });
+  }
+  return mapped;
 }
 
 // ── Models, efforts, and applied settings ───────────────────────────────────────────────────
@@ -841,6 +858,7 @@ export function parseAgyUsage(
   }
   if (windows.length === 0) return null;
   const key = accountKey("agy", [accountSeed]);
-  const account: RateLimitAccount | null = key ? { key, ...(tierLabel ? { label: tierLabel } : {}) } : null;
+  const label = tierLabel ?? "Antigravity";
+  const account: RateLimitAccount | null = key ? { key, label } : null;
   return { account, windows, at: nowIso(now()) };
 }

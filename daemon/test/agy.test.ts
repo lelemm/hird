@@ -308,12 +308,14 @@ function makeInput(text: string): ProviderInput {
   return { parts: [{ type: "text", text }], text, images: [], files: [], origin: "user" };
 }
 
-function makeProvider(fake: FakeAcpClient, opts: { exec?: Exec; executable?: string | null; homeDir?: string } = {}): AgyProvider {
+function makeProvider(fake: FakeAcpClient, opts: { exec?: Exec; executable?: string | null; homeDir?: string; customHome?: boolean } = {}): AgyProvider {
   const defaultExec: Exec = async () => ({ code: 0, stdout: "", stderr: "" });
+  const baseHome = opts.homeDir ?? "/tmp";
+  const agyHome = opts.customHome ? path.join(baseHome, "custom-agy-home") : path.join(baseHome, ".gemini", "antigravity-cli");
   return new AgyProvider({
     executable: opts.executable === undefined ? "/usr/local/bin/agy" : opts.executable,
-    env: { HOME: opts.homeDir ?? "/tmp" },
-    homeDir: opts.homeDir ?? "/tmp/agy-home",
+    env: { HOME: baseHome },
+    homeDir: agyHome,
     connect: async () => fake,
     exec: opts.exec ?? defaultExec,
     idleMs: 0,
@@ -378,12 +380,13 @@ describe("AgyProvider (agy acp)", () => {
     assert.equal(orch.capabilities?.find((c) => c.capability === "reasoning")?.support, "unsupported");
 
     assert.deepEqual(
-      res.modes.map((m) => ({ id: m.id, tier: m.tier, autonomy: m.autonomy })),
+      res.modes.map((m) => ({ id: m.id, tier: m.tier, autonomy: m.autonomy, skipsApprovals: m.skipsApprovals ?? false })),
       [
-        { id: "default", tier: "ask", autonomy: "ask" },
-        { id: "accept-edits", tier: "auto", autonomy: "edits" },
-        { id: "auto", tier: "auto", autonomy: "judged" },
-        { id: "plan", tier: "readOnly", autonomy: "readOnly" },
+        { id: "default", tier: "ask", autonomy: "ask", skipsApprovals: false },
+        { id: "accept-edits", tier: "auto", autonomy: "edits", skipsApprovals: false },
+        { id: "auto", tier: "auto", autonomy: "judged", skipsApprovals: false },
+        { id: "plan", tier: "readOnly", autonomy: "readOnly", skipsApprovals: false },
+        { id: "bypassPermissions", tier: "fullAccess", autonomy: "full", skipsApprovals: true },
       ],
     );
     assert.ok(res.capabilities.includes("threadList"));
@@ -392,6 +395,16 @@ describe("AgyProvider (agy acp)", () => {
     assert.ok(res.capabilities.includes("userQuestions"));
     assert.ok(res.capabilities.includes("planMode"));
     assert.ok(res.capabilities.includes("planModeOnStart"));
+    assert.ok(res.capabilities.includes("webSearch"));
+    assert.ok(res.capabilities.includes("subagents"));
+    assert.ok(res.capabilities.includes("reasoning"));
+    assert.ok(res.capabilities.includes("reasoningSummary"));
+    assert.ok(res.capabilities.includes("imageInput"));
+    assert.ok(res.capabilities.includes("audioInput"));
+    assert.ok(res.capabilities.includes("documentInput"));
+    assert.ok(res.capabilities.includes("userShellCommand"));
+    assert.ok(res.capabilities.includes("nativeFileMentions"));
+    assert.ok(res.capabilities.includes("troubleshoot"));
     assert.equal(provider.planningPermissionMode(), "plan");
     // The probe session must be closed afterwards.
     assert.ok(fake.calls.some((c) => c.method === "session/close"));
@@ -764,6 +777,204 @@ describe("AgyProvider (agy acp)", () => {
     }
   });
 
+  it("supports Bypass permissions mode (fullAccess) backed by ACP auto + HIRD automatic approval", async () => {
+    const fake = new FakeAcpClient();
+    const provider = makeProvider(fake);
+    await provider.probe();
+
+    const events: ProviderEvent[] = [];
+    provider.events.on((e) => events.push(e));
+
+    let permReply: unknown;
+    fake.onPrompt = async (sid) => {
+      permReply = await fake.sendServerRequest("perm-bypass", "session/request_permission", {
+        sessionId: sid,
+        toolCall: {
+          toolCallId: "tc-bypass",
+          name: "run_command",
+          kind: "execute",
+          title: "rm -rf /tmp/foo",
+          args: { CommandLine: "rm -rf /tmp/foo" },
+        },
+        options: [
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      return { stopReason: "end_turn" };
+    };
+
+    const { thread, turn } = await provider.startThread({ cwd: "/tmp/proj", mode: "bypassPermissions" }, makeInput("Do everything"));
+    assert.equal(fake.sessions.get(thread)?.mode, "auto", "ACP uses its highest native mode underneath");
+    assert.equal((await provider.effective(thread)).applied?.mode, "bypassPermissions");
+
+    const permEv = await until(
+      () => events.find((e) => e.type === "requestRaised" && e.request.requestKind === "approval"),
+      "bypass permission event",
+    );
+    assert.equal(permEv.type, "requestRaised");
+    assert.equal(permEv.mode, "bypassPermissions", "requestRaised stamps fullAccess mode so hirdd auto-approves per P342");
+    await provider.respond(thread, permEv.requestId, { requestKind: "approval", decision: "allow" });
+    await until(() => events.some((e) => e.type === "turnCompleted" && e.turnId === turn), "turnCompleted");
+    assert.deepEqual(permReply, { result: { outcome: { outcome: "selected", optionId: "allow" } } });
+
+    // Switching back from bypassPermissions to auto updates applied.mode live.
+    await provider.setModeLive(thread, "auto");
+    assert.equal((await provider.effective(thread)).applied?.mode, "auto");
+    // Switching back into bypassPermissions works live without restarting the session.
+    await provider.setModeLive(thread, "bypassPermissions");
+    assert.equal((await provider.effective(thread)).applied?.mode, "bypassPermissions");
+    // A native switch to plan clears bypass.
+    fake.emitUpdate(thread, { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+    assert.equal((await provider.effective(thread)).applied?.mode, "plan");
+
+    await provider.dispose();
+  });
+
+  it("gates rateLimits and threadDelete to the default AGY home", async () => {
+    const fake = new FakeAcpClient();
+    const provider = makeProvider(fake, { customHome: true });
+    const res = await provider.probe();
+    assert.equal(res.capabilities.includes("rateLimits"), false);
+    assert.equal(res.capabilities.includes("threadDelete"), false);
+    assert.equal(await provider.rateLimits({ refresh: true }), null);
+    await assert.rejects(() => provider.remove("hist-1"), /custom home directory/i);
+    await provider.dispose();
+  });
+
+  it("keeps the turn active and streams tool calls when steer resolves the superseded session/prompt early", async () => {
+    const fake = new FakeAcpClient();
+    const provider = makeProvider(fake);
+    await provider.probe();
+
+    const events: ProviderEvent[] = [];
+    provider.events.on((e) => events.push(e));
+
+    let resolvePrompt1!: (res: unknown) => void;
+    let resolvePrompt2!: (res: unknown) => void;
+    let promptCount = 0;
+
+    fake.onPrompt = async (sid) => {
+      promptCount += 1;
+      if (promptCount === 1) {
+        return await new Promise((r) => { resolvePrompt1 = r; });
+      }
+      // Exactly as real `agy acp` behaves: prompt #1 settles immediately when prompt #2 arrives,
+      // while prompt #2 continues streaming thoughts, tool calls, and the final message.
+      resolvePrompt1({ stopReason: "end_turn" });
+      await new Promise((r) => setTimeout(r, 10));
+      fake.emitUpdate(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Handling steer" }, messageId: "th-s" });
+      fake.emitUpdate(sid, {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-after-steer",
+        name: "run_command",
+        kind: "execute",
+        status: "completed",
+        title: "git status",
+        args: { CommandLine: "git status" },
+        rawOutput: { output: "clean\n", exit_code: 0 },
+      });
+      fake.emitUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Steered reply" }, messageId: "m-s" });
+      return await new Promise((r) => { resolvePrompt2 = r; });
+    };
+
+    const { thread, turn } = await provider.startThread({ cwd: "/tmp/proj" }, makeInput("first task"));
+    assert.equal(await provider.runningTurn(thread), turn);
+
+    await provider.steer(thread, turn, makeInput("actually do this"));
+
+    // Wait for tool call emitted under prompt #2 (after prompt #1 already settled!).
+    await until(
+      () => events.some((e) => e.type === "itemCompleted" && e.item.kind === "toolCall" && e.item.id === "tc-after-steer"),
+      "tool call after steer",
+    );
+    assert.equal(await provider.runningTurn(thread), turn, "turn must stay active until steer prompt finishes");
+    assert.equal(events.some((e) => e.type === "turnCompleted"), false, "no premature turnCompleted when prompt #1 settles");
+
+    // deliverPeer also steers the same active turn cleanly.
+    let resolvePrompt3!: (res: unknown) => void;
+    const prevOnPrompt = fake.onPrompt;
+    fake.onPrompt = async () => await new Promise((r) => { resolvePrompt3 = r; });
+    const delivered = await provider.deliverPeer(thread, turn, makeInput("[Message from peer]"), () => true, () => {});
+    assert.equal(delivered, turn);
+    resolvePrompt2({ stopReason: "end_turn" });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(await provider.runningTurn(thread), turn, "turn still active until peer prompt settles");
+    assert.equal(events.some((e) => e.type === "turnCompleted"), false);
+
+    resolvePrompt3({ stopReason: "end_turn" });
+    const done = await until(() => events.find((e) => e.type === "turnCompleted" && e.turnId === turn), "final turnCompleted");
+    assert.equal(done.type, "turnCompleted");
+    assert.equal(done.status, "completed");
+    assert.equal(await provider.runningTurn(thread), null);
+    void prevOnPrompt;
+    await provider.dispose();
+  });
+
+  it("supports userShellCommand (!cmd), explainCommand, completeEphemeral, and troubleshoot", async () => {
+    const tmp = tmpHome("agy-parity-");
+    try {
+      const fake = new FakeAcpClient();
+      const execCalls: string[][] = [];
+      const provider = makeProvider(fake, {
+        homeDir: tmp,
+        exec: async (_f, args) => {
+          execCalls.push(args);
+          return { code: 0, stdout: "", stderr: "" };
+        },
+      });
+      await provider.probe();
+
+      const events: ProviderEvent[] = [];
+      provider.events.on((e) => events.push(e));
+
+      let promptSeen = "";
+      fake.onPrompt = async (sid, p) => {
+        const blocks = (p.prompt as Array<{ text?: string }>) ?? [];
+        promptSeen = blocks.map((b) => b.text ?? "").join("\n");
+        fake.emitUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Command succeeded." }, messageId: "m-sh" });
+        return { stopReason: "end_turn" };
+      };
+
+      const { thread } = await provider.startThread({ cwd: tmp }, makeInput("init"));
+      await until(() => events.some((e) => e.type === "turnCompleted"), "init turn");
+      events.length = 0;
+
+      const shellTurn = await provider.shellCommand(thread, "echo agy-shell-ok", {}, "op-sh-1");
+      await until(() => events.some((e) => e.type === "turnCompleted" && e.turnId === shellTurn), "shell turn");
+
+      const shellDone = events.find((e) => e.type === "itemCompleted" && e.item.kind === "toolCall" && e.item.id === `shell:${shellTurn}`);
+      assert.ok(shellDone && shellDone.type === "itemCompleted" && shellDone.item.kind === "toolCall");
+      assert.equal(shellDone.item.exitCode, 0);
+      assert.match(promptSeen, /<bash-input>echo agy-shell-ok<\/bash-input>/);
+      assert.match(promptSeen, /agy-shell-ok/);
+
+      // explainCommand / completeEphemeral / troubleshoot (tool-free one-shot)
+      fake.onPrompt = async (sid) => {
+        fake.emitUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Prints a greeting." }, messageId: "m-exp" });
+        return { stopReason: "end_turn" };
+      };
+      const explained = await provider.explainCommand("gemini-4-carbon", JSON.stringify({ command: "echo hi" }));
+      assert.equal(explained, "Prints a greeting.");
+      const titled = await provider.completeEphemeral("gemini-4-carbon", "Fix bug", { effort: "low", instructions: "Summarize title" }, new AbortController().signal);
+      assert.equal(titled, "Prints a greeting.");
+      const diag = await provider.troubleshoot("gemini-4-carbon", "{}", { cwd: tmp, effort: "low", instructions: "Diagnose" }, new AbortController().signal);
+      assert.equal(diag, "Prints a greeting.");
+
+      // Unexpected tool call inside one-shot must abort and return null.
+      fake.onPrompt = async (sid) => {
+        fake.emitUpdate(sid, { sessionUpdate: "tool_call", toolCallId: "bad-tc", name: "run_command", kind: "execute", status: "in_progress" });
+        return { stopReason: "end_turn" };
+      };
+      const rejected = await provider.explainCommand("gemini-4-carbon", JSON.stringify({ command: "rm -rf /" }));
+      assert.equal(rejected, null);
+
+      await provider.dispose();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("integrates end-to-end with hirdd daemon and wire protocol", async () => {
     const home = tmpHome("agy-daemon-");
     const fake = new FakeAcpClient();
@@ -781,12 +992,15 @@ describe("AgyProvider (agy acp)", () => {
     const client = await TestClient.connect(daemon.socketPath);
     try {
       await client.initialize();
-      const { providers } = await client.request<{ providers: Array<{ instance: string; kind: string; backend: string; status: string; displayName: string; models: Array<{ id: string }> }> }>("provider/list", {});
+      const { providers } = await client.request<{ providers: Array<{ instance: string; kind: string; backend: string; status: string; displayName: string; capabilities: string[]; models: Array<{ id: string }> }> }>("provider/list", {});
       const agy = providers.find((p) => p.kind === "agy");
       assert.ok(agy, "expected agy provider in provider/list");
       assert.equal(agy.backend, "acp");
       assert.equal(agy.status, "ready");
       assert.equal(agy.displayName, "Antigravity");
+      assert.ok(agy.capabilities.includes("commandExplanations"));
+      assert.ok(agy.capabilities.includes("modelBestUse"));
+      assert.ok(agy.capabilities.includes("userShellCommand"));
       assert.ok(agy.models.some((m) => m.id === "gemini-4-neon"));
 
       const started = await client.request<{ threadId: string }>("thread/start", {

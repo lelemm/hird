@@ -26,10 +26,12 @@ import { RpcError } from "../../protocol/rpc.js";
 import { Emitter } from "../../util/emitter.js";
 import { randomId, sha256Hex } from "../../util/fsx.js";
 import { MESH_SERVER } from "../agentcalls.js";
+import { COMMAND_EXPLANATION_INSTRUCTIONS } from "../command-explanation.js";
 import type { RateLimitReport } from "../ratelimits.js";
 import { sameReport } from "../ratelimits.js";
 import { scanSkillRoot } from "../skills.js";
 import type { StoreToolImage } from "../tool-images.js";
+import { bashMarkup, runUserShell } from "../user-shell.js";
 import type {
   ExternalControl,
   ForkOptions,
@@ -76,6 +78,7 @@ import {
   type Exec,
 } from "./acp.js";
 import {
+  AGY_BYPASS_MODE,
   AGY_IMAGE_FORMATS,
   buildPromptBlocks,
   extractAppliedSettings,
@@ -108,6 +111,7 @@ export const DEFAULT_AGY_MAX_LIVE = 4;
 const PLAN_MODE = "plan";
 const PROBE_TIMEOUT_MS = 15_000;
 const RPC_TIMEOUT_MS = 30_000;
+const RATE_LIMIT_TIMEOUT_MS = 20_000;
 const RATE_LIMIT_MIN_INTERVAL_MS = 60_000;
 
 export interface AgyProviderOptions {
@@ -117,6 +121,8 @@ export interface AgyProviderOptions {
   env: NodeJS.ProcessEnv;
   /** Effective AGY home directory (`~/.gemini/antigravity-cli` or configured home). */
   homeDir: string;
+  /** Private provider state directory under `~/.hird/providers/<id>`. */
+  stateDir?: string;
   /** Pass `--process-per-session` to `agy acp` (default true). */
   processPerSession?: boolean;
   /** Idle timeout before closing an unused ACP session. */
@@ -148,6 +154,9 @@ interface PendingAcpRequest {
 interface ActiveTurnState {
   turnId: TurnId;
   aborted: boolean;
+  /** Number of in-flight ACP `session/prompt` RPCs belonging to this turn (incremented by `steer` / `deliverPeer`). */
+  inFlightPrompts: number;
+  shell?: { stop: AbortController; phase: "running" | "answering" };
   openAgent: { id: string; key: string | null; text: string } | null;
   openThought: { id: string; key: string | null; text: string } | null;
   tools: Map<string, Item>;
@@ -161,6 +170,8 @@ interface LiveSession {
   cwd: string;
   configOptions: AcpConfigOption[];
   applied: AppliedSettings;
+  bypass: boolean;
+  bypassBackingMode: string | null;
   meshAttached: boolean;
   activeTurn: ActiveTurnState | null;
   pendingRequests: Map<RequestId, PendingAcpRequest>;
@@ -212,12 +223,19 @@ export class AgyProvider implements HarnessProvider {
   private knownCwds = new Map<NativeId, string>();
   private live = new Map<NativeId, LiveSession>();
   private replayListeners = new Map<NativeId, (update: AcpSessionUpdate) => void>();
+  private ephemeralSessions = new Set<NativeId>();
+  private ephemeralListeners = new Map<NativeId, (update: AcpSessionUpdate) => void>();
 
   private meshHooks: MeshHooks | null = null;
   private lastRateLimits: RateLimitReport | null = null;
   private lastRateLimitsAt = 0;
+  private inFlightRateLimits: Promise<RateLimitReport | null> | null = null;
   private disposing = false;
   private disposed = false;
+
+  private isDefaultHome(): boolean {
+    return agyHomeArgs(this.opts.homeDir, this.opts.env).length === 0;
+  }
 
   constructor(private readonly opts: AgyProviderOptions) {
     this.exec = opts.exec ?? realExec;
@@ -325,6 +343,7 @@ export class AgyProvider implements HarnessProvider {
     if (live.activeTurn) {
       const turn = live.activeTurn;
       live.activeTurn = null;
+      if (turn.shell?.phase === "running") turn.shell.stop.abort();
       this.flushOpenStreams(live.sessionId, turn);
       this.events.emit({
         type: "turnCompleted",
@@ -436,9 +455,9 @@ export class AgyProvider implements HarnessProvider {
         if (opened) {
           await client.request("session/close", { sessionId: opened.sessionId }, 5_000).catch(() => {});
           // Clean up the unprompted probe conversation so probing leaves no empty sessions on disk.
-          if (this.opts.executable) {
-            const cleanArgs = ["conversations", "clean", "--yes", ...agyHomeArgs(this.opts.homeDir, this.opts.env), opened.sessionId];
-            await this.exec(this.opts.executable, cleanArgs, this.opts.env, 10_000).catch(() => {});
+          // `agy conversations clean` only supports the default home (no `--gemini-dir` flag).
+          if (this.opts.executable && this.isDefaultHome()) {
+            await this.exec(this.opts.executable, ["conversations", "clean", "--yes", opened.sessionId], this.opts.env, 10_000).catch(() => {});
           }
         }
       }
@@ -483,7 +502,7 @@ export class AgyProvider implements HarnessProvider {
 
     const capabilities = this.computeCapabilities(agentCaps);
     // Warm the rate-limit cache in the background (docs/04-providers.md#rate-limits).
-    void this.rateLimits({ refresh: true }).catch(() => {});
+    if (this.isDefaultHome()) void this.rateLimits({ refresh: true }).catch(() => {});
     return {
       displayName: "Antigravity",
       backend: "acp",
@@ -504,6 +523,7 @@ export class AgyProvider implements HarnessProvider {
     const caps: Capability[] = [
       "streamText",
       "streamReasoning",
+      "reasoningSummary",
       "interrupt",
       "steer",
       "approvals",
@@ -515,12 +535,24 @@ export class AgyProvider implements HarnessProvider {
       "contextUsage",
       "plan",
       "fileDiffs",
+      "webSearch",
+      "subagents",
       "slashCommands",
       "skills",
       "compact",
-      "rateLimits",
-      "threadDelete",
+      "userShellCommand",
+      "nativeFileMentions",
+      "troubleshoot",
     ];
+    // `agy usage --json` and `agy conversations clean` do not accept `--gemini-dir` / `--app-data-dir`
+    // (verified on `agy` 1.5.30), so they only target the default AGY home.
+    if (this.isDefaultHome()) {
+      caps.push("rateLimits", "threadDelete");
+    }
+    const promptCaps = agentCaps?.promptCapabilities;
+    if (promptCaps?.image === true) caps.push("imageInput");
+    if (promptCaps?.audio === true) caps.push("audioInput");
+    if (promptCaps?.embeddedContext === true) caps.push("documentInput");
     const sess = agentCaps?.sessionCapabilities;
     if (sess?.list !== undefined) caps.push("threadList");
     if (agentCaps?.loadSession || agentCaps?.load_session || sess?.load !== undefined) caps.push("threadRead");
@@ -532,7 +564,9 @@ export class AgyProvider implements HarnessProvider {
         caps.push("planMode", "planModeOnStart");
       }
     }
-    if (this.models.some((m) => (m.efforts?.length ?? 0) > 0)) caps.push("effortSwitch");
+    if (this.models.some((m) => (m.efforts?.length ?? 0) > 0)) {
+      caps.push("effortSwitch", "reasoning");
+    }
     if (this.meshHooks) caps.push("meshTools");
     return caps;
   }
@@ -544,7 +578,7 @@ export class AgyProvider implements HarnessProvider {
     const params: Record<string, unknown> = {};
     if (page.cursor) params.cursor = page.cursor;
     const res = await client.request<AcpSessionListResult>("session/list", params, RPC_TIMEOUT_MS);
-    let threads = (res?.sessions ?? []).map(mapSessionInfo);
+    let threads = (res?.sessions ?? []).map(mapSessionInfo).filter((t) => !this.ephemeralSessions.has(t.native));
     for (const t of threads) {
       if (t.cwd) this.knownCwds.set(t.native, t.cwd);
     }
@@ -659,19 +693,159 @@ export class AgyProvider implements HarnessProvider {
     if (!live || !live.activeTurn) {
       throw new RpcError("turn_not_active", "No running Antigravity turn to steer");
     }
+    if (live.activeTurn.shell?.phase === "running") {
+      throw new RpcError("turn_not_active", "Wait for the shell command to finish before steering");
+    }
+    const turn = live.activeTurn;
     const client = await this.ensureClient();
     const prompt = buildPromptBlocks(input);
     input.beforeSend?.();
-    // `agy acp` explicitly steers an active turn when `session/prompt` arrives while a turn runs.
-    void client.request<AcpPromptResult>("session/prompt", { sessionId: thread, prompt }).catch((e) => {
-      this.opts.log(`agy steer error on ${thread}: ${e instanceof Error ? e.message : String(e)}`);
+    // `agy acp` resolves the prior `session/prompt` immediately when a steering `session/prompt`
+    // arrives and continues streaming under the new request. Track all in-flight prompts so the
+    // turn stays active (keeping Stop and all tool/text/thought events alive) until the last settles.
+    turn.inFlightPrompts += 1;
+    void client
+      .request<AcpPromptResult>("session/prompt", { sessionId: thread, prompt })
+      .then(
+        (res) => this.onPromptSettled(live, turn, res, null),
+        (err) => this.onPromptSettled(live, turn, null, err),
+      );
+  }
+
+  async deliverPeer(
+    thread: NativeId,
+    turnId: TurnId,
+    input: ProviderInput,
+    beforeSend: () => boolean | Promise<boolean>,
+    _beforeFollowOn: (turnId: TurnId) => void | Promise<void>,
+  ): Promise<TurnId | null> {
+    const live = this.live.get(thread);
+    const turn = live?.activeTurn;
+    if (!live || !turn || turn.turnId !== turnId || turn.aborted || turn.shell?.phase === "running" || live.pendingRequests.size > 0) {
+      return null;
+    }
+    if (!(await beforeSend())) return null;
+    if (live.activeTurn !== turn || turn.aborted || live.pendingRequests.size > 0) {
+      return null;
+    }
+    const client = await this.ensureClient();
+    const prompt = buildPromptBlocks(input);
+    input.beforeSend?.();
+    turn.inFlightPrompts += 1;
+    void client
+      .request<AcpPromptResult>("session/prompt", { sessionId: thread, prompt })
+      .then(
+        (res) => this.onPromptSettled(live, turn, res, null),
+        (err) => this.onPromptSettled(live, turn, null, err),
+      );
+    return turnId;
+  }
+
+  async shellCommand(thread: NativeId, command: string, overrides: TurnOverrides, _opId: string): Promise<TurnId> {
+    const live = await this.ensureLiveSession(thread, overrides.cwd ?? null);
+    if (live.activeTurn) {
+      throw new RpcError("thread_busy", "Antigravity is already running a turn in this thread");
+    }
+    const mode = overrides.planMode === true ? PLAN_MODE : overrides.mode;
+    await this.applySessionOverrides(live, { model: overrides.model, effort: overrides.effort, mode });
+    if (live.activeTurn) {
+      throw new RpcError("thread_busy", "Antigravity is already running a turn in this thread");
+    }
+
+    if (live.idleTimer) {
+      clearTimeout(live.idleTimer);
+      live.idleTimer = null;
+    }
+    const turnId = randomId("agy_", 10);
+    const stop = new AbortController();
+    const turn: ActiveTurnState = {
+      turnId,
+      aborted: false,
+      inFlightPrompts: 0,
+      shell: { stop, phase: "running" },
+      openAgent: null,
+      openThought: null,
+      tools: new Map(),
+      planId: null,
+      msgSeq: 0,
+      lastUsage: null,
+    };
+    live.activeTurn = turn;
+    live.lastUsed = this.now();
+
+    this.events.emit({ type: "turnStarted", thread, turnId, origin: "user" });
+    const itemId = `shell:${turnId}`;
+    const item = {
+      id: itemId,
+      turnId,
+      status: "inProgress",
+      kind: "toolCall",
+      tool: "command",
+      title: command,
+      input: { command },
+      cwd: live.cwd,
+      output: "",
+      source: "userShell",
+      startedAt: new Date(this.now()).toISOString(),
+    } as unknown as Item;
+    this.events.emit({ type: "itemStarted", thread, item });
+
+    void runUserShell({
+      command,
+      cwd: live.cwd,
+      env: this.opts.env,
+      signal: stop.signal,
+      onOutput: (delta) => this.events.emit({ type: "itemDelta", thread, itemId, field: "output", delta }),
+    }).then((r) => {
+      const done = {
+        ...item,
+        status: r.exitCode === 0 ? "completed" : "failed",
+        exitCode: r.exitCode,
+        durationMs: r.durationMs,
+        completedAt: new Date(this.now()).toISOString(),
+      } as Item;
+      delete (done as { output?: string }).output;
+      this.events.emit({ type: "itemCompleted", thread, item: done });
+
+      if (r.stopped || turn.aborted || live.activeTurn !== turn) {
+        if (live.activeTurn === turn) {
+          this.finishTurn(live, turn, { stopReason: "cancelled" }, null);
+        }
+        return;
+      }
+
+      const client = this.client;
+      if (!client || client.closed) {
+        this.finishTurn(live, turn, null, new Error("Antigravity ACP server is disconnected"));
+        return;
+      }
+      turn.shell!.phase = "answering";
+      const [bashIn, bashOut] = bashMarkup(command, r);
+      turn.inFlightPrompts += 1;
+      void client
+        .request<AcpPromptResult>("session/prompt", {
+          sessionId: thread,
+          prompt: [{ type: "text", text: `${bashIn}\n${bashOut}` }],
+        })
+        .then(
+          (res) => this.onPromptSettled(live, turn, res, null),
+          (err) => this.onPromptSettled(live, turn, null, err),
+        );
     });
+
+    return turnId;
   }
 
   async interrupt(thread: NativeId, _turn: TurnId): Promise<void> {
     const live = this.live.get(thread);
     if (!live) return;
-    if (live.activeTurn) live.activeTurn.aborted = true;
+    if (live.activeTurn) {
+      live.activeTurn.aborted = true;
+      if (live.activeTurn.shell?.phase === "running") {
+        live.activeTurn.shell.stop.abort();
+        return;
+      }
+    }
     const client = this.client;
     if (client && !client.closed) {
       client.notify("session/cancel", { sessionId: thread });
@@ -743,8 +917,10 @@ export class AgyProvider implements HarnessProvider {
     if (!this.opts.executable) {
       throw new RpcError("provider_unavailable", "Antigravity CLI (agy) is not installed");
     }
-    const args = ["conversations", "clean", "--yes", ...agyHomeArgs(this.opts.homeDir, this.opts.env), thread];
-    const res = await this.exec(this.opts.executable, args, this.opts.env, RPC_TIMEOUT_MS);
+    if (!this.isDefaultHome()) {
+      throw new RpcError("capability_missing", "Antigravity CLI does not support deleting conversations in a custom home directory.");
+    }
+    const res = await this.exec(this.opts.executable, ["conversations", "clean", "--yes", thread], this.opts.env, RPC_TIMEOUT_MS);
     if (res.spawnError) throw new RpcError("provider_unavailable", `Could not run agy: ${res.spawnError}`);
     if (res.code !== 0) {
       throw new RpcError("provider_error", res.stderr.trim() || res.stdout.trim() || `agy conversations clean exited ${res.code}`);
@@ -800,7 +976,8 @@ export class AgyProvider implements HarnessProvider {
     const imgCap = modelInfo?.capabilities?.find((c) => c.capability === "imageInput")?.support
       ?? (this.initResult?.agentCapabilities?.promptCapabilities?.image ? "supported" : "unknown");
 
-    const capabilities = this.computeCapabilities(this.initResult?.agentCapabilities);
+    const baseCaps = this.computeCapabilities(this.initResult?.agentCapabilities);
+    const capabilities = baseCaps.filter((c) => (c !== "effortSwitch" && c !== "reasoning") || efforts.length > 0);
     return {
       capabilities,
       imageInput: imgCap,
@@ -857,6 +1034,137 @@ export class AgyProvider implements HarnessProvider {
     });
   }
 
+  // ── Ephemeral one-shot completions (command explanations, titles, troubleshoot) ─────────────
+
+  async explainCommand(model: string, command: string, signal?: AbortSignal): Promise<string | null> {
+    return this.oneShot(model, command, signal);
+  }
+
+  async completeEphemeral(model: string, input: string, options: { effort: string; instructions: string }, signal: AbortSignal): Promise<string | null> {
+    return this.oneShot(model, input, signal, options);
+  }
+
+  async troubleshoot(model: string, command: string, options: { cwd: string; effort: string; instructions: string }, signal: AbortSignal): Promise<string | null> {
+    return this.oneShot(model, command, signal, options);
+  }
+
+  private rememberEphemeral(id: NativeId): void {
+    this.ephemeralSessions.add(id);
+    if (this.ephemeralSessions.size > 256) {
+      const oldest = this.ephemeralSessions.values().next().value;
+      if (oldest) this.ephemeralSessions.delete(oldest);
+    }
+  }
+
+  private async oneShot(
+    model: string,
+    promptText: string,
+    signal?: AbortSignal,
+    analysis?: { cwd?: string; effort: string; instructions: string },
+  ): Promise<string | null> {
+    if (signal?.aborted) return null;
+    const client = await this.ensureClient();
+    if (signal?.aborted) return null;
+
+    const instructions = analysis?.instructions ?? COMMAND_EXPLANATION_INSTRUCTIONS;
+    const cwd = analysis?.cwd ?? this.opts.stateDir ?? os.tmpdir();
+    const supportsAppend = this.initResult?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append !== false;
+    const openParams: Record<string, unknown> = {
+      cwd,
+      mcpServers: [],
+      ...(supportsAppend ? { _meta: { antigravity: { systemPrompt: { append: instructions } } } } : {}),
+    };
+
+    const opened = await client.request<AcpSessionOpenResult>("session/new", openParams, PROBE_TIMEOUT_MS);
+    const sessionId = opened.sessionId;
+    this.rememberEphemeral(sessionId);
+
+    let text = "";
+    let unexpectedTool = false;
+    let cancelled = false;
+    const cancel = () => {
+      if (cancelled) return;
+      cancelled = true;
+      if (!client.closed) client.notify("session/cancel", { sessionId });
+    };
+
+    this.ephemeralListeners.set(sessionId, (update) => {
+      if (update.sessionUpdate === "agent_message_chunk") {
+        if (update.content?.type === "text" && typeof update.content.text === "string") {
+          text += update.content.text;
+        }
+      } else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+        unexpectedTool = true;
+        cancel();
+      }
+    });
+
+    const timeout = setTimeout(cancel, analysis ? 95_000 : 20_000);
+    timeout.unref?.();
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener("abort", cancel, { once: true });
+
+    try {
+      let opts = opened.configOptions ?? [];
+      if (model && !cancelled) {
+        const modelOpt = opts.find((o) => o.id === "model" || o.category === "model");
+        if (modelOpt && modelOpt.currentValue !== model) {
+          const res = await client.request<{ configOptions?: AcpConfigOption[] }>(
+            "session/set_config_option",
+            { sessionId, configId: modelOpt.id, value: model },
+            5_000,
+          ).catch(() => null);
+          if (Array.isArray(res?.configOptions)) opts = res.configOptions;
+        }
+      }
+      if (analysis?.effort && !cancelled) {
+        const effOpt = opts.find((o) => o.id === "thought_level" || o.category === "thought_level");
+        if (effOpt?.options?.some((o) => o.value === analysis.effort) && effOpt.currentValue !== analysis.effort) {
+          const res = await client.request<{ configOptions?: AcpConfigOption[] }>(
+            "session/set_config_option",
+            { sessionId, configId: effOpt.id, value: analysis.effort },
+            5_000,
+          ).catch(() => null);
+          if (Array.isArray(res?.configOptions)) opts = res.configOptions;
+        }
+      }
+      if (!cancelled) {
+        const modeOpt = opts.find((o) => o.id === "mode" || o.category === "mode");
+        if (modeOpt?.options?.some((o) => o.value === PLAN_MODE) && modeOpt.currentValue !== PLAN_MODE) {
+          await client.request(
+            "session/set_config_option",
+            { sessionId, configId: modeOpt.id, value: PLAN_MODE },
+            5_000,
+          ).catch(() => {});
+        }
+      }
+      if (cancelled || signal?.aborted) return null;
+
+      const promptBody = supportsAppend ? promptText : `${instructions}\n\n${promptText}`;
+      const res = await client.request<AcpPromptResult>("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: promptBody }],
+      });
+      if (cancelled || unexpectedTool || signal?.aborted || res?.stopReason === "cancelled" || res?.stopReason === "refusal") {
+        return null;
+      }
+      const trimmed = text.trim();
+      return trimmed.length > 0 ? trimmed : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", cancel);
+      this.ephemeralListeners.delete(sessionId);
+      if (!client.closed) {
+        await client.request("session/close", { sessionId }, 5_000).catch(() => {});
+      }
+      if (this.opts.executable && this.isDefaultHome()) {
+        await this.exec(this.opts.executable, ["conversations", "clean", "--yes", sessionId], this.opts.env, 10_000).catch(() => {});
+      }
+    }
+  }
+
   // ── Skills & Rate Limits ──────────────────────────────────────────────────────────────────
 
   async skills(cwd: string, _opts: { forceReload: boolean }): Promise<SkillsListResult> {
@@ -898,25 +1206,33 @@ export class AgyProvider implements HarnessProvider {
   }
 
   async rateLimits(opts: { refresh: boolean }): Promise<RateLimitReport | null> {
+    if (!this.isDefaultHome()) return null;
     if (!opts.refresh && this.lastRateLimits) return this.lastRateLimits;
     const now = this.now();
     if (this.lastRateLimits && now - this.lastRateLimitsAt < RATE_LIMIT_MIN_INTERVAL_MS) {
       return this.lastRateLimits;
     }
     if (!this.opts.executable) return this.lastRateLimits;
+    if (this.inFlightRateLimits) return this.inFlightRateLimits;
 
-    const res = await this.exec(this.opts.executable, ["usage", "--json"], this.opts.env, 10_000);
-    if (res.spawnError || res.code !== 0) return this.lastRateLimits;
+    const run = (async (): Promise<RateLimitReport | null> => {
+      const res = await this.exec(this.opts.executable!, ["usage", "--json"], this.opts.env, RATE_LIMIT_TIMEOUT_MS);
+      if (res.spawnError || res.code !== 0) return this.lastRateLimits;
 
-    const seed = this.tierId ?? path.resolve(this.opts.homeDir);
-    const report = parseAgyUsage(res.stdout, seed, this.tierName, this.now);
-    if (!report) return this.lastRateLimits;
+      const seed = this.tierId ?? path.resolve(this.opts.homeDir);
+      const report = parseAgyUsage(res.stdout, seed, this.tierName, this.now);
+      if (!report) return this.lastRateLimits;
 
-    this.lastRateLimitsAt = now;
-    const changed = !sameReport(report, this.lastRateLimits);
-    this.lastRateLimits = report;
-    if (changed) this.events.emit({ type: "rateLimitsChanged", report });
-    return report;
+      this.lastRateLimitsAt = this.now();
+      const changed = !sameReport(report, this.lastRateLimits);
+      this.lastRateLimits = report;
+      if (changed) this.events.emit({ type: "rateLimitsChanged", report });
+      return report;
+    })();
+    this.inFlightRateLimits = run.finally(() => {
+      if (this.inFlightRateLimits === run) this.inFlightRateLimits = null;
+    });
+    return this.inFlightRateLimits;
   }
 
   // ── Dispose ───────────────────────────────────────────────────────────────────────────────
@@ -970,6 +1286,8 @@ export class AgyProvider implements HarnessProvider {
       cwd,
       configOptions,
       applied,
+      bypass: false,
+      bypassBackingMode: null,
       meshAttached,
       activeTurn: null,
       pendingRequests: new Map(),
@@ -1012,6 +1330,14 @@ export class AgyProvider implements HarnessProvider {
     return this.registerLiveSession(thread, cwd, resumed, !!att);
   }
 
+  private resolveBypassBackingMode(live: LiveSession): string | null {
+    const modeOpt = live.configOptions.find((o) => o.id === "mode" || o.category === "mode");
+    const ids = modeOpt?.options?.map((o) => o.value) ?? this.modes.map((m) => m.id);
+    if (ids.includes("auto")) return "auto";
+    if (ids.includes("accept-edits")) return "accept-edits";
+    return null;
+  }
+
   private async applySessionOverrides(
     live: LiveSession,
     overrides: { model?: string | null; effort?: string | null; mode?: string | null },
@@ -1027,9 +1353,22 @@ export class AgyProvider implements HarnessProvider {
       );
       if (Array.isArray(res?.configOptions)) {
         live.configOptions = res.configOptions;
-        live.applied = extractAppliedSettings({ configOptions: res.configOptions });
+        const nextApplied = extractAppliedSettings({ configOptions: res.configOptions });
+        if (live.bypass) nextApplied.mode = AGY_BYPASS_MODE;
+        live.applied = nextApplied;
       }
       changed = true;
+    };
+
+    const setNativeMode = async (nativeMode: string) => {
+      const currentNative = extractAppliedSettings({ configOptions: live.configOptions }).mode;
+      if (currentNative === nativeMode) return;
+      if (live.configOptions.some((o) => o.id === "mode" || o.category === "mode")) {
+        await setOpt("mode", nativeMode);
+      } else {
+        await client.request("session/set_mode", { sessionId: live.sessionId, modeId: nativeMode }, RPC_TIMEOUT_MS);
+        changed = true;
+      }
     };
 
     if (overrides.model && overrides.model !== live.applied.model) {
@@ -1042,10 +1381,17 @@ export class AgyProvider implements HarnessProvider {
       }
     }
     if (overrides.mode && overrides.mode !== live.applied.mode) {
-      if (live.configOptions.some((o) => o.id === "mode" || o.category === "mode")) {
-        await setOpt("mode", overrides.mode);
+      if (overrides.mode === AGY_BYPASS_MODE) {
+        const backing = this.resolveBypassBackingMode(live);
+        live.bypass = true;
+        live.bypassBackingMode = backing;
+        if (backing) await setNativeMode(backing);
+        live.applied = { ...live.applied, mode: AGY_BYPASS_MODE };
+        changed = true;
       } else {
-        await client.request("session/set_mode", { sessionId: live.sessionId, modeId: overrides.mode }, RPC_TIMEOUT_MS);
+        live.bypass = false;
+        live.bypassBackingMode = null;
+        await setNativeMode(overrides.mode);
         live.applied = { ...live.applied, mode: overrides.mode };
         changed = true;
       }
@@ -1065,6 +1411,7 @@ export class AgyProvider implements HarnessProvider {
     const turn: ActiveTurnState = {
       turnId,
       aborted: false,
+      inFlightPrompts: 1,
       openAgent: null,
       openThought: null,
       tools: new Map(),
@@ -1090,10 +1437,25 @@ export class AgyProvider implements HarnessProvider {
     void client
       .request<AcpPromptResult>("session/prompt", { sessionId: live.sessionId, prompt })
       .then(
-        (res) => this.finishTurn(live, turn, res, null),
-        (err) => this.finishTurn(live, turn, null, err),
+        (res) => this.onPromptSettled(live, turn, res, null),
+        (err) => this.onPromptSettled(live, turn, null, err),
       );
     return turnId;
+  }
+
+  private onPromptSettled(live: LiveSession, turn: ActiveTurnState, res: AcpPromptResult | null, err: unknown): void {
+    if (live.activeTurn !== turn) return;
+    turn.inFlightPrompts = Math.max(0, turn.inFlightPrompts - 1);
+    if (res?.usage) {
+      turn.lastUsage = mapTokenUsage(res.usage) ?? turn.lastUsage;
+    }
+    if (turn.inFlightPrompts > 0) {
+      if (err && !turn.aborted) {
+        this.opts.log(`agy superseded prompt settled with error on ${live.sessionId}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      return;
+    }
+    this.finishTurn(live, turn, res, err);
   }
 
   private finishTurn(live: LiveSession, turn: ActiveTurnState, res: AcpPromptResult | null, err: unknown): void {
@@ -1212,6 +1574,11 @@ export class AgyProvider implements HarnessProvider {
       replay(update);
       return;
     }
+    const ephemeral = this.ephemeralListeners.get(sessionId);
+    if (ephemeral) {
+      ephemeral(update);
+      return;
+    }
 
     if (update.sessionUpdate === "available_commands_update" && Array.isArray(update.availableCommands)) {
       this.availableCommands = update.availableCommands;
@@ -1246,7 +1613,16 @@ export class AgyProvider implements HarnessProvider {
       case "config_option_update": {
         if (Array.isArray(update.configOptions)) {
           live.configOptions = update.configOptions;
-          live.applied = extractAppliedSettings({ configOptions: update.configOptions });
+          const nextApplied = extractAppliedSettings({ configOptions: update.configOptions });
+          if (live.bypass) {
+            if (!live.bypassBackingMode || nextApplied.mode === live.bypassBackingMode) {
+              nextApplied.mode = AGY_BYPASS_MODE;
+            } else {
+              live.bypass = false;
+              live.bypassBackingMode = null;
+            }
+          }
+          live.applied = nextApplied;
           this.events.emit({ type: "settingsChanged", thread: sessionId, applied: live.applied });
         }
         return;
@@ -1254,7 +1630,13 @@ export class AgyProvider implements HarnessProvider {
 
       case "current_mode_update": {
         if (typeof update.currentModeId === "string") {
-          live.applied = { ...live.applied, mode: update.currentModeId };
+          if (live.bypass && (!live.bypassBackingMode || update.currentModeId === live.bypassBackingMode)) {
+            live.applied = { ...live.applied, mode: AGY_BYPASS_MODE };
+          } else {
+            live.bypass = false;
+            live.bypassBackingMode = null;
+            live.applied = { ...live.applied, mode: update.currentModeId };
+          }
           this.events.emit({ type: "settingsChanged", thread: sessionId, applied: live.applied });
         }
         return;
@@ -1387,6 +1769,10 @@ export class AgyProvider implements HarnessProvider {
     if (req.method === "session/request_permission") {
       const params = (req.params ?? {}) as AcpPermissionRequestParams;
       const sessionId = params.sessionId;
+      if (sessionId && this.ephemeralSessions.has(sessionId)) {
+        req.reply({ outcome: { outcome: "cancelled" } });
+        return;
+      }
       const live = sessionId ? this.live.get(sessionId) : undefined;
       if (!live) {
         req.reply({ outcome: { outcome: "cancelled" } });
@@ -1426,6 +1812,10 @@ export class AgyProvider implements HarnessProvider {
     if (req.method === "elicitation/create") {
       const params = (req.params ?? {}) as AcpElicitationRequestParams;
       const sessionId = params.sessionId;
+      if (sessionId && this.ephemeralSessions.has(sessionId)) {
+        req.reply({ action: "decline" });
+        return;
+      }
       const live = sessionId ? this.live.get(sessionId) : undefined;
       if (!live || !sessionId) {
         req.reply({ action: "cancel" });

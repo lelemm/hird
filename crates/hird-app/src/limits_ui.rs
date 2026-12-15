@@ -18,9 +18,13 @@ use crate::theme::Palette;
 
 /// Provider kind → the bars' colour. Data, looked up. Claude's is its logo's brand orange
 /// (D98); Codex's mark has no colour of its own, so the panel uses a blue chosen to reach 3:1
-/// on the sidebar in both themes (3.8:1 on #F5F6F8, 4.1:1 on #1B1E24). A kind not listed uses
-/// the secondary text colour.
-const COLOURS: &[(&str, Color32)] = &[("claude", Color32::from_rgb(0xD9, 0x77, 0x57)), ("codex", Color32::from_rgb(0x34, 0x78, 0xF6))];
+/// on the sidebar in both themes (3.8:1 on #F5F6F8, 4.1:1 on #1B1E24); Antigravity uses its
+/// accent teal (3:1+ on both themes). A kind not listed uses the secondary text colour.
+const COLOURS: &[(&str, Color32)] = &[
+    ("claude", Color32::from_rgb(0xD9, 0x77, 0x57)),
+    ("codex", Color32::from_rgb(0x34, 0x78, 0xF6)),
+    ("agy", Color32::from_rgb(0x1B, 0x96, 0x78)),
+];
 
 pub(crate) fn colour(kind: &str, p: &Palette) -> Color32 {
     COLOURS.iter().find(|(k, _)| *k == kind).map_or(p.text2, |(_, c)| *c)

@@ -118,14 +118,14 @@ async fn wsl_imports_provider_directories_with_a_bounded_binary_clean_startup() 
 shift 5
 HOME=$(dirname "$0")
 export HOME
-unset CODEX_HOME CLAUDE_CONFIG_DIR
+unset CODEX_HOME CLAUDE_CONFIG_DIR HIRD_AGY_HOME
 if [ -f "$HOME/inherited" ]; then export CODEX_HOME=inherited; fi
 exec "$@" 2>"$HOME/startup.stderr"
 "#, 0o700).unwrap();
     hird_executable::write_script(&node, r#"#!/bin/sh
 if [ "$1" = -e ]; then printf 99.0.0; exit; fi
 [ "$2" = connect ] || exit 3
-printf '%s\0%s\0' "${CODEX_HOME-<unset>}" "${CLAUDE_CONFIG_DIR-<unset>}"
+printf '%s\0%s\0%s\0' "${CODEX_HOME-<unset>}" "${CLAUDE_CONFIG_DIR-<unset>}" "${HIRD_AGY_HOME-<unset>}"
 exec cat
 "#, 0o700).unwrap();
     let mut config = WslConfig::new("Test", Some("fixture".into()), Some(DaemonBundle::new("0.1.0-test", ECHO_DAEMON.to_vec())));
@@ -141,13 +141,15 @@ printf 'HIRD0 fake marker from bashrc\n'
 printf 'noise from bashrc\n' >&2
 export CODEX_HOME="$HOME/codex with spaces"
 export CLAUDE_CONFIG_DIR="$HOME/"$'claude\'s\nconfig'
+export HIRD_AGY_HOME="$HOME/agy home"
 export HIRD_HOME=/ignored PATH=/ignored
 "#;
-    let imported = format!("{0}/codex with spaces\0{0}/claude's\nconfig\0", home.display());
+    let imported = format!("{0}/codex with spaces\0{0}/claude's\nconfig\0{0}/agy home\0", home.display());
+    let inherited_agy = format!("inherited\0<unset>\0{0}/agy home\0", home.display());
     for (rc, expected, inherited) in [
         (profile.to_owned(), imported.as_bytes(), false),
-        (format!("{profile}\nexport -n CLAUDE_CONFIG_DIR\n"), b"inherited\0<unset>\0", true),
-        (format!("{profile}\ntrap '' TERM\n/bin/sleep 30\n"), b"inherited\0<unset>\0", true),
+        (format!("{profile}\nexport -n CLAUDE_CONFIG_DIR\n"), inherited_agy.as_bytes(), true),
+        (format!("{profile}\ntrap '' TERM\n/bin/sleep 30\n"), b"inherited\0<unset>\0<unset>\0".as_slice(), true),
     ] {
         if inherited {
             std::fs::write(home.join("inherited"), b"").unwrap();
