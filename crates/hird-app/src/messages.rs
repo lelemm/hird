@@ -197,7 +197,13 @@ pub(crate) fn worked_line(ui: &mut egui::Ui, p: &Palette, text: &str, steps: usi
     let painted = crate::ux::worked_line_in(ui, p, rect, st, &label, color);
     crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.~worked:{key}"), painted);
     if let Some(e) = error {
-        ui.label(egui::RichText::new(e).font(theme::ui(hird_core::design::text::UI.size)).color(p.failed));
+        worked_error(ui, p, e);
     }
     resp
+}
+
+/// A failed turn's error under its **Worked for** line. While the line is pinned at the top of
+/// the transcript (sticky), the error keeps scrolling with the content below it.
+pub(crate) fn worked_error(ui: &mut egui::Ui, p: &Palette, error: &str) -> egui::Response {
+    ui.label(egui::RichText::new(error).font(theme::ui(hird_core::design::text::UI.size)).color(p.failed))
 }

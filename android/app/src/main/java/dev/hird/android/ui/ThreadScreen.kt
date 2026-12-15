@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -33,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,6 +44,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.border
 import androidx.compose.ui.geometry.Offset
@@ -52,6 +55,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import dev.hird.android.core.StartupFrame
 import dev.hird.android.core.double
@@ -79,7 +83,9 @@ internal fun groupTurnDiffs(rows: List<JsonObject>): List<JsonObject> {
     val (files, others) = rows.partition {
         it["turnId"].text in open && it["activityToggle"]["id"].str.startsWith("toggleFile:")
     }
-    val byTurn = files.groupBy { it["turnId"].text }
+    // A moved diff belongs to its turn's changes, no longer to the turn's work or a fold run,
+    // so a sticky Worked header ends before the turn's changes (sticky-group-headers).
+    val byTurn = files.map { JsonObject(it - "workedGroup") }.groupBy { it["turnId"].text }
     return buildList(rows.size) {
         for (row in others) {
             add(row)
@@ -235,6 +241,42 @@ fun ThreadScreen(
         val showJump = rows.isNotEmpty() && (historyAway || !atEnd && !follow)
         val density = LocalDensity.current
         var jumpHeight by remember(threadId) { mutableStateOf(metrics.touch + metrics.xs) }
+        val openGroups = remember(rows) { dev.hird.android.ui.transcript.openTranscriptGroups(rows) }
+        // Measured sticky header heights by row id: stable across streaming updates and history
+        // prepended above.
+        val stickyHeights = remember(threadId) { mutableStateMapOf<String, Int>() }
+        var pendingStickyCollapse by remember(threadId) { mutableStateOf<Pair<String, Int>?>(null) }
+        LaunchedEffect(pendingStickyCollapse, rows) {
+            val (id, offsetPx) = pendingStickyCollapse ?: return@LaunchedEffect
+            val index = rows.indexOfFirst { it["id"].str == id }
+            if (index < 0) pendingStickyCollapse = null
+            else if (!rows[index]["groupOpen"].flag()) {
+                // After KeepAnchor (T02) has moved off the folded-away top row in this frame:
+                // the closed header goes back where it was pinned.
+                androidx.compose.runtime.withFrameNanos { }
+                listState.scrollToItem(index, scrollOffset = listState.layoutInfo.beforeContentPadding - offsetPx)
+                follow = !listState.canScrollForward && !historyAway
+                pendingStickyCollapse = null
+            }
+        }
+        val defaultStickyHeightPx = with(density) { metrics.activityTouch.roundToPx() }
+        val stickySlots by remember(listState, openGroups, defaultStickyHeightPx) {
+            derivedStateOf {
+                val info = listState.layoutInfo
+                val spans = info.visibleItemsInfo.map {
+                    dev.hird.android.ui.transcript.VisibleItemSpan(it.index, it.offset, it.size)
+                }
+                dev.hird.android.ui.transcript.stickyOverlaySlots(
+                    groups = openGroups,
+                    firstVisibleIndex = listState.firstVisibleItemIndex,
+                    visibleItems = spans,
+                    beforeContentPadding = info.beforeContentPadding,
+                    measuredHeightPx = { index -> rows.getOrNull(index)?.get("id").text?.let { stickyHeights[it] } },
+                    defaultHeightPx = defaultStickyHeightPx,
+                )
+            }
+        }
+        val listEndPad = if (agents["visible"].flag()) agentPillWidth + metrics.m else metrics.gutter
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().timelineGestures(timelineState, { prompts }, jumpToPrompt) { strong ->
             haptics.performHapticFeedback(if (strong) androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress else androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
         }) {
@@ -260,7 +302,7 @@ fun ThreadScreen(
             // One selection over the whole transcript, so it runs across rows (T05).
             if (rows.isNotEmpty()) androidx.compose.foundation.text.selection.SelectionContainer { LazyColumn(Modifier.fillMaxSize().nestedScroll(resetTimelineCursorOnScroll), state = listState, contentPadding = PaddingValues(
                 start = metrics.gutter,
-                end = if (agents["visible"].flag()) agentPillWidth + metrics.m else metrics.gutter,
+                end = listEndPad,
                 top = metrics.xs, bottom = if (showJump) jumpHeight + metrics.xs else metrics.m,
             )) {
                 itemsIndexed(rows, key = { index, row -> row["id"].text ?: "~row:$index" }, contentType = { _, row -> row["kind"].str }) { _, row ->
@@ -274,6 +316,37 @@ fun ThreadScreen(
                     }
                 }
             } }
+            // Sticky headers for open message groupers (Worked turns, activity runs, script groups):
+            // inner (depth 1) first clipped below outer (depth 0), then outer on top.
+            for (slot in stickySlots.asReversed()) {
+                val source = rows.getOrNull(slot.header) ?: continue
+                // Only the header line is pinned: a failed turn's error scrolls with the content.
+                val row = dev.hird.android.ui.transcript.stickyHeaderRow(source)
+                val rowId = source["id"].str
+                Box(Modifier.align(Alignment.TopStart).fillMaxWidth()
+                    .padding(top = with(density) { slot.clipTopPx.toDp() }).clipToBounds()) {
+                    Column(Modifier.fillMaxWidth()
+                        .offset { IntOffset(0, slot.topPx - slot.clipTopPx) }
+                        .background(c.canvas)
+                        .onSizeChanged { stickyHeights[rowId] = it.height }) {
+                        Box(Modifier.fillMaxWidth().padding(start = metrics.gutter, end = listEndPad)) {
+                            ThreadTranscriptRow(row, threadId, states, { cmd, payload ->
+                                // Closing the group from its pinned header keeps the closed row there.
+                                if (cmd == "transcript.action" && (payload as? Map<*, *>)?.get("action") == row["groupToggle"]["id"].text) {
+                                    follow = false
+                                    pendingStickyCollapse = rowId to maxOf(0, slot.topPx)
+                                }
+                                send(cmd, payload)
+                            }) {
+                                follow = false
+                                pendingChanges = PendingChanges(row, rows.count { it["turnId"] == row["turnId"] })
+                            }
+                        }
+                        Box(Modifier.fillMaxWidth().padding(start = metrics.gutter, end = listEndPad)
+                            .height(metrics.hairline).background(c.rule))
+                    }
+                }
+            }
             if (showJump) {
                 val jumpEnabled = !historyAway || !page["loading"].flag()
                 val jumpShape = RoundedCornerShape(metrics.touch / 2)

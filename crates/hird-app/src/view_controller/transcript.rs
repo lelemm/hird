@@ -1199,12 +1199,35 @@ fn conversation(app: &HirdApp, map: &AttentionMap, markdown: &mut super::markdow
         let (blocks, step_counts) = turns::collapse_with_step_counts(t, key, &blocks, &app.ui.worked, expansion, work_focus(app, key));
         let blocks = hird_core::copies::with_copies(state, key, blocks);
         let timeline = (!preview).then(|| project_timeline(app, t, &blocks));
+        let open_groups = turns::open_groups(&blocks, t);
+        let worked_ends: BTreeMap<usize, usize> = open_groups.iter()
+            .filter(|g| g.depth == 0 && matches!(blocks.get(g.header), Some(Block::Worked { .. })))
+            .map(|g| (g.header, g.end))
+            .collect();
         let mut open_runs = activity::open_runs_for_projection(state, map, key, expansion, show_wakes);
         let mut projection = Projection {
             app, map, key, transcript: t, markdown, rows: Vec::new(), step_counts, hidden_runs: Vec::new(),
         };
-        for block in blocks {
+        let mut active_worked: Option<(String, usize)> = None;
+        for (index, block) in blocks.into_iter().enumerate() {
+            let is_copy = matches!(block, Block::Copy { .. });
+            let worked_header = worked_ends.get(&index).copied();
+            let before = projection.rows.len();
             projection.block(block, &mut open_runs);
+            if let Some(end) = worked_header {
+                if let Some(id) = projection.rows.get(before).and_then(|row| row["id"].as_str()) {
+                    active_worked = Some((id.to_owned(), end));
+                }
+            } else if let Some((worked_id, end)) = &active_worked {
+                if !is_copy {
+                    for row in &mut projection.rows[before..] {
+                        row["workedGroup"] = json!(worked_id);
+                    }
+                }
+                if index >= *end {
+                    active_worked = None;
+                }
+            }
         }
         let anchor = (!preview).then(|| restore.and_then(|anchor| projection.anchor(anchor))).flatten();
         (projection.rows, anchor, timeline)
@@ -2906,7 +2929,15 @@ mod tests {
         command(&mut app, "transcript.action", &act("parser-1", "toggleWorked")).unwrap();
         assert_eq!(read(&app, &mut markdown)["rows"], initial["rows"]);
         command(&mut app, "transcript.action", &act("parser-1", "toggleWorked")).unwrap();
-        assert_eq!(read(&app, &mut markdown)["rows"][1]["groupOpen"], true);
+        let reopened = read(&app, &mut markdown);
+        let reopened_rows = reopened["rows"].as_array().unwrap();
+        assert_eq!(reopened_rows[1]["groupOpen"], true);
+        assert!(reopened_rows.iter().any(|row| row["id"] == "parser-3" && row["workedGroup"] == "~worked:p-t1"),
+            "work rows carry their open workedGroup id");
+        assert!(reopened_rows.iter().any(|row| row["id"] == "parser-12" && row["workedGroup"].is_null()),
+            "the final prose sits outside the workedGroup");
+        assert!(reopened_rows.iter().any(|row| row["id"] == "~changes:p-t1" && row["workedGroup"].is_null()),
+            "the turn changes footer sits outside the workedGroup");
 
         let t = app.client.state.transcripts.get_mut(&key).unwrap();
         t.turns.entry(TurnId::from("p-t1")).or_default().ended = Some(turns::TurnEnd {
