@@ -809,7 +809,12 @@ watching, in a HIRD cast or at the tab itself, sees where an agent points.
   draws the cast as pictures it asks `hirdd` for a lossless picture once the page settles
   (`targetBrowser/castLossless`, where `hirdd` offers `targetBrowserLossless`). Once nothing
   has gone out for 500 ms and nothing is undrawn, `hirdd` takes one PNG of the page and sends it
-  as the next frame; the hub sends what it changes losslessly, so text and icons are exact.
+  as the next frame; the hub sends what it changes losslessly, in runs within the refinement
+  budget beside any change (so on a slow link it does not hold input-driven pictures back), so
+  text and icons are exact. The hub compares each JPEG with the JPEG before it, not with its
+  screen: after the lossless picture only what the page changed since (a caret's tile) is
+  applied, and the rest stays lossless though every JPEG's noise differs from it. A window that
+  leaves the picture path gets the last JPEG, never the PNG.
   One per settle: a repaint of the same page (a screenshot makes the browser paint one) sends
   nothing, and a page that changes again soon after waits twice as long for the next, up to
   8 s; an animation or a video never settles and never gets one. Measured on a LAN: the PNG

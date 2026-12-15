@@ -33,9 +33,24 @@ struct Job {
     lean: bool,
     /// The bytes a refinement may take (about 50 ms of a measured link).
     refine_budget: Option<usize>,
-    /// The changed area goes lossless, approximate tiles in it too (a browser cast's settled
-    /// page, decision `cast-lossless-at-rest`); never cut by the refinement budget.
+    /// The area goes lossless, approximate tiles in it too, within the refinement budget (a
+    /// browser cast's settled page, decision `cast-lossless-at-rest`).
     lossless: bool,
+}
+
+/// A job's kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// The pending change.
+    Change,
+    /// Approximate tiles quiet long enough, made exact.
+    Refine,
+    /// What a settled page's lossless picture changed, sent lossless in budgeted runs.
+    Lossless,
+}
+
+fn union(a: Option<hird_rdp::Rect>, b: hird_rdp::Rect) -> hird_rdp::Rect {
+    a.map_or(b, |a| hird_rdp::Rect { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) })
 }
 
 #[derive(Default, Debug)]
@@ -48,14 +63,17 @@ pub(super) struct Sender {
     last_refine: Option<Instant>,
     /// The last job was a refinement.
     refined_last: bool,
-    /// The next change goes lossless (decision `cast-lossless-at-rest`).
-    lossless: bool,
+    /// What a settled page's lossless picture changed and has not gone out yet (decision
+    /// `cast-lossless-at-rest`): sent lossless, a budget at a time, like refinement.
+    lossless: Option<hird_rdp::Rect>,
 }
 
 #[derive(Debug)]
 pub(crate) struct Output {
     frames: Result<Vec<Vec<u8>>, hird_desktop_codec::Error>,
     refine_at: Option<Instant>,
+    /// What a lossless run left out for its budget.
+    rest: Option<hird_rdp::Rect>,
 }
 
 impl Sender {
@@ -68,18 +86,20 @@ impl Sender {
         !self.busy && self.refine_at.is_some_and(|t| now >= t)
     }
 
-    /// What the next job is: the pending change, or a refinement (when nothing changed, or ahead
-    /// of a change at most every [REFINE_GAP] so continuous change cannot starve it), or none.
-    fn pick(&self, dirty: bool, now: Instant) -> Option<bool> {
+    /// What the next job is: the pending change, or a lossless run or a refinement (when nothing
+    /// changed, or ahead of a change at most every [REFINE_GAP] so continuous change cannot
+    /// starve them), or none.
+    fn pick(&self, dirty: bool, now: Instant) -> Option<Kind> {
         if self.busy {
             return None;
         }
-        let refine = self.ready(now)
-            && (!dirty || (!self.refined_last && self.last_refine.is_none_or(|t| now - t >= REFINE_GAP)));
-        if refine {
-            Some(true)
+        let extra = !dirty || (!self.refined_last && self.last_refine.is_none_or(|t| now - t >= REFINE_GAP));
+        if extra && self.lossless.is_some() {
+            Some(Kind::Lossless)
+        } else if extra && self.ready(now) {
+            Some(Kind::Refine)
         } else if dirty {
-            Some(false)
+            Some(Kind::Change)
         } else {
             None
         }
@@ -95,9 +115,12 @@ impl Sender {
         refine_budget: Option<usize>,
         lossless: bool,
     ) -> bool {
-        self.lossless |= lossless;
+        // What a lossless picture changed goes out in lossless runs, not as one change.
+        if lossless && let Some(area) = dirty.take() {
+            self.lossless = Some(union(self.lossless, area));
+        }
         let now = Instant::now();
-        let Some(refine) = self.pick(dirty.is_some(), now) else { return true };
+        let Some(kind) = self.pick(dirty.is_some(), now) else { return true };
         if self.worker.is_none() {
             let (send, recv) = std::sync::mpsc::channel::<Job>();
             let generation = self.generation.clone();
@@ -109,11 +132,15 @@ impl Sender {
                     let mut size = (0, 0);
                     while let Ok(job) = recv.recv() {
                         encoder.set_lean(job.lean);
-                        encoder.set_refine_budget(if job.lossless { None } else { job.refine_budget });
+                        encoder.set_refine_budget(job.refine_budget);
+                        let lossless = job.lossless;
                         let frames = encode(&mut encoder, &mut size, job);
                         let output = Output {
                             frames,
                             refine_at: encoder.refine_at(QUIET),
+                            rest: encoder.rest().filter(|_| lossless).map(|r| hird_rdp::Rect {
+                                left: r.left, top: r.top, right: r.right, bottom: r.bottom,
+                            }),
                         };
                         if tx
                             .send(CoreEvent::Desktop(Event::Encoded(
@@ -132,15 +159,18 @@ impl Sender {
             }
             self.worker = Some(send);
         }
-        // A refinement leaves the pending change for the next picture.
-        self.refined_last = refine;
-        let job = if refine {
+        // A refinement or a lossless run leaves the pending change for the next picture.
+        self.refined_last = kind != Kind::Change;
+        if kind != Kind::Change {
             self.last_refine = Some(now);
-            Job { screen, dirty: None, lean: false, refine_budget, lossless: false }
-        } else {
-            let lossless = std::mem::take(&mut self.lossless);
-            let lean = lean && !lossless && dirty.is_some_and(motion);
-            Job { screen, dirty: dirty.take(), lean, refine_budget, lossless }
+        }
+        let job = match kind {
+            Kind::Refine => Job { screen, dirty: None, lean: false, refine_budget, lossless: false },
+            Kind::Lossless => Job { screen, dirty: self.lossless.take(), lean: false, refine_budget, lossless: true },
+            Kind::Change => {
+                let lean = lean && dirty.is_some_and(motion);
+                Job { screen, dirty: dirty.take(), lean, refine_budget, lossless: false }
+            }
         };
         self.busy = true;
         self.worker.as_ref().is_some_and(|worker| worker.send(job).is_ok())
@@ -153,6 +183,9 @@ impl Sender {
     ) -> Option<bool> {
         self.busy = false;
         self.refine_at = output.refine_at;
+        if let Some(rest) = output.rest {
+            self.lossless = Some(union(self.lossless, rest));
+        }
         let frames = output.frames.ok()?;
         let sent = !frames.is_empty();
         for frame in frames {
@@ -278,6 +311,7 @@ mod tests {
         let out = Output {
             frames: Ok(split(&[1, 2, 3])),
             refine_at: None,
+            rest: None,
         };
         assert_eq!(
             sender.finish(out, |p| {
@@ -296,17 +330,17 @@ mod tests {
         let now = Instant::now();
         // A tile is quiet enough to refine, while change keeps pending (a video, a spinner).
         let mut sender = Sender { refine_at: Some(now), ..Default::default() };
-        assert_eq!(sender.pick(true, now), Some(true), "a refinement goes ahead of the change");
+        assert_eq!(sender.pick(true, now), Some(Kind::Refine), "a refinement goes ahead of the change");
         sender.last_refine = Some(now);
         sender.refined_last = true;
-        assert_eq!(sender.pick(true, now + REFINE_GAP), Some(false), "then the change, never two in a row");
+        assert_eq!(sender.pick(true, now + REFINE_GAP), Some(Kind::Change), "then the change, never two in a row");
         sender.refined_last = false;
-        assert_eq!(sender.pick(true, now + REFINE_GAP / 2), Some(false), "not sooner than the gap");
-        assert_eq!(sender.pick(false, now + REFINE_GAP / 2), Some(true), "nothing else pending: refine");
-        assert_eq!(sender.pick(true, now + REFINE_GAP), Some(true), "and again ahead of it");
+        assert_eq!(sender.pick(true, now + REFINE_GAP / 2), Some(Kind::Change), "not sooner than the gap");
+        assert_eq!(sender.pick(false, now + REFINE_GAP / 2), Some(Kind::Refine), "nothing else pending: refine");
+        assert_eq!(sender.pick(true, now + REFINE_GAP), Some(Kind::Refine), "and again ahead of it");
         // Nothing to refine: only the change goes.
         let quiet = Sender::default();
-        assert_eq!(quiet.pick(true, now), Some(false));
+        assert_eq!(quiet.pick(true, now), Some(Kind::Change));
         assert_eq!(quiet.pick(false, now), None);
     }
 
@@ -315,5 +349,24 @@ mod tests {
         let rect = |l: u16, t: u16, r: u16, b: u16| hird_rdp::Rect { left: l, top: t, right: r, bottom: b };
         assert!(motion(rect(0, 0, 512, 256)), "a scroll of 8 × 4 tiles");
         assert!(!motion(rect(600, 20, 602, 40)), "a caret");
+    }
+
+    #[test]
+    fn a_lossless_picture_goes_out_in_runs_beside_the_change() {
+        let now = Instant::now();
+        let rect = |l: u16, t: u16, r: u16, b: u16| hird_rdp::Rect { left: l, top: t, right: r, bottom: b };
+        let mut sender = Sender { lossless: Some(rect(0, 0, 1280, 800)), ..Default::default() };
+        assert_eq!(sender.pick(false, now), Some(Kind::Lossless), "nothing else pending");
+        assert_eq!(sender.pick(true, now), Some(Kind::Lossless), "ahead of a change");
+        sender.refined_last = true;
+        sender.last_refine = Some(now);
+        assert_eq!(sender.pick(true, now + REFINE_GAP), Some(Kind::Change), "then the change");
+        // A run's budget left rows out: they come next.
+        sender.lossless = None;
+        sender.busy = true;
+        sender.finish(Output { frames: Ok(split(&[1])), refine_at: None, rest: Some(rect(0, 128, 1280, 800)) }, |_| Ok(()));
+        assert_eq!(sender.lossless, Some(rect(0, 128, 1280, 800)));
+        sender.refined_last = false;
+        assert_eq!(sender.pick(true, now + REFINE_GAP * 2), Some(Kind::Lossless));
     }
 }
