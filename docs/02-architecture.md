@@ -291,7 +291,8 @@ change (`crates/hird-hub/src/core/index_feed.rs`):
   `packed` (`attach::PackedRows`: a key table, values repeated across rows — and long strings
   and objects inside them — sent once, defaults left out) with `changed` empty. A continuation
   token `hubpage:…` continues after the last row by order; the last page names the snapshot's
-  token, so the next incremental sync goes to the target from there. An inactive thread's row
+  token, so the next incremental sync goes to the target from there. Each page reads only its
+  own rows, from the cache's newest-first index of each target's threads. An inactive thread's row
   is lean — no model, hold or artifacts (the capped preview stays: the sidebar filter matches it) — and an archived one also has no harness id
   or `reportsToParent`; every field a sidebar row draws stays. The window fetches the family of
   a thread it opens whole with `hub/index/rows { target, threadIds }`.
@@ -898,7 +899,25 @@ that was already running keeps the umask it started with until Codex restarts it
 - Before serving, `hirdd` reads the persisted thread records, journal, operation log and
   mailbox. An unreadable file, a file that changes during recovery, or a malformed complete
   record blocks startup. `hirdd serve`, the connection bridge, and `hirdd load` report the
-  affected file. The failed startup cannot certify a clean stop.
+  affected file. The failed startup cannot certify a clean stop. A journal sealed by a clean
+  stop whose seal still matches its files is the exception (`lazy-journals`): startup reads
+  only its metadata and the end of its file, and its records are checked when they are first
+  read; an error there fails that thread's operation and leaves the files as they are.
+- **Journals on demand** (`lazy-journals`, Proposed). A thread's journal records stay in
+  memory only while it is in use — a running turn, an open request, a subscriber, a write,
+  journal maintenance or a projection being built. Otherwise they leave memory after 60 s
+  unused, or sooner when more than 16 idle journals are resident (least recently used first);
+  the next use reads them again from the replay file. Leaving memory writes nothing and keeps
+  the journal's epoch, positions, cursors and request checkpoints, so no client notices. A
+  reread checks the file's identity first; if another program changed it, the epoch is fenced
+  and clients rebuild. After an unclean start, and on Windows, every journal is opened in full
+  at start as before and dropped later when idle.
+- **Opening a thread on a slow disk** (`open-thread-slow-disk`, Proposed). A thread's first read
+  reads a cold journal off the event loop, does not wait for the provider events still being
+  handled (they follow live), and waits only for the journal entries reserved when it arrived,
+  never for a streaming turn's later syncs. Small state files written at every turn
+  (Claude Code's thread settings, the kept-thread list) go through the
+  persistence queue instead of an `fsync` on the event loop.
 - Approvals and questions stay **pending**. The agent waits; `hirdd` never answers for the user
   and never times a request out on its own — the one exception is a tool approval in a thread
   whose mode never asks, which `hirdd` approves and records as automatic
@@ -1526,6 +1545,10 @@ measurements.
 | `hirdd` daemon bundle (sent on each HIRD update) | under 3 MB |
 | `hirdd` runtime (once per target per runtime version) | as small as the chosen runtime allows; shown with progress |
 | `hirdd` resident memory, idle | under 60 MB |
+
+Journal records count toward `hirdd`'s memory only for threads in use (`lazy-journals`): before,
+every journal opened at start stayed in memory (1 000 threads with 540 MiB of journals:
+about 730 MB resident). Measurements are in `daemon/experiments/README.md`.
 
 Stream compression ([P616](03-protocol.md#compressed-frames)) costs memory per connection,
 created only once negotiated and freed with the connection. Each sender sizes its zstd window for

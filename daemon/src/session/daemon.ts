@@ -73,6 +73,10 @@ export interface DaemonConfig {
   /** How long "Interrupt and take over" waits for the holder (P387); tests shorten it. */
   takeOverWaitMs?: number;
   journal?: Partial<JournalOptions>;
+  /** Journals on demand (lazy-journals): unload an idle journal's records after this long; 0 never. */
+  journalIdleMs?: number;
+  /** Idle journals kept in memory beyond that, most recently used first. */
+  journalResidentMax?: number;
   client?: Partial<ClientOptions>;
   tempDir?: string;
   /** Called once the daemon has stopped. The CLI exits the process here. */
@@ -416,6 +420,8 @@ export class Daemon implements FrozenCoreHost {
       },
       cleanStart,
       indexCheckpoint,
+      ...(config.journalIdleMs !== undefined ? { journalIdleMs: config.journalIdleMs } : {}),
+      ...(config.journalResidentMax !== undefined ? { journalResidentMax: config.journalResidentMax } : {}),
       ...(config.tempDir ? { tempDir: config.tempDir } : {}),
       ...(config.controlRefreshMs !== undefined ? { controlRefreshMs: config.controlRefreshMs } : {}),
       ...(config.takeOverWaitMs !== undefined ? { takeOverWaitMs: config.takeOverWaitMs } : {}),
@@ -747,9 +753,11 @@ export class Daemon implements FrozenCoreHost {
     let journalBytes = 0;
     let acknowledgedBytes = 0;
     let inheritedJournals = 0;
+    let residentJournals = 0;
     for (const { journal } of this.core.allThreads()) {
       if (journal) {
         if (journal.appendOpen) openJournals++;
+        if (journal.resident) residentJournals++;
         if (journal.needsInheritedSeal) inheritedJournals++;
         journalBytes += journal.sizeBytes;
         acknowledgedBytes += journal.acknowledgedBytes;
@@ -758,7 +766,7 @@ export class Daemon implements FrozenCoreHost {
     return [
       `runtime: Node ${process.versions.node}`,
       `mesh messages since migration: ${Math.max(0, this.mesh.store.size - this.meshMigration.previousMessages)} (new puts only)`,
-      `running turns=${b.runningTurns} pending requests=${b.pendingRequests} open journals=${openJournals} journal bytes=${journalBytes} acknowledged bytes retained=${acknowledgedBytes} mesh records=${this.mesh.store.size}`,
+      `running turns=${b.runningTurns} pending requests=${b.pendingRequests} open journals=${openJournals} resident journals=${residentJournals} journal bytes=${journalBytes} acknowledged bytes retained=${acknowledgedBytes} mesh records=${this.mesh.store.size}`,
       `output spool retained bytes=${this.core.outputSpoolBytes}`,
       ...this.core.providerIngressLoad(),
       ...this.core.historyLoad(),

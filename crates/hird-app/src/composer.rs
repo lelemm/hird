@@ -1060,11 +1060,14 @@ pub(crate) fn composer_action(ui: &mut egui::Ui, p: &Palette, id: &str, primary:
 /// being edited, on that edit (D166).
 #[allow(clippy::too_many_arguments, reason = "the two layouts of one composer share it")]
 fn text_column(ui: &mut egui::Ui, app: &mut HirdApp, key: &ThreadKey, d: &DraftRef, id: egui::Id, placeholder: &str, dimmed: bool, editing: bool, actions: &mut Vec<Action>) -> Submit {
-    if editing && let Some(edit) = app.client.state.queue_edits.get_mut(key) {
+    if editing && let Some(edit) = app.client.state.queue_edits.get(key) {
         app.ui.composer_history_walk = None;
-        let mut text = std::mem::take(&mut edit.text);
+        let mut text = edit.text.clone();
         let submit = file_text_box(ui, app, d, &mut text, id, "The queued message…", true);
-        if let Some(edit) = app.client.state.queue_edits.get_mut(key) {
+        // Written back only when it changed (the state's revision, `Tracked`).
+        if app.client.state.queue_edits.get(key).is_some_and(|edit| edit.text != text)
+            && let Some(edit) = app.client.state.queue_edits.get_mut(key)
+        {
             edit.text = text;
         }
         return submit;
@@ -1089,7 +1092,7 @@ fn text_column(ui: &mut egui::Ui, app: &mut HirdApp, key: &ThreadKey, d: &DraftR
         if text != had {
             actions.push(Action::DraftEdited(d.clone()));
         }
-        app.client.state.drafts.entry(key.clone()).or_default().text = text;
+        store_draft(app, key, text);
         return submit;
     }
     if !dimmed {
@@ -1117,8 +1120,17 @@ fn text_column(ui: &mut egui::Ui, app: &mut HirdApp, key: &ThreadKey, d: &DraftR
     if text != had {
         actions.push(Action::DraftEdited(d.clone()));
     }
-    app.client.state.drafts.entry(key.clone()).or_default().text = text;
+    store_draft(app, key, text);
     submit
+}
+
+/// The draft's text as the box left it. Written only when it differs: every frame comes here,
+/// and a mutable borrow of the state moves its revision (the sidebar cache, `Tracked`).
+fn store_draft(app: &mut HirdApp, key: &ThreadKey, text: String) {
+    if app.client.state.drafts.get(key).is_some_and(|draft| draft.text == text) {
+        return;
+    }
+    app.client.state.drafts.entry(key.clone()).or_default().text = text;
 }
 
 /// Finished dictation (docs/plan/voice.md): its words go in at the caret, once, and the caret

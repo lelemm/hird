@@ -241,6 +241,16 @@ export class Journal {
   private readonly unreadableRequests = new Set<string>();
 
   private readonly requestCheckpointFile: string;
+  /**
+   * The records are in memory. An idle journal drops them (`unload`) and an opening one may not
+   * read them yet (`openDeferred`); any use that needs them reads the file again first.
+   */
+  private loaded = true;
+  /** The primary file's identity when the records left memory; a reload compares it. */
+  private unloadedStamp: string | null = null;
+  private unloadedAckBytes = 0;
+  private lastUse = Date.now();
+  private preloading?: Promise<PreRead | undefined>;
 
   private constructor(
     readonly dir: string,
@@ -271,6 +281,58 @@ export class Journal {
     // The first append opens the replay file and publishes its name with that file's barrier.
     journal.outputReclaimSafe = true;
     return journal;
+  }
+
+  /**
+   * Opens a journal without reading its records when the previous daemon sealed it on a clean
+   * stop and the seal still matches the files (the same proof `open` uses to keep the epoch):
+   * position, epoch, cursors and checkpoints come from the small metadata files, and the
+   * records are read on first use. Anything else (an unclean start, a platform that fences on
+   * every open, a fallback file, a cursor beyond the head) is opened in full by `open`.
+   */
+  static openDeferred(dir: string, opts: JournalOptions, fresh: boolean): Journal {
+    return Journal.openSealed(dir, opts) ?? Journal.open(dir, opts, fresh);
+  }
+
+  private static openSealed(dir: string, opts: JournalOptions): Journal | undefined {
+    if (opts.uncleanStartAt !== undefined || opts.fenceEpochOnOpen || opts.trustPreviousSeal !== true || opts.deferCleanWriters !== true) return undefined;
+    (opts.owner ?? opts.persistence)?.assertWritable(`journal ${dir}`);
+    const eventsFile = path.join(dir, "events.jsonl");
+    // A read error is the same error the full open would raise; report it, do not retry it.
+    const meta = recoveryJson<MetaFile>(path.join(dir, "meta.json"));
+    let primary: string | null;
+    try {
+      if (meta === undefined || !validMeta(meta) || meta.acks === undefined || meta.sealedInodes === undefined || !validSeal(meta.sealedInodes)) return undefined;
+      validateAcks(dir, meta.acks);
+      if (meta.outputs !== undefined && (!recoveryObject(meta.outputs) || !Object.values(meta.outputs).every(validOutputReference))) return undefined;
+      if (fs.existsSync(`${eventsFile}.tmp`)) return undefined;
+      primary = replayInode(eventsFile);
+      if (replayInode(path.join(dir, "events.append.jsonl")) !== null || meta.sealedInodes.fallback !== null) return undefined;
+      if (meta.sealedInodes.primary !== primary || (primary === null && meta.headSeq > 0)) return undefined;
+    } catch {
+      return undefined; // The full open reports it.
+    }
+    const shutdownAcks = meta.acks;
+    delete meta.acks;
+    delete meta.sealedInodes;
+    const previousMetadata = JSON.stringify(meta);
+    const j = new Journal(dir, opts, meta);
+    j.loaded = false;
+    j.unloadedStamp = primary;
+    j.bytes = primary === null ? 0 : stampSize(primary);
+    try {
+      j.loadRequestCheckpoints();
+      if (j.loadAcks(shutdownAcks)) {
+        j.abandon();
+        return undefined;
+      }
+    } catch {
+      j.abandon();
+      return undefined;
+    }
+    j.outputReclaimSafe = true;
+    j.checkpointDirty = JSON.stringify(meta) !== previousMetadata;
+    return j;
   }
 
   /** Opens (or creates) the journal in `dir`. `fresh`: a newly created thread. */
@@ -369,6 +431,17 @@ export class Journal {
   }
 
   private load(primary: Buffer | undefined, fallback: Buffer | undefined, deferWriter: boolean): boolean {
+    this.loadRecords(primary, fallback, true);
+    const newGap = this.inspectCoverage();
+    // An empty sealed journal has no replay inode yet. Opening one here would
+    // manufacture a lineage mismatch before the seal can be verified.
+    if (deferWriter && !newGap && fallback === undefined) return false;
+    this.openReplayWriter(fallback !== undefined);
+    return newGap;
+  }
+
+  /** Reads the replay files into memory and derives what depends on the records. */
+  private loadRecords(primary: Buffer | undefined, fallback: Buffer | undefined, readCheckpoints: boolean): void {
     const primaryCut = this.loadEntries(this.eventsFile, primary);
     const fallbackCut = this.loadEntries(this.fallbackFile, fallback);
     if (primaryCut !== undefined) fs.truncateSync(this.eventsFile, primaryCut);
@@ -381,18 +454,161 @@ export class Journal {
     // The swap commits the trim. Recover the boundary if a crash kept the previous meta.
     this.meta.trimmedThrough = this.list[0] ? this.list[0].seq - 1 : this.meta.headSeq;
     if (this.meta.trimmedThrough > 0) this.meta.complete = false;
-    this.loadRequestCheckpoints();
+    // Validated against the recovered head (a checkpoint cannot be ahead of it).
+    if (readCheckpoints) this.loadRequestCheckpoints();
     for (const [id, checkpoint] of Object.entries(this.requestCheckpoints)) {
       if (checkpoint) this.openRequests.set(id, checkpoint);
       else this.unreadableRequests.add(id);
     }
     for (const entry of this.list) this.observeRequestEntry(entry);
-    const newGap = this.inspectCoverage();
-    // An empty sealed journal has no replay inode yet. Opening one here would
-    // manufacture a lineage mismatch before the seal can be verified.
-    if (deferWriter && !newGap && fallback === undefined) return false;
-    this.openReplayWriter(fallback !== undefined);
-    return newGap;
+  }
+
+  /**
+   * Reads the records of a journal opened without them, or dropped while idle. If the files
+   * are not the ones the journal left (another program changed them), or they show a range
+   * the metadata did not know, clients must rebuild: the epoch is fenced as on an unclean open.
+   */
+  private ensureLoaded(preread?: PreRead): void {
+    this.lastUse = Date.now();
+    if (this.loaded) return;
+    this.assertOpen();
+    const before = JSON.stringify(this.meta);
+    try {
+      const current = replayInode(this.eventsFile);
+      const fallbackExists = fs.existsSync(this.fallbackFile);
+      const changed = current !== this.unloadedStamp || fallbackExists;
+      // Bytes read off the event loop are used only while they are still the file's contents.
+      const usable = preread !== undefined && !fallbackExists && preread.stamp === current;
+      const primary = usable ? preread.primary : recoveryBytes(this.eventsFile);
+      const fallback = usable ? undefined : recoveryBytes(this.fallbackFile);
+      if (!primary && !fallback && this.meta.headSeq > 0) throw new RecoveryError(this.eventsFile, "both journal data files are missing");
+      this.bytes = 0;
+      this.loadRecords(primary, fallback, false);
+      this.loaded = true;
+      const gap = this.inspectCoverage();
+      if (changed || gap) {
+        this.opts.log?.(`journal ${this.dir}: the replay files changed while their records were not in memory; clients rebuild`);
+        if (primary !== undefined) this.unsyncedFiles.add(this.eventsFile);
+        if (fallback !== undefined) {
+          this.unsyncedFiles.add(this.fallbackFile);
+          this.openReplayWriter(true);
+        }
+        this.unpublishedName = true;
+        this.fenceEpoch(Date.now());
+      }
+    } catch (error) {
+      this.dropRecords();
+      throw error;
+    }
+    if (JSON.stringify(this.meta) !== before) this.checkpointDirty = true;
+  }
+
+  /**
+   * Reads the records of an unloaded journal without blocking the event loop on the disk: the
+   * read runs on the I/O pool, and only the parse runs on the loop. A failed or outdated read
+   * leaves the journal unloaded; the next use then reads it as `ensureLoaded` always has.
+   */
+  async preload(): Promise<void> {
+    if (this.loaded || this.closed) return;
+    this.preloading ??= readStable(this.eventsFile).finally(() => { this.preloading = undefined; });
+    let read: PreRead | undefined;
+    try { read = await this.preloading; }
+    catch { return; }
+    if (this.loaded || this.closed || read === undefined) return;
+    this.ensureLoaded(read);
+  }
+
+  private dropRecords(): void {
+    this.list = [];
+    this.byteOffsets = [];
+    this.ingressEntries.clear();
+    this.openRequests.clear();
+    this.unreadableRequests.clear();
+    this.loaded = false;
+  }
+
+  /** Whether the records are in memory. */
+  get resident(): boolean {
+    return this.loaded;
+  }
+
+  /** When the records were last used (ms since the epoch). */
+  get lastUsedAt(): number {
+    return this.lastUse;
+  }
+
+  /**
+   * Drops the records from memory while nothing is in flight. They are exactly the replay
+   * file's contents, which is read again on the next use. Returns whether it unloaded.
+   */
+  unload(): boolean {
+    if (!this.loaded || this.closed || this.pending.length || this.syncTask || this.syncing || this.maintenanceTask
+      || this.maintenanceCut !== undefined || this.installingTrim !== undefined || this.appendFailure || this.usingFallback
+      || this.notifying || this.retryAppend || this.ingressPending.size) return false;
+    if (fs.existsSync(this.fallbackFile) || fs.existsSync(`${this.eventsFile}.tmp`)) return false;
+    const stamp = replayInode(this.eventsFile);
+    if (stamp === null ? this.list.length > 0 : stampSize(stamp) !== this.bytes) return false;
+    this.unloadedAckBytes = this.acknowledgedBytes;
+    this.closeFd();
+    this.unloadedStamp = stamp;
+    this.dropRecords();
+    return true;
+  }
+
+  /**
+   * The last entry whose event matches, reading an unloaded journal backwards from its end
+   * instead of loading it (startup asks every thread whether its last turn ended).
+   */
+  findLastEvent(match: (event: ThreadEvent) => boolean): JournalEntry | undefined {
+    if (this.loaded || this.unloadedStamp === null) {
+      this.ensureLoaded();
+      return this.list.findLast(({ event }) => match(event));
+    }
+    const found = this.scanTail(match);
+    if (found !== false) return found;
+    this.ensureLoaded();
+    return this.list.findLast(({ event }) => match(event));
+  }
+
+  /** Undefined: no match. False: the tail could not be read as written; load instead. */
+  private scanTail(match: (event: ThreadEvent) => boolean): JournalEntry | undefined | false {
+    let fd: number;
+    try { fd = fs.openSync(this.eventsFile, "r"); }
+    catch { return false; }
+    try {
+      const stat = fs.fstatSync(fd, { bigint: true });
+      if (`${stat.dev}/${stat.ino}/${stat.size}/${stat.mtimeNs}/${stat.ctimeNs}` !== this.unloadedStamp) return false;
+      let position = Number(stat.size);
+      let carry = Buffer.alloc(0);
+      const chunk = Buffer.allocUnsafe(64 * 1024);
+      if (position > 0) {
+        const last = Buffer.alloc(1);
+        if (fs.readSync(fd, last, 0, 1, position - 1) !== 1 || last[0] !== 0x0a) return false;
+      }
+      while (position > 0) {
+        const length = Math.min(chunk.length, position);
+        position -= length;
+        if (fs.readSync(fd, chunk, 0, length, position) !== length) return false;
+        const block = Buffer.concat([chunk.subarray(0, length), carry]);
+        let end = block.length;
+        for (let i = block.length - 1; i >= -1; i--) {
+          if (i >= 0 && block[i] !== 0x0a) continue;
+          if (i < 0 && position > 0) break;
+          const line = block.subarray(i + 1, end);
+          end = Math.max(i, 0);
+          if (line.length === 0) continue;
+          let entry: JournalEntry;
+          try { entry = JSON.parse(line.toString("utf8")) as JournalEntry; }
+          catch { return false; }
+          if (!recoveryObject(entry) || !recoveryObject(entry.event) || typeof entry.event.type !== "string") return false;
+          if (match(entry.event)) return entry;
+        }
+        carry = Buffer.from(block.subarray(0, end));
+      }
+      return undefined;
+    } finally {
+      fs.closeSync(fd);
+    }
   }
 
   private loadRequestCheckpoints(): void {
@@ -557,19 +773,23 @@ export class Journal {
   }
 
   get acknowledgedBytes(): number {
+    if (!this.loaded) return this.unloadedAckBytes;
     const end = this.indexAfter(this.lowestAck(Date.now()));
     return this.byteOffsets[end - 1] ?? 0;
   }
 
   entries(): readonly JournalEntry[] {
+    this.ensureLoaded();
     return this.list;
   }
 
   hasIngress(id: string): boolean {
+    this.ensureLoaded();
     return this.ingressEntries.has(id);
   }
 
   outputReference(itemId: string): OutputReference | undefined {
+    this.ensureLoaded();
     const latest = this.list.findLast(({ event, meta }) =>
       ("item" in event && event.item.kind === "toolCall" && event.item.id === itemId)
       || (event.type === "itemDelta" && event.itemId === itemId && meta?.output));
@@ -582,6 +802,7 @@ export class Journal {
   }
 
   *outputReferences(): IterableIterator<[string, OutputReference]> {
+    this.ensureLoaded();
     yield* Object.entries(this.meta.outputs ?? {});
     for (const { event, meta } of this.list) {
       if (meta?.output && "item" in event && event.item.kind === "toolCall") yield [event.item.id, meta.output];
@@ -609,6 +830,7 @@ export class Journal {
 
   /** Reserves a position now. A prerequisite delays the write and its dependent suffix. */
   appendDurable(event: ThreadEvent, meta?: EntryMeta, prerequisite?: Promise<void>, beforePublish?: () => Promise<void>, admission?: InputAdmission): Promise<JournalEntry> {
+    this.ensureLoaded();
     const ingress = meta?.ingress;
     if (ingress) {
       if (beforePublish) return Promise.reject(new Error("a provider ingress event needs separate destination barriers"));
@@ -649,6 +871,7 @@ export class Journal {
     incomingBytes = 0,
   ): PendingEntry {
     this.assertOpen();
+    this.ensureLoaded();
     const entry: JournalEntry = { seq: (this.pending.at(-1)?.entry.seq ?? this.meta.headSeq) + 1, event };
     if (meta) entry.meta = meta;
     const line = `${JSON.stringify(entry)}\n`;
@@ -808,12 +1031,29 @@ export class Journal {
     await this.drainAppends();
   }
 
+  /**
+   * Waits until the entries reserved when it was called are published (or failed). Appends
+   * made later do not extend the wait: on a thread that keeps producing events, `drain` can
+   * wait for one sync after another for as long as the turn streams.
+   */
+  async drainReserved(): Promise<void> {
+    const last = this.pending.at(-1);
+    if (!last) return;
+    const through = lastSeqOf(last.entry);
+    while (!this.appendFailure && this.pending.length && this.pending[0]!.entry.seq <= through) {
+      const barrier = this.syncTask ?? this.maintenanceTask;
+      if (!barrier) return;
+      await barrier;
+    }
+  }
+
   private async drainAppends(): Promise<void> {
     while (this.syncTask) await this.syncTask;
   }
 
   /** Index of the first entry covering a sequence number above `seq`. */
   indexAfter(seq: number): number {
+    this.ensureLoaded();
     let lo = 0;
     let hi = this.list.length;
     while (lo < hi) {
@@ -824,8 +1064,21 @@ export class Journal {
     return lo;
   }
 
+  /** How many leading entries start at or below `seq` (entries are ordered by `seq`). */
+  private countSeqAtMost(seq: number): number {
+    let lo = 0;
+    let hi = this.list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.list[mid]!.seq > seq) hi = mid;
+      else lo = mid + 1;
+    }
+    return lo;
+  }
+
   /** Whether a client at `(epoch, afterSeq)` can be replayed to rather than reset. */
   canReplay(epoch: number, afterSeq: number): boolean {
+    this.ensureLoaded();
     const floor = Math.max(this.trimmedThrough, this.meta.replayAfterGap ?? 0, this.installingTrim ?? 0);
     return epoch === this.epoch && afterSeq >= floor && afterSeq <= this.headSeq;
   }
@@ -847,10 +1100,12 @@ export class Journal {
   }
 
   unreadableRequestIds(): ReadonlySet<string> {
+    this.ensureLoaded();
     return this.unreadableRequests;
   }
 
   *unresolvedRequestItems(): IterableIterator<RequestCard> {
+    this.ensureLoaded();
     for (const { item } of this.openRequests.values()) yield item;
   }
 
@@ -860,12 +1115,27 @@ export class Journal {
 
   /** The item as it was after every event up to and including `seq`; null if unknown. */
   itemStateAt(itemId: string, seq: number): Item | null {
+    this.ensureLoaded();
     const checkpoint = this.hasRetainedRequest(itemId) ? this.requestCheckpoints[itemId] : undefined;
     const base = checkpoint && checkpoint.seq <= seq ? checkpoint : undefined;
-    let state: Item | null = base ? clone(base.item) : null;
-    for (const e of this.list) {
-      if (e.seq > seq) break;
-      if (e.seq <= (base?.seq ?? 0) || eventItemId(e.event) !== itemId) continue;
+    // Entries are ordered by `seq`: only those in [begin, end) can contribute. An event that
+    // carries the whole item replaces every state before it, so the walk starts at the last
+    // such event instead of at the head of the journal (a fold per run would be quadratic).
+    const end = this.countSeqAtMost(seq);
+    let begin = this.countSeqAtMost(base?.seq ?? 0);
+    let reset = false;
+    for (let i = end - 1; i >= begin; i--) {
+      const event = this.list[i]!.event as unknown as Record<string, unknown>;
+      if (event.item && eventItemId(this.list[i]!.event) === itemId) {
+        begin = i;
+        reset = true;
+        break;
+      }
+    }
+    let state: Item | null = base && !reset ? clone(base.item) : null;
+    for (let i = begin; i < end; i++) {
+      const e = this.list[i]!;
+      if (eventItemId(e.event) !== itemId) continue;
       const ev = e.event as unknown as Record<string, unknown>;
       if (ev.item) state = clone(ev.item as Item);
       else if (e.event.type === "itemDelta" && state) applyDelta(state, e.event.field, e.event.delta);
@@ -891,6 +1161,7 @@ export class Journal {
    */
   compact(now = Date.now()): number {
     this.assertOpen();
+    this.ensureLoaded();
     if (this.usingFallback || this.maintenanceTask) return 0;
     const drop = this.compactionTrimIndex(now);
     const { entries, folded } = this.foldPrefix(drop);
@@ -954,6 +1225,10 @@ export class Journal {
     this.assertOpen();
     if (this.maintenanceTask) return this.maintenanceTask;
     if (this.appendFailure || Date.now() < this.rewriteRetryAt) return Promise.resolve();
+    // Nothing to reclaim in an unloaded journal unless it is over its ceiling or asked to trim
+    // or fold; reading it only to find that out would undo the unload.
+    if (!this.loaded && this.bytes <= this.opts.ceilingBytes && !this.requestedTrim && !(idle && this.foldRequested)) return Promise.resolve();
+    this.ensureLoaded();
     const acknowledged = this.compactionTrimIndex(Date.now()) > 0;
     if (!this.usingFallback && this.bytes <= this.opts.ceilingBytes && !this.requestedTrim && !acknowledged &&
       this.bytes < this.nextFoldCheck && !(idle && this.foldRequested)) return Promise.resolve();
@@ -1145,6 +1420,7 @@ export class Journal {
   }
 
   private compactionTrimIndex(now: number): number {
+    if (!this.loaded) return 0;
     const drop = this.indexAfter(this.limitIngressTrim(this.lowestAck(now)));
     return (this.byteOffsets[drop - 1] ?? 0) >= RECLAIM_BYTES ? drop : 0;
   }
@@ -1264,6 +1540,7 @@ export class Journal {
   /** Drops every event at or below `seq`. */
   trimThrough(seq: number): void {
     this.assertOpen();
+    this.ensureLoaded();
     if (this.maintenanceTask) {
       this.requestedTrim = Math.max(seq, this.requestedTrim);
       return;
@@ -1617,11 +1894,44 @@ export class Journal {
   }
 }
 
+interface PreRead {
+  /** The primary file's identity when it was read (null: there was none). */
+  stamp: string | null;
+  primary: Buffer | undefined;
+}
+
+/** Reads the primary replay file asynchronously; undefined if it changed during the read. */
+async function readStable(file: string): Promise<PreRead | undefined> {
+  const stampOf = (stat: fs.BigIntStats) => `${stat.dev}/${stat.ino}/${stat.size}/${stat.mtimeNs}/${stat.ctimeNs}`;
+  let before: fs.BigIntStats;
+  try { before = await fs.promises.lstat(file, { bigint: true }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { stamp: null, primary: undefined };
+    throw error;
+  }
+  if (!before.isFile()) return undefined;
+  const primary = await fs.promises.readFile(file);
+  const after = await fs.promises.lstat(file, { bigint: true });
+  if (BigInt(primary.length) !== before.size || stampOf(after) !== stampOf(before)) return undefined;
+  return { stamp: stampOf(before), primary };
+}
+
 function replayInode(file: string): string | null {
   const stat = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
   if (!stat) return null;
   if (!stat.isFile()) throw new RecoveryError(file, "journal seal requires a regular file");
   return `${stat.dev}/${stat.ino}/${stat.size}/${stat.mtimeNs}/${stat.ctimeNs}`;
+}
+
+function stampSize(stamp: string): number {
+  return Number(stamp.split("/")[2]);
+}
+
+function validMeta(meta: MetaFile): boolean {
+  return recoveryObject(meta) && natural(meta.epoch) && meta.epoch !== 0 && natural(meta.headSeq)
+    && natural(meta.trimmedThrough) && meta.trimmedThrough <= meta.headSeq && typeof meta.complete === "boolean"
+    && (meta.retentionFenceUntil === undefined || natural(meta.retentionFenceUntil))
+    && (meta.replayAfterGap === undefined || (natural(meta.replayAfterGap) && meta.replayAfterGap <= meta.headSeq));
 }
 
 function validSeal(value: unknown): boolean {

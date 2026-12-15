@@ -86,18 +86,24 @@ impl Client {
     }
 
     fn find_text_at(&mut self, query: &str, now: Instant) -> Option<Instant> {
+        // Called on every frame: it reads first, since a mutable borrow of the state moves its
+        // revision (`Tracked`) and the window's sidebar cache with it.
         if query.trim().is_empty() {
-            self.state.text_find = None;
+            if self.state.text_find.is_some() {
+                self.state.text_find = None;
+            }
             return None;
         }
-        if let Some(search) = &mut self.state.text_find
+        if let Some(search) = &self.state.text_find
             && search.query == query
         {
             if search.deadline.is_none_or(|at| at > now) {
                 return search.deadline;
             }
-            search.deadline = None;
-            search.prefix = true;
+            if let Some(search) = &mut self.state.text_find {
+                search.deadline = None;
+                search.prefix = true;
+            }
         } else {
             let last = query
                 .rsplit(|c: char| !c.is_alphanumeric())

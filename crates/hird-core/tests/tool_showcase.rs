@@ -75,10 +75,10 @@ fn commands_are_expandable_only_with_something_to_show() {
 fn a_thought_splits_the_script_groups_and_the_fold() {
     let l = lines();
     let at = l.iter().position(|b| b == "folded[Ran 4 bash scripts]").expect("the first group");
-    assert_eq!(l[at + 1], "run[Thought for 5s]");
+    assert!(l[at + 1].starts_with("run[The status is clean"), "{l:#?}");
     assert_eq!(l[at + 2], "folded[Ran 4 bash scripts]");
     assert_eq!(l[at + 3], "folded[4 steps · 4 tools]");
-    assert_eq!(l[at + 4], "run[Thought for 3s]");
+    assert!(l[at + 4].starts_with("run[The manifests agree"), "{l:#?}");
     assert_eq!(l[at + 5], "folded[7 steps · 7 tools]");
 }
 

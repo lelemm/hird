@@ -23,10 +23,6 @@ use crate::transcript::Transcript;
 /// Runs longer than this fold into one summary line.
 pub const FOLD_AFTER: usize = 6;
 
-/// Reasoning with no text is shown ("Thought for 3s") only when it took at least this many
-/// seconds; a shorter one is not shown at all (D148).
-pub const SILENT_THOUGHT_SHOWN_AFTER: i64 = 2;
-
 /// Which lines and runs the user opened, per thread.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Expansion {
@@ -378,23 +374,11 @@ pub fn line_of(state: &AppState, map: &AttentionMap, key: &ThreadKey, index: usi
     }
     let (mark, text, failed) = match &item.body {
         ItemBody::Reasoning(_) => {
-            let took = item
-                .started_at
-                .as_ref()
-                .zip(item.completed_at.as_ref())
-                .and_then(|(a, b)| Some(crate::time::secs(b)? - crate::time::secs(a)?))
-                .filter(|s| *s >= 0);
-            // Reasoning with nothing to read (Codex's hidden reasoning has an empty summary;
-            // a thinking block can be empty) is not a line of its own unless it took long
-            // enough to explain a pause (D148). Under way, it has no duration yet: it shows
-            // only once it has text.
-            let has_text = thought_text(item).is_some();
-            let text = match (in_progress, took) {
-                (true, _) if has_text => "Thinking…".to_owned(),
-                (false, Some(s)) if has_text || s >= SILENT_THOUGHT_SHOWN_AFTER => format!("Thought for {}", crate::time::duration(s)),
-                (false, None) if has_text => "Thought".to_owned(),
-                _ => return None,
-            };
+            // A thought is its own words, after the brain mark: no "Thought for 6s" title.
+            // Reasoning with nothing to read (Codex's hidden reasoning has an empty summary; a
+            // thinking block can be empty) is no line at all, however long it took
+            // (thoughts-split-groups; replaces D148's silent-pause line).
+            let text = crate::message::one_line(thought_text(item)?);
             (LineMark::Thought, text, false)
         }
         ItemBody::ToolCall(t) => {
@@ -1513,21 +1497,24 @@ mod tests {
     }
 
     #[test]
-    fn empty_reasoning_that_took_a_while_reads_as_a_pause() {
-        assert_eq!(lines_of("", ItemStatus::Completed, Some(SILENT_THOUGHT_SHOWN_AFTER)), ["Thought for 2s"]);
-        assert_eq!(lines_of(" ", ItemStatus::Completed, Some(75)), ["Thought for 1m"]);
+    fn empty_reasoning_is_never_a_line_however_long_it_took() {
+        assert!(lines_of("", ItemStatus::Completed, Some(2)).is_empty());
+        assert!(lines_of(" ", ItemStatus::Completed, Some(75)).is_empty());
+        assert!(lines_of("", ItemStatus::InProgress, None).is_empty());
     }
 
     #[test]
     fn reasoning_with_text_keeps_its_line() {
-        assert_eq!(lines_of("Check the prefix.", ItemStatus::Completed, Some(0)), ["Thought for 0s"]);
-        assert_eq!(lines_of("Check the prefix.", ItemStatus::Completed, Some(4)), ["Thought for 4s"]);
-        assert_eq!(lines_of("Check the prefix.", ItemStatus::Completed, None), ["Thought"]);
+        // Its words, with no "Thought for" title, done or under way.
+        assert_eq!(lines_of("Check the prefix.", ItemStatus::Completed, Some(4)), ["Check the prefix."]);
+        assert_eq!(lines_of("Check the prefix.", ItemStatus::Completed, None), ["Check the prefix."]);
+        assert_eq!(lines_of("Check **the** prefix.\n\nThen go.", ItemStatus::InProgress, None), ["Check **the** prefix. Then go."]);
     }
 
     #[test]
     fn reasoning_under_way_has_no_duration() {
-        assert_eq!(lines_of("Check the", ItemStatus::InProgress, None), ["Thinking…"]);
+        // Under way, it reads its words so far.
+        assert_eq!(lines_of("Check the", ItemStatus::InProgress, None), ["Check the"]);
         // Nothing to read yet: no line, and never "Thought for 0s".
         assert!(lines_of("", ItemStatus::InProgress, None).is_empty());
         assert!(lines_of("", ItemStatus::InProgress, Some(0)).is_empty());
@@ -1616,10 +1603,10 @@ mod tests {
         let mut items: Vec<Item> = (1..=4).map(|n| bash(&format!("a{n}"))).collect();
         items.push(thought_item("th"));
         items.extend((1..=4).map(|n| bash(&format!("b{n}"))));
-        assert_eq!(shape_of(items), ["folded[Ran 4 bash scripts]", "run[Thought]", "folded[Ran 4 bash scripts]"]);
+        assert_eq!(shape_of(items), ["folded[Ran 4 bash scripts]", "run[Consider the options.]", "folded[Ran 4 bash scripts]"]);
         // A script left alone by the thought is a group of one, too.
         let items = vec![bash("p1"), thought_item("th"), bash("p2"), bash("p3")];
-        assert_eq!(shape_of(items), ["folded[Ran 1 bash script]", "run[Thought]", "folded[Ran 2 bash scripts]"]);
+        assert_eq!(shape_of(items), ["folded[Ran 1 bash script]", "run[Consider the options.]", "folded[Ran 2 bash scripts]"]);
     }
 
     #[test]
@@ -1628,12 +1615,12 @@ mod tests {
         let mut items: Vec<Item> = (1..=4).map(step).collect();
         items.push(thought_item("th"));
         items.extend((5..=11).map(step));
-        assert_eq!(shape_of(items), ["folded[4 steps · 4 tools]", "run[Thought]", "folded[7 steps · 7 tools]"]);
+        assert_eq!(shape_of(items), ["folded[4 steps · 4 tools]", "run[Consider the options.]", "folded[7 steps · 7 tools]"]);
         // The 5 steps on each side stay a short run, a thought between them or not.
         let mut items: Vec<Item> = (1..=3).map(step).collect();
         items.push(thought_item("th"));
         items.extend((4..=6).map(step));
-        assert_eq!(shape_of(items), ["run[Read file1 | Read file2 | Read file3]", "run[Thought]", "run[Read file4 | Read file5 | Read file6]"]);
+        assert_eq!(shape_of(items), ["run[Read file1 | Read file2 | Read file3]", "run[Consider the options.]", "run[Read file4 | Read file5 | Read file6]"]);
     }
 
     #[test]

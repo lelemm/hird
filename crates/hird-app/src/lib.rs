@@ -101,6 +101,7 @@ mod shell;
 #[cfg(test)]
 mod shell_continuity;
 mod sidebar;
+mod sidebar_cache;
 mod skills_ui;
 mod terminal;
 mod terminal_ui;

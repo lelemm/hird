@@ -341,6 +341,11 @@ impl HandoffOrder {
         Self { saved, first_live: None, finished: false }
     }
 
+    /// Whether [`HandoffOrder::apply`] still changes anything (or remembers what it saw).
+    pub fn active(&self) -> bool {
+        !self.finished
+    }
+
     pub fn apply(&mut self, sections: &mut [Section], stale: bool) {
         if self.finished { return; }
         if !stale {

@@ -1357,9 +1357,14 @@ impl Core {
         self.broadcast(&Message::notification(method, params));
     }
 
+    /// A [`RoutedNotification`], built around `params` without copying it (`to_value` of the
+    /// struct would copy the whole event once more, for every event of every stream).
     fn routed_notification(target: &TargetId, method: &str, params: Value) -> Message {
-        let n = RoutedNotification { target: target.clone(), method: method.to_owned(), params };
-        Message::notification(attach::names::NOTIFICATION, to_value(&n))
+        let mut n = serde_json::Map::new();
+        n.insert("target".to_owned(), Value::String(target.as_str().to_owned()));
+        n.insert("method".to_owned(), Value::String(method.to_owned()));
+        n.insert("params".to_owned(), params);
+        Message::notification(attach::names::NOTIFICATION, Value::Object(n))
     }
 
     fn on_detached(&mut self, client: ClientKey) {
@@ -4815,6 +4820,11 @@ impl Core {
             .map(|d| (d.id.clone(), Some(d.name.clone()), self.targets.get(&d.id).is_some_and(|t| t.conn.as_ref().is_some_and(|c| c.ready))))
             .collect();
         let source = source.clone();
+        // A search reads only the rows it can return; a target listing counts every state.
+        let wanted = match &query {
+            hird_protocol::MeshQuery::FindThreads(q) => Some(crate::find::Wanted::new(&crate::mesh::find_params(q), &self.finder, Instant::now())),
+            _ => None,
+        };
         self.worker.submit(move |s| {
             let mut threads = Vec::new();
             let mut labels = Vec::new();
@@ -4826,7 +4836,11 @@ impl Core {
                 if matches!(query, hird_protocol::MeshQuery::FindThreads(_)) && !reachable {
                     unanswered.push(t.clone());
                 }
-                match s.cache.threads(t) {
+                let list = match &wanted {
+                    Some(w) => s.cache.threads_where(t, |id, native, title, state| w.keeps(t, id, native, title, state)),
+                    None => s.cache.threads(t),
+                };
+                match list {
                     Ok(list) => threads.extend(list.into_iter().map(|th| (t.clone(), th))),
                     Err(e) => {
                         if !matches!(query, hird_protocol::MeshQuery::FindThreads(_)) {
@@ -4893,10 +4907,11 @@ impl Core {
     fn find_threads(&mut self, client: ClientKey, id: &RpcId, params: FindParams) {
         let id = id.clone();
         let targets: Vec<TargetId> = self.targets.keys().cloned().collect();
+        let wanted = crate::find::Wanted::new(&params, &self.finder, Instant::now());
         self.worker.submit(move |s| {
             let mut threads = Vec::new();
             for t in &targets {
-                match s.cache.threads(t) {
+                match s.cache.threads_where(t, |id, native, title, state| wanted.keeps(t, id, native, title, state)) {
                     Ok(list) => threads.extend(list.into_iter().map(|th| (t.clone(), th))),
                     Err(e) => return Some(CoreEvent::Reply { client, id, outcome: Err(err(ErrorCode::InternalError, e.to_string())) }),
                 }
@@ -5507,6 +5522,25 @@ fn import_font(s: &mut crate::worker::Stores, root: &std::path::Path, p: &ext::F
     }
     let bytes = std::fs::read(path).map_err(|e| err(ErrorCode::InternalError, e.to_string()))?;
     crate::imports::store_font(root, &blob.name, &bytes).map(|font| to_value(&font)).map_err(|e| refused(&e))
+}
+
+#[cfg(test)]
+mod routed_notification_tests {
+    use super::Core;
+    use hird_protocol::attach::{self, RoutedNotification};
+    use hird_protocol::rpc::Message;
+    use hird_protocol::TargetId;
+
+    #[test]
+    fn a_routed_notification_is_byte_for_byte_the_serialized_struct() {
+        let target = TargetId::new("tg_\"x\"");
+        let params = serde_json::json!({ "threadId": "t1", "epoch": 1, "seq": 9,
+            "event": { "type": "itemDelta", "itemId": "i", "delta": "é \n \u{1}" } });
+        let built = Core::routed_notification(&target, "thread/event", params.clone());
+        let n = RoutedNotification { target, method: "thread/event".into(), params };
+        let reference = Message::notification(attach::names::NOTIFICATION, serde_json::to_value(&n).unwrap());
+        assert_eq!(built.to_json(), reference.to_json());
+    }
 }
 
 #[cfg(test)]

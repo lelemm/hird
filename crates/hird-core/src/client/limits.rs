@@ -28,7 +28,12 @@ impl Client {
         if !self.state.hub.attached {
             return;
         }
-        let asked = *self.state.rate_limits.asked.get_or_insert(now);
+        // Read first: a mutable borrow of the state moves its revision (`Tracked`), and this
+        // runs every frame the limits are on screen.
+        let Some(asked) = self.state.rate_limits.asked else {
+            self.state.rate_limits.asked = Some(now);
+            return;
+        };
         if now - asked >= limits::REFRESH_SECS {
             self.state.rate_limits.asked = Some(now);
             self.request(attach::names::RATE_LIMITS_GET, json!({ "refresh": true }), Call::RateLimits);

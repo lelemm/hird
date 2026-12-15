@@ -682,7 +682,7 @@ fn overflow(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, needs: usize, unre
 
 /// The list's rows and headers, virtualised, with sticky headers and the painted scrollbar.
 fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area: Rect, actions: &mut Vec<Action>) {
-    let fresh = window_sections(app, map, now);
+    let fresh = crate::sidebar_cache::window_sections(app, map, now);
     // Rows do not jump under the pointer (D116): while it is over the list, or a row's menu
     // is open, a reorder waits until it leaves.
     let pointer = ui.ctx().pointer_hover_pos();
@@ -690,7 +690,7 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
     let hold = app.ui.drag.is_some()
         || (app.shots.is_none()
             && (matches!(app.ui.menu, Some(Menu::Context(_) | Menu::Selection(_) | Menu::Header(_))) || pointer.is_some_and(|pt| app.ui.list_rect.is_some_and(|r| r.contains(pt)))));
-    let secs = app.ui.steady.apply(fresh, hold);
+    let secs = app.ui.steady.apply_shared(fresh, hold);
     // The multi-selection (D138) keeps only rows still listed, in the order they are shown.
     let order: Vec<hird_core::ThreadKey> = secs.iter().flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| settled_visible(app, s, &app.ui.search))).map(|r| r.key.clone())).collect();
     app.ui.list_sel.retain_listed(&order);

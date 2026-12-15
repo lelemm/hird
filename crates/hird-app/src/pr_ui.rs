@@ -178,6 +178,8 @@ fn more_list(ctx: &egui::Context, p: &Palette, others: &[hird_protocol::PrSummar
 /// The Create PR modal (screen 63, D120) on the dialog host (`hird_core::pr::CreatePr::view`).
 pub(crate) fn create_dialog(ctx: &egui::Context, app: &mut HirdApp, actions: &mut Vec<Action>) {
     let p = app.p;
+    // Every frame: without the modal, the state (and its revision) is left alone.
+    if app.client.state.create_pr.is_none() { return; }
     let Some(mut d) = app.client.state.create_pr.take() else { return };
     let view = d.view(&app.client.state);
     let mut keep = true;
