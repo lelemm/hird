@@ -1550,7 +1550,7 @@ test("Codex tracks process lifetime and late output separately from the turn", a
     if (active?.type !== "runningCommands") return;
     const cmd = active.commands[0]!;
     assert.equal(cmd.command, terminal.command);
-    const started = () => r.events.filter((e) => e.type === "itemCompleted" && e.item.kind === "notice" && e.item.text === `Started background command: ${terminal.command}`);
+    const started = () => r.events.filter((e) => e.type === "itemCompleted" && e.item.kind === "notice" && e.item.text === "Started background command");
     assert.equal(started().length, 0, "the running foreground phase is not yet a confirmed background launch");
     r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: TURN_ID, status: "completed" } } });
     r.fake.push({ method: "item/commandExecution/outputDelta", params: { threadId: THREAD_ID, turnId: TURN_ID, itemId: terminal.itemId, delta: "server ready" } });

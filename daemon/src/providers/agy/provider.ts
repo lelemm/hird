@@ -1568,10 +1568,10 @@ export class AgyProvider implements HarnessProvider {
       }
     }
     if (live && started.length > 0) {
-      started.forEach((command, n) => this.events.emit({
+      started.forEach((_command, n) => this.events.emit({
         type: "itemCompleted",
         thread: sessionId,
-        item: { id: `notice:command:${turn.turnId}:${n}`, turnId: turn.turnId, status: "completed", kind: "notice", noticeKind: "info", text: `Started background command: ${command}` },
+        item: { id: `notice:command:${turn.turnId}:${n}`, turnId: turn.turnId, status: "completed", kind: "notice", noticeKind: "info", text: "Started background command" },
       }));
       this.publishBackground(live);
     }
