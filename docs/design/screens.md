@@ -339,8 +339,8 @@ and activity is quiet.**
 - **Full size, primary text:** the user's messages and the agent's prose. Nothing else.
 - **Activity** — reasoning, tool calls, messages to and from other agents, workers being
   started, waiting — appears in **muted activity lines**. Expandable lines generally start
-  collapsed. Reasoning with text starts open. For example:
-  - `Thought for 4s`
+  collapsed. Reasoning with text is its words after a brain mark, with no title. For example:
+  - (brain mark) `Compare the last two tags before answering.`
   - `Ran cargo test -p hird-protocol — passed`
   - `Edited 6 files`
   - `Started 3 workers · 2 of 3 finished`
@@ -1616,12 +1616,12 @@ the list.*
 
 ### 85 — Hidden reasoning between commands
 
-- **Try the new parser** (a Codex thread) open at its turn, the run opened: five commands,
-  "Thought for 6s" before the last one, and "Thought for 3s" (reasoning with text) at the end.
-  Codex also sent four reasoning items with nothing to read (empty summaries) between the
-  commands; none of them is a line, so there is no "Thought for 0s" anywhere (D148). Visible
-  thoughts sit outside the folded run and split it (thoughts-split-groups); the `Ran …` lines keep their
-  right-hand labels (unified-tool-presentation).
+- **Try the new parser** (a Codex thread) open at its turn, the run opened: `Ran 5 bash
+  scripts`, then the reasoning with text as its words after the brain mark. Codex also sent
+  reasoning items with nothing to read (empty summaries) between the commands, one of them a
+  6 s pause; none of them is a line, so none splits the scripts and there is no "Thought for"
+  anywhere (D148, thoughts-split-groups). The `Ran …` lines keep their right-hand labels
+  (unified-tool-presentation).
 
 ### 90 — Agents talking to agents (the orchestrator)
 

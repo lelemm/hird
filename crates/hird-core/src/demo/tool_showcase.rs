@@ -152,7 +152,7 @@ impl Fleet {
         })));
 
         // 6. A thought splits a script group.
-        say(self, "**Thoughts always split groups** — two groups of four scripts, the thought between them.");
+        say(self, "**Thoughts always split groups** — two groups of four scripts, the thought between them: its words after the brain mark, no title.");
         for (i, c) in ["ls crates", "git status --short", "git log --oneline -3", "cargo metadata --no-deps -q"].iter().enumerate() {
             add(self, ok(), wire(json!({ "tool": "command", "title": format!("Ran {c}"), "name": "Bash", "input": { "command": c }, "cwd": "/home/dev/api", "output": format!("out {i}"), "exitCode": 0 })));
         }
@@ -167,7 +167,7 @@ impl Fleet {
         for p in ["Cargo.toml", "crates/hird-core/Cargo.toml", "crates/hird-app/Cargo.toml", "crates/hird-protocol/Cargo.toml"] {
             add(self, ok(), wire(json!({ "tool": "other", "title": format!("Read {p}"), "name": "Read" })));
         }
-        add(self, ok(), reasoning(""));
+        add(self, ok(), reasoning("The manifests agree on the edition. Next, the core crate's sources and the docs it follows."));
         self.time_item(key, &format!("ts-{:02}", n.get()), -30, -27);
         for (title, name) in [("Listed crates/hird-core/src", "LS"), ("Read crates/hird-core/src/lib.rs", "Read"), ("Read crates/hird-core/src/activity.rs", "Read"), ("Listed docs", "LS"), ("Read docs/README.md", "Read"), ("Read docs/decisions.md", "Read"), ("Read CLAUDE.md", "Read")] {
             add(self, ok(), wire(json!({ "tool": "other", "title": title, "name": name })));

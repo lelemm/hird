@@ -63,7 +63,7 @@ fn a_spawned_thread_shows_its_task_in_full_and_cards_are_never_collapsed() {
         shape(&c, &threads::billing(), &Expansion::default()),
         [
             "task",
-            "run[+Thought for 9s]",
+            "run[+Find every call into the old auth module in the billing service, then swap them for the new client.]",
             "run[Edited services/billing/src/client.rs +4 −9 | Edited services/billing/Cargo.toml +1 −1 | Deleted services/billing/src/session.rs +0 −6 | Created services/billing/tests/auth.rs +9 −0]",
             // A lone script is its group of one.
             "folded[Ran 1 bash script]",
@@ -123,7 +123,7 @@ fn a_failed_command_splits_two_independently_folded_runs() {
     let e = Expansion::default();
     let s = shape(&c, &key, &e);
     const { assert!(4 < FOLD_AFTER) };
-    assert_eq!(s[1], "run[+Thought for 9s]", "a thought is a run of its own: {s:#?}");
+    assert_eq!(s[1], "run[+Find every call into the old auth module in the billing service, then swap them for the new client.]", "a thought is a run of its own: {s:#?}");
     assert_eq!(s[2], "folded[8 steps · 8 tools]", "{s:#?}");
     assert_eq!(s[3], "run[!Ran cargo clippy · failed (exit 1)]");
     // The turn's last command is a script group of one after the other four steps.
@@ -152,7 +152,7 @@ fn a_failed_command_splits_two_independently_folded_runs() {
     };
     e.toggle_run(&key, &first);
     let opened = shape(&c, &key, &e);
-    assert!(opened[1].starts_with("run[+Thought"));
+    assert!(opened[1].starts_with("run[+Find every call"));
     assert_eq!(opened[4], s[4]);
 }
 
@@ -214,37 +214,23 @@ fn a_file_change_is_one_line_per_file_and_show_all_expands_the_turn() {
 #[test]
 fn a_codex_turn_shows_no_line_for_hidden_reasoning() {
     // Codex sends a reasoning item with an empty summary between almost every command
-    // (D148): none is a line, except the one that took 6 s and the one with text.
-    // Every visible thought splits the groups of shell scripts (P752): the 6 s pause ends
-    // the first group, and the script after it is a group of its own.
+    // (D148): none is a line, however long it took, so none splits the scripts
+    // (thoughts-split-groups); the reasoning with text is its words alone.
     let (c, _) = boot();
     let key = threads::parser();
     let mut e = Expansion::default();
-    assert_eq!(
-        shape(&c, &key, &e),
-        ["user", "folded[Ran 4 bash scripts]", "run[Thought for 6s]", "folded[Ran 1 bash script]", "run[+Thought for 3s]", "prose"]
-    );
+    const THOUGHT: &str = "run[+b.frm ends mid-frame; check whether the sample itself is cut short.]";
+    assert_eq!(shape(&c, &key, &e), ["user", "folded[Ran 5 bash scripts]", THOUGHT, "prose"]);
     e.toggle_run(&key, &"parser-3".into());
-    assert_eq!(
-        shape(&c, &key, &e),
-        [
-            "user",
-            "run[Ran ls samples/ | Ran cargo build -p parser | Ran ./target/debug/parser samples/a.frm | Ran ./target/debug/parser samples/b.frm]",
-            "run[Thought for 6s]",
-            "folded[Ran 1 bash script]",
-            "run[+Thought for 3s]",
-            "prose",
-        ]
-    );
+    let opened = shape(&c, &key, &e);
+    assert_eq!(opened.len(), 4, "{opened:#?}");
+    assert!(opened[1].starts_with("run[Ran ls samples/ |") && opened[1].ends_with("Ran ./target/debug/parser samples/c.frm]"), "{opened:#?}");
+    assert_eq!(opened[2], THOUGHT);
 
     let map = AttentionMap::compute(&c.state);
     hird_core::activity::collapse_all(&c.state, &key, &mut e);
-    e.toggle_run(&key, &"parser-3".into());
-    assert_eq!(shape(&c, &key, &e)[4], "run[+Thought for 3s]");
     hird_core::activity::expand_all(&c.state, &map, &key, &mut e);
-    let expanded = shape(&c, &key, &e);
-    assert_eq!(expanded[4], "run[+Thought for 3s]");
-    assert_eq!(expanded[2], "run[Thought for 6s]");
+    assert_eq!(shape(&c, &key, &e)[2], THOUGHT);
 }
 
 /// Consecutive scripts of one language fold into "Ran N python scripts", failures counted
@@ -305,5 +291,5 @@ fn consecutive_scripts_of_one_language_fold_into_one_line() {
     let s = shape(&c, &key, &e);
     assert!(s.iter().any(|l| l.starts_with("run[!python3 x.py")), "{s:#?}");
     // The thought stands between the scripts as a run of its own.
-    assert!(s.iter().any(|l| l == "run[+Thought]"), "{s:#?}");
+    assert!(s.iter().any(|l| l == "run[+Hmm.]"), "{s:#?}");
 }

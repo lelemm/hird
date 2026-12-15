@@ -480,10 +480,11 @@ fn render(app: &HirdApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
             json!({ "kind": "agent", "text": a.text, "streaming": item.status == ItemStatus::InProgress })
         }
         ItemBody::Reasoning(_) => {
-            let line = activity::line_of(&app.client.state, map, key, 0, item)?;
-            let thought = activity::thought_text(item);
-            json!({ "kind": "activity", "lead": line.text, "message": thought, "icon": line.in_progress.then_some("running"),
-                "alwaysExpanded": thought.is_some(), "defaultExpanded": thought.is_some(), "disclosureName": "thought", "copyText": line.text })
+            // A thought is its words after the brain mark: no title, nothing to open
+            // (thoughts-split-groups). One with nothing to read is no row.
+            activity::line_of(&app.client.state, map, key, 0, item)?;
+            let thought = activity::thought_text(item)?;
+            json!({ "kind": "activity", "thought": true, "icon": "brain", "message": thought, "copyText": thought })
         }
         ItemBody::ToolCall(t) if t.workflow.is_some() && hird_core::workflow::card(&app.client.state, key, item).is_some() => {
             let card = t.workflow.as_ref().expect("workflow");
@@ -2696,7 +2697,10 @@ mod tests {
         let mut markdown = super::super::markdown_view::MarkdownView::default();
         let frame = view(&app, &map, &mut markdown);
         let row = frame["rows"].as_array().unwrap().iter().find(|row| row["id"] == "parser-11").unwrap();
-        assert_eq!(row["alwaysExpanded"], true);
+        // Its words after the brain mark, no title (thoughts-split-groups).
+        assert_eq!(row["thought"], true);
+        assert_eq!(row["icon"], "brain");
+        assert!(row["lead"].is_null());
         assert!(row["message"].as_str().is_some_and(|text| !text.is_empty()));
         assert!(row["activityToggle"].is_null());
         assert!(row["stepLabel"].is_null());
@@ -2815,12 +2819,12 @@ mod tests {
         let view = view(&app, &map, &mut markdown);
         let ids: Vec<_> = view["rows"].as_array().unwrap().iter().map(|row| format!("{} {}", row["id"], row["lead"])).collect();
         let row = view["rows"].as_array().unwrap().iter().find(|row| row["id"] == "~run:parser-3").cloned().unwrap_or_else(|| panic!("{ids:#?}"));
-        // The 6 s thought splits the scripts (P752): this group is the four before it.
-        assert_eq!(row["lead"], "Ran 4 bash scripts");
+        // The silent 6 s pause is no line, so it no longer splits the scripts: all five.
+        assert_eq!(row["lead"], "Ran 5 bash scripts");
         assert_eq!(row["failures"], "1 failed");
         assert_eq!(row["icon"], "terminal");
         assert_eq!(row["tone"], "muted");
-        assert_eq!(row["copyText"], "Ran 4 bash scripts · 1 failed");
+        assert_eq!(row["copyText"], "Ran 5 bash scripts · 1 failed");
         assert_eq!(row["groupOpen"], false);
     }
 
