@@ -824,6 +824,18 @@ export class Journal {
     return lo;
   }
 
+  /** How many leading entries start at or below `seq` (entries are ordered by `seq`). */
+  private countSeqAtMost(seq: number): number {
+    let lo = 0;
+    let hi = this.list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.list[mid]!.seq > seq) hi = mid;
+      else lo = mid + 1;
+    }
+    return lo;
+  }
+
   /** Whether a client at `(epoch, afterSeq)` can be replayed to rather than reset. */
   canReplay(epoch: number, afterSeq: number): boolean {
     const floor = Math.max(this.trimmedThrough, this.meta.replayAfterGap ?? 0, this.installingTrim ?? 0);
@@ -862,10 +874,24 @@ export class Journal {
   itemStateAt(itemId: string, seq: number): Item | null {
     const checkpoint = this.hasRetainedRequest(itemId) ? this.requestCheckpoints[itemId] : undefined;
     const base = checkpoint && checkpoint.seq <= seq ? checkpoint : undefined;
-    let state: Item | null = base ? clone(base.item) : null;
-    for (const e of this.list) {
-      if (e.seq > seq) break;
-      if (e.seq <= (base?.seq ?? 0) || eventItemId(e.event) !== itemId) continue;
+    // Entries are ordered by `seq`: only those in [begin, end) can contribute. An event that
+    // carries the whole item replaces every state before it, so the walk starts at the last
+    // such event instead of at the head of the journal (a fold per run would be quadratic).
+    const end = this.countSeqAtMost(seq);
+    let begin = this.countSeqAtMost(base?.seq ?? 0);
+    let reset = false;
+    for (let i = end - 1; i >= begin; i--) {
+      const event = this.list[i]!.event as unknown as Record<string, unknown>;
+      if (event.item && eventItemId(this.list[i]!.event) === itemId) {
+        begin = i;
+        reset = true;
+        break;
+      }
+    }
+    let state: Item | null = base && !reset ? clone(base.item) : null;
+    for (let i = begin; i < end; i++) {
+      const e = this.list[i]!;
+      if (eventItemId(e.event) !== itemId) continue;
       const ev = e.event as unknown as Record<string, unknown>;
       if (ev.item) state = clone(ev.item as Item);
       else if (e.event.type === "itemDelta" && state) applyDelta(state, e.event.field, e.event.delta);
