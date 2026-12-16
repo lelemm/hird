@@ -38,6 +38,7 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("script-group", "script-group"),
     ("todo-list", "todo-list"),
     ("todo-list-full", "todo-list-full"),
+    ("todo-list-folded", "todo-list-folded"),
     ("tool-showcase-1", "tool-showcase-1"),
     ("tool-showcase-2", "tool-showcase-2"),
     ("tool-showcase-3", "tool-showcase-3"),
@@ -932,6 +933,7 @@ impl Shots {
             let forced = app.ui.forced.clone();
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique(crate::ux::FORCED), forced));
             if matches!(id, "01e" | "01e@e-min" | "01e@e-pane") { ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("approval-command", "f5")), true)); }
+            if id == "todo-list-folded" { ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("todo-list-collapsed", &threads::parser())), true)); }
             // This display cannot resize the window reliably, so screen 21 lays the shell out in
             // 960 × 720 points and the picture is cropped to it.
             app.ui.layout_size = scene_size(id).filter(|_| !matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") && !shell_e_min(id) && !discovery::at_min(id)).map(egui::Vec2::from);
@@ -2459,7 +2461,7 @@ git diff --check
             app.ui.scroll_to = Some(id);
             app.ui.scroll_end = false;
         }
-        "todo-list" | "todo-list-full" => {
+        "todo-list" | "todo-list-full" | "todo-list-folded" => {
             // todo-beside-composer: the Todo list beside the composer; a full-width composer narrows for it, and
             // three columns of steps scroll sideways.
             use hird_protocol::{Item, ItemBody, ItemStatus, PlanItem, PlanStep, PlanStepState::*};

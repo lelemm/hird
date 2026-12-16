@@ -1,9 +1,12 @@
 //! The **Todo list** beside the composer: the thread's newest plan (a Codex plan, a Claude Code
-//! `TodoWrite`, an Antigravity `update_steps`) while a step is open or its turn is running.
+//! `TodoWrite` or Task list, an Antigravity `update_steps`) while a step is open or its turn is
+//! running.
 //!
-//! Steps flow down columns of at most [`MAX_ROWS`]; beside the composer at most
-//! [`VISIBLE_COLUMNS`] show at once and the rest scroll sideways. The composer narrows to make
-//! room; when even one column would leave it under the column minimum, the list sits above it.
+//! Beside the composer the card is as tall as the editor, which narrows to make room (the
+//! control row under it keeps the chat's width); steps flow down as many rows as that height
+//! holds, [`VISIBLE_COLUMNS`] columns show and the rest scroll sideways. Folded, it is a strip
+//! [`STRIP_WIDTH`] wide with its heading turned clockwise. When even that would leave the editor
+//! under the column minimum, the list sits above the composer, in columns of [`MAX_ROWS`].
 
 use hird_protocol::{ItemBody, PlanStep, PlanStepState};
 
@@ -23,6 +26,11 @@ impl TodoList<'_> {
     pub fn heading(&self) -> String {
         format!("Todo list · {} of {} done", self.done, self.steps.len())
     }
+
+    /// The count in the folded strip: "2/5".
+    pub fn short_count(&self) -> String {
+        format!("{}/{}", self.done, self.steps.len())
+    }
 }
 
 /// One column of steps: the step's mark and its text, cut with an ellipsis.
@@ -31,22 +39,52 @@ pub const STEP_WIDTH: f32 = 220.0;
 pub const STEP_HEIGHT: f32 = 24.0;
 /// The heading's line.
 pub const HEADING_HEIGHT: f32 = 28.0;
-/// The most steps in one column before the next column starts.
+/// The most steps in one column above the composer.
 pub const MAX_ROWS: usize = 4;
+/// Rows beside the editor, whatever its height.
+pub const MIN_ROWS_BESIDE: usize = 2;
+pub const MAX_ROWS_BESIDE: usize = 10;
 /// Columns shown at once; more scroll sideways.
 pub const VISIBLE_COLUMNS: usize = 2;
 /// Between two columns of steps.
 pub const COLUMN_GAP: f32 = crate::design::space::M;
-/// Inside the card's border.
+/// Inside the card.
 pub const PAD: f32 = crate::design::space::S;
+/// Between the heading and the steps.
+pub const HEADING_GAP: f32 = crate::design::space::XS;
 /// Between the composer and the card beside it.
 pub const BESIDE_GAP: f32 = crate::design::space::M;
+/// The folded list beside the composer: its heading turned clockwise.
+pub const STRIP_WIDTH: f32 = 28.0;
+/// Under the columns when they scroll: the thumb's width while dragged, so it costs no row.
+pub const SCROLL_GUTTER: f32 = crate::design::scroll::THUMB_DRAG;
 
-/// Rows and columns for `steps` steps: one column up to [`MAX_ROWS`], then as many columns as
-/// needed, the steps spread evenly down them.
-pub fn grid(steps: usize) -> (usize, usize) {
-    let cols = steps.div_ceil(MAX_ROWS).max(1);
+/// Rows of steps a card `height` tall holds beside the editor, less the sideways scrollbar when
+/// `scrolls`.
+pub fn rows_in(height: f32, scrolls: bool) -> usize {
+    let gutter = if scrolls { SCROLL_GUTTER } else { 0.0 };
+    let room = height - 2.0 * PAD - HEADING_HEIGHT - HEADING_GAP - gutter;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a small count")]
+    let rows = (room / STEP_HEIGHT).floor().max(0.0) as usize;
+    rows.clamp(MIN_ROWS_BESIDE, MAX_ROWS_BESIDE)
+}
+
+/// Rows and columns for `steps` steps: beside an editor `height` tall as many rows as it holds,
+/// above the composer (`None`) at most [`MAX_ROWS`]; then as many columns as needed, the steps
+/// spread evenly down them.
+pub fn grid_in(steps: usize, height: Option<f32>) -> (usize, usize) {
+    let most = match height {
+        None => MAX_ROWS,
+        Some(h) if steps.div_ceil(rows_in(h, false)) > VISIBLE_COLUMNS => rows_in(h, true),
+        Some(h) => rows_in(h, false),
+    };
+    let cols = steps.div_ceil(most).max(1);
     (steps.div_ceil(cols).max(1), cols)
+}
+
+/// [`grid_in`] above the composer.
+pub fn grid(steps: usize) -> (usize, usize) {
+    grid_in(steps, None)
 }
 
 /// The width of `columns` columns of steps, without the card's padding.
@@ -60,21 +98,35 @@ pub fn card_width(columns: usize) -> f32 {
     columns_width(columns) + 2.0 * PAD
 }
 
-/// Where the list goes beside a composer that spans `left..right` and may reach `limit`.
+/// Where the list goes beside an editor that spans `left..right` and may reach `limit`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Beside {
-    /// The composer's right edge, moved in when the card needs the room.
+    /// The editor's right edge, moved in when the card needs the room.
     pub composer_right: f32,
-    /// Columns the card shows; the rest scroll sideways.
+    /// Columns the card shows (the rest scroll sideways); 0 for the folded strip.
     pub columns: usize,
 }
 
-/// Fits the card beside the composer, narrowing the composer down to `min_width` and showing
-/// two columns before one. `None`: the list goes above the composer.
+impl Beside {
+    /// The card's width.
+    pub fn width(&self) -> f32 {
+        if self.columns == 0 { STRIP_WIDTH } else { card_width(self.columns) }
+    }
+}
+
+fn fit(left: f32, right: f32, limit: f32, width: f32, min_width: f32) -> Option<f32> {
+    let composer_right = right.min(limit - BESIDE_GAP - width);
+    (composer_right - left >= min_width).then_some(composer_right)
+}
+
+/// Fits the card beside the editor, narrowing it down to `min_width` and showing two columns
+/// before one; `columns` 0 fits the folded strip. `None`: the list goes above the composer.
 pub fn beside(left: f32, right: f32, limit: f32, columns: usize, min_width: f32) -> Option<Beside> {
-    (1..=columns.clamp(1, VISIBLE_COLUMNS)).rev().find_map(|shown| {
-        let composer_right = right.min(limit - BESIDE_GAP - card_width(shown));
-        (composer_right - left >= min_width).then_some(Beside { composer_right, columns: shown })
+    if columns == 0 {
+        return fit(left, right, limit, STRIP_WIDTH, min_width).map(|composer_right| Beside { composer_right, columns: 0 });
+    }
+    (1..=columns.min(VISIBLE_COLUMNS)).rev().find_map(|shown| {
+        fit(left, right, limit, card_width(shown), min_width).map(|composer_right| Beside { composer_right, columns: shown })
     })
 }
 
@@ -139,6 +191,20 @@ mod tests {
     }
 
     #[test]
+    fn rows_beside_follow_the_editor_height() {
+        let tall = |rows: usize| 2.0 * PAD + HEADING_HEIGHT + HEADING_GAP + rows as f32 * STEP_HEIGHT;
+        assert_eq!(rows_in(tall(3), false), 3);
+        assert_eq!(rows_in(tall(3) + 5.0, false), 3);
+        assert_eq!(rows_in(10.0, false), MIN_ROWS_BESIDE);
+        // Six steps in a three-row editor: two columns, no scrolling.
+        assert_eq!(grid_in(6, Some(tall(3))), (3, 2));
+        // Seven need a third column: the scrollbar takes its room, so fewer rows each.
+        let scrolled = rows_in(tall(3), true);
+        assert_eq!(grid_in(7, Some(tall(3))), (7usize.div_ceil(7usize.div_ceil(scrolled)), 7usize.div_ceil(scrolled)));
+        assert_eq!(grid_in(3, Some(tall(5))), (3, 1));
+    }
+
+    #[test]
     fn the_composer_narrows_for_the_list_then_gives_way() {
         let two = card_width(2);
         let one = card_width(1);
@@ -153,8 +219,11 @@ mod tests {
         // Too narrow for two: one column, scrolled.
         let w = 320.0 + BESIDE_GAP + one + 10.0;
         assert_eq!(beside(0.0, w, w, 3, 320.0).unwrap().columns, 1);
-        // Too narrow for one: above the composer.
+        // Too narrow for one: above the composer, unless folded.
         assert_eq!(beside(0.0, 500.0, 500.0, 1, 320.0), None);
+        let folded = beside(0.0, 500.0, 500.0, 0, 320.0).unwrap();
+        assert_eq!(folded, Beside { composer_right: 500.0 - BESIDE_GAP - STRIP_WIDTH, columns: 0 });
+        assert_eq!(folded.width(), STRIP_WIDTH);
         assert_eq!(columns_above(two - 1.0, 3), 1);
         assert_eq!(columns_above(two, 3), 2);
     }
