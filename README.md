@@ -23,6 +23,26 @@ tar -xzf hird-linux-x86_64.tar.gz
 
 No `sudo`. Then open **HIRD** from your application launcher or run `~/.local/bin/hird`. The release needs glibc 2.35 or later. Built-in CEF web preview requires staging the Linux CEF runtime separately ([setup](crates/hird-preview/README.md#dev-run-on-linux-x64)).
 
+### WSL (Ubuntu with WSLg)
+
+You can run the Linux desktop UI directly inside Ubuntu on WSL 2 via WSLg (Windows 11 or Windows 10 with WSLg enabled):
+
+1. Install the runtime libraries in Ubuntu (on Ubuntu 22.04, replace `libasound2t64` with `libasound2`):
+
+```sh
+sudo apt update
+sudo apt install -y libasound2t64 libegl1 libgl1 libgl1-mesa-dri libxkbcommon0 libwayland-client0 xdg-desktop-portal xdg-desktop-portal-gtk
+```
+
+2. Download [`hird-linux-x86_64.tar.gz`](https://github.com/lelemm/hird/releases/latest/download/hird-linux-x86_64.tar.gz) and [`manifest.json`](https://github.com/lelemm/hird/releases/latest/download/manifest.json) from the same release into one directory inside Ubuntu, then install without `sudo`:
+
+```sh
+tar -xzf hird-linux-x86_64.tar.gz
+./hird-linux-x86_64/install.sh
+```
+
+3. Launch `~/.local/bin/hird` from your Ubuntu shell, or open **HIRD** from the Windows Start menu (WSLg automatically registers the installed `.desktop` entry). If a hub already runs in that WSL distro, the window attaches to it automatically; otherwise choose **Use this computer** or connect to another hub.
+
 ### Android 10+ (ARM64)
 
 1. From the [same release as your hub](https://github.com/lelemm/hird/releases), download and open `hird-android-<version>-build.<id>.apk`. The app and hub must have the **same build number**.
@@ -93,6 +113,7 @@ On desktop, choose **Use this computer** to run a hub here, or connect to an exi
 - **Platforms & packaging**:
   - There is no packaged **macOS** desktop app (macOS works as an SSH target only).
   - Prebuilt releases target **Windows x64**, **Linux x86_64** (glibc 2.35+), and **Android 10+ ARM64** (`arm64-v8a`).
+  - On **Linux / WSLg**, there is no system tray icon. Under WSLg specifically, Vulkan falls back to software rendering (`llvmpipe`), and clipboard image/file paste relies on XWayland because WSLg's Weston compositor lacks Wayland `data-control`.
   - Desktop windows, Android apps, and hubs must run the **same build number**; mismatched builds prompt the in-app updater. Remote Android and desktop attach requires **Tailscale** under the same Tailscale login.
 - **Remote desktop (RDP)**:
   - **Not built yet**: client-browser Entra sign-in route, interactive Entra sign-in over the cast, Kerberos authentication, and explicit duplicate-desktop linking (*This is the same desktop as…*).
