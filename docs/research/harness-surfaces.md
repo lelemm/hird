@@ -1581,3 +1581,12 @@ under `/tmp` deleted afterwards via `agy conversations clean --yes <id>`:
   `agy conversations clean --yes <id>` deletes a conversation and `agy usage --json` reports
   `5h` and `weekly` quota buckets per model group — both subcommands reject `--gemini-dir` /
   `--app-data-dir` (default home only).
+- **Self-update replaces the executable under a running `agy acp` (seen 2026-12-16, 1.5.30 →
+  1.5.32):** `agy` updates itself (`auto_updater.go` in `~/.gemini/antigravity-cli/cli.log`).
+  It renames the running binary to `agy.<n>.old` beside it, installs the new `agy`, and later
+  deletes the `.old` file. A `--process-per-session` front started before the update still has
+  `/proc/<pid>/exe -> …/agy.<n>.old (deleted)` and keeps starting each session's worker from
+  that path, so every `session/new`, `session/resume` or `session/load` that needs a new worker
+  fails with `Failed to start a Antigravity process for the session: starting worker: fork/exec
+  …/agy.<n>.old: no such file or directory`. Workers that were already running keep working.
+  HIRD's answer: [agy-fresh-front-after-update](../decisions/agy-fresh-front-after-update.md).

@@ -3,6 +3,7 @@
 
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import type { Item } from "../src/protocol/generated/types.js";
@@ -20,6 +21,7 @@ import {
 } from "../src/providers/agy/acp.js";
 import { AGY_KIND, AgyProvider, agyStoreKey } from "../src/providers/agy/index.js";
 import { HistoryReplayCollector, stepsToolPlan } from "../src/providers/agy/mapping.js";
+import { isWorkerExecutableMissing } from "../src/providers/agy/provider.js";
 import type { MeshAttachment, MeshHooks, ProviderEvent, ProviderFactory, ProviderInput } from "../src/providers/types.js";
 import { startDaemon, TestClient, tmpHome, until } from "./helpers.js";
 
@@ -1158,6 +1160,179 @@ describe("AgyProvider (agy acp)", () => {
       client.close();
       await daemon.stop("test");
       fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+// ── A replaced `agy` executable (self-update) ──────────────────────────────────────────────
+
+describe("AgyProvider after agy replaces its own executable", () => {
+  const SPAWN_GONE =
+    "Failed to start a Antigravity process for the session: starting worker: fork/exec /home/u/.local/bin/agy.1797404084318105105.old: no such file or directory";
+
+  function staleProvider(fronts: FakeAcpClient[], executable: string | null): { provider: AgyProvider; opened: FakeAcpClient[] } {
+    const opened: FakeAcpClient[] = [];
+    const provider = new AgyProvider({
+      executable,
+      env: { HOME: "/tmp" },
+      homeDir: "/tmp/.gemini/antigravity-cli",
+      connect: async () => {
+        const next = fronts.shift();
+        assert.ok(next, "no more fake fronts");
+        opened.push(next);
+        return next;
+      },
+      exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+      idleMs: 0,
+      log: () => {},
+    });
+    return { provider, opened };
+  }
+
+  it("recognises a worker spawn that failed because the executable is gone", () => {
+    assert.equal(isWorkerExecutableMissing(new AcpRpcError(-32603, SPAWN_GONE)), true);
+    assert.equal(
+      isWorkerExecutableMissing(new Error("starting worker: fork/exec C:\\Users\\u\\agy.old.exe: The system cannot find the file specified.")),
+      true,
+    );
+    assert.equal(isWorkerExecutableMissing(new Error("open /tmp/x: no such file or directory")), false);
+    assert.equal(isWorkerExecutableMissing(new AcpRpcError(-32000, "Authentication required")), false);
+  });
+
+  it("opens new sessions in a fresh front once the executable is replaced, without cutting busy turns", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hird-agy-exe-"));
+    const exe = path.join(dir, "agy");
+    fs.writeFileSync(exe, "v1");
+    const oldFront = new FakeAcpClient();
+    const newFront = new FakeAcpClient();
+    // Real session ids are unique across processes; keep the fakes' ids apart too.
+    (newFront as unknown as { nextSession: number }).nextSession = 100;
+    const { provider, opened } = staleProvider([oldFront, newFront], exe);
+    const events: ProviderEvent[] = [];
+    provider.events.on((e) => events.push(e));
+    try {
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      let hold = false;
+      oldFront.onPrompt = async () => {
+        if (hold) await held;
+        return { stopReason: "end_turn" };
+      };
+
+      const quiet = await provider.startThread({ cwd: "/tmp" } as never, makeInput("quiet"));
+      await until(async () => events.some((e) => e.type === "turnCompleted" && e.thread === quiet.thread), "quiet turn done");
+      hold = true;
+      const busy = await provider.startThread({ cwd: "/tmp" } as never, makeInput("busy"));
+
+      // The updater swaps the binary: a new file takes the old one's name.
+      fs.writeFileSync(path.join(dir, "agy.new"), "v2-longer");
+      fs.renameSync(path.join(dir, "agy.new"), exe);
+
+      const third = await provider.startThread({ cwd: "/tmp" } as never, makeInput("third"));
+      assert.equal(opened.length, 2, "a fresh front was started");
+      assert.ok(newFront.sessions.has(third.thread), "the new session opened in the fresh front");
+      assert.ok(!oldFront.sessions.has(third.thread));
+      assert.equal(oldFront.sessions.get(quiet.thread)?.open, false, "the quiet session left the old front");
+      assert.equal(oldFront.closed, false, "the old front keeps serving its busy turn");
+      assert.ok(events.some((e) => e.type === "descriptorChanged"));
+      assert.ok(!events.some((e) => e.type === "turnCompleted" && e.thread === busy.thread), "the busy turn was not cut");
+
+      release();
+      await until(
+        async () => events.some((e) => e.type === "turnCompleted" && e.thread === busy.thread && e.status === "completed"),
+        "busy turn completed",
+      );
+      await until(async () => oldFront.closed, "old front closed after its last session");
+
+      // Both earlier threads resume in the fresh front.
+      await provider.startTurn(quiet.thread, makeInput("again"), {} as never);
+      await provider.startTurn(busy.thread, makeInput("again"), {} as never);
+      const resumed = newFront.calls.filter((c) => c.method === "session/resume").map((c) => (c.params as { sessionId: string }).sessionId);
+      assert.deepEqual(resumed.sort(), [busy.thread, quiet.thread].sort());
+    } finally {
+      await provider.dispose();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a replaced front open while a session is still being opened in it", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hird-agy-exe-"));
+    const exe = path.join(dir, "agy");
+    fs.writeFileSync(exe, "v1");
+    const oldFront = new FakeAcpClient();
+    const newFront = new FakeAcpClient();
+    (newFront as unknown as { nextSession: number }).nextSession = 100;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const plain = oldFront.request.bind(oldFront);
+    let resumeSent = false;
+    oldFront.request = (async (method: string, params?: unknown) => {
+      if (method === "session/resume") {
+        resumeSent = true;
+        await held;
+      }
+      return plain(method, params);
+    }) as typeof oldFront.request;
+    const { provider, opened } = staleProvider([oldFront, newFront], exe);
+    const events: ProviderEvent[] = [];
+    provider.events.on((e) => events.push(e));
+    try {
+      await provider.probe();
+      const resuming = provider.startTurn("agy-existing", makeInput("hi"), {} as never);
+      await until(async () => resumeSent, "resume sent");
+
+      fs.writeFileSync(path.join(dir, "agy.new"), "v2-longer");
+      fs.renameSync(path.join(dir, "agy.new"), exe);
+      const other = await provider.startThread({ cwd: "/tmp" } as never, makeInput("other"));
+      assert.equal(opened.length, 2);
+      assert.ok(newFront.sessions.has(other.thread));
+      assert.equal(oldFront.closed, false, "the session being opened keeps its front");
+
+      release();
+      await resuming;
+      await until(async () => events.some((e) => e.type === "turnCompleted" && e.thread === "agy-existing"), "turn done");
+      await until(async () => oldFront.closed, "old front closed after the session closed");
+    } finally {
+      await provider.dispose();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reopens the front once when a session's worker cannot start because the executable is gone", async () => {
+    const oldFront = new FakeAcpClient();
+    const plain = oldFront.request.bind(oldFront);
+    oldFront.request = (async (method: string, params?: unknown) => {
+      if (method === "session/resume" || method === "session/new") throw new AcpRpcError(-32603, SPAWN_GONE);
+      return plain(method, params);
+    }) as typeof oldFront.request;
+    const newFront = new FakeAcpClient();
+    const { provider, opened } = staleProvider([oldFront, newFront], null);
+    try {
+      const turn = await provider.startTurn("agy-existing", makeInput("hi"), {} as never);
+      assert.ok(turn);
+      assert.equal(opened.length, 2);
+      assert.ok(newFront.sessions.has("agy-existing"));
+      await until(async () => oldFront.closed, "old front closed");
+    } finally {
+      await provider.dispose();
+    }
+  });
+
+  it("does not loop when the fresh front cannot start workers either", async () => {
+    const fronts = [new FakeAcpClient(), new FakeAcpClient()];
+    for (const f of fronts) {
+      const plain = f.request.bind(f);
+      f.request = (async (method: string, params?: unknown) => {
+        if (method === "session/new") throw new AcpRpcError(-32603, SPAWN_GONE);
+        return plain(method, params);
+      }) as typeof f.request;
+    }
+    const { provider, opened } = staleProvider(fronts, null);
+    try {
+      await assert.rejects(provider.startThread({ cwd: "/tmp" } as never, makeInput("x")), /fork\/exec/);
+      assert.equal(opened.length, 2, "one retry, no more");
+    } finally {
+      await provider.dispose();
     }
   });
 });

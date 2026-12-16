@@ -3,7 +3,9 @@
 //
 // Verified against `agy` 1.5.30 (`Antigravity ACP Server`). Each provider instance manages one
 // `agy acp --process-per-session` front process that multiplexes sessions by `sessionId` while
-// isolating each session in its own worker process.
+// isolating each session in its own worker process. When `agy` replaces its own executable
+// (self-update), new sessions go to a fresh front and the old one closes after its last busy
+// session (agy-fresh-front-after-update).
 
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -191,6 +193,8 @@ interface LiveSession {
    * the call's `completed` update only when the process exits (verified on 1.5.30).
    */
   background: Map<string, { item: Item; view: RunningCommand }>;
+  /** The `agy acp` front process this session is open in. */
+  client: AcpClient;
 }
 
 /** The shell input of a `run_command` tool call. */
@@ -209,6 +213,31 @@ function isAuthError(err: unknown): boolean {
   if (err instanceof AcpRpcError && err.code === ACP_ERR_AUTH_REQUIRED) return true;
   if (err instanceof Error && /authentication required/i.test(err.message)) return true;
   return false;
+}
+
+/**
+ * `agy acp` could not start a session worker because its own executable is gone. Its updater
+ * renames the running binary to `agy.<n>.old`, installs the new one and later deletes the
+ * `.old` file; a front process started before that still execs its old path for every new
+ * worker (seen on 1.5.32: `starting worker: fork/exec …/agy.<n>.old: no such file or directory`).
+ */
+export function isWorkerExecutableMissing(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  return /fork\/exec\s[^\n]*?:\s*(no such file or directory|the system cannot find the (file|path) specified)/i.test(msg);
+}
+
+/** Identity of the file at `p` (follows symlinks), or null when it cannot be read. */
+function fileIdentity(p: string): string | null {
+  try {
+    const st = fs.statSync(p);
+    return `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}`;
+  } catch {
+    return null;
+  }
+}
+
+function sessionIsQuiet(live: LiveSession): boolean {
+  return !live.activeTurn && live.pendingRequests.size === 0 && live.background.size === 0;
 }
 
 function mcpServerFromAttachment(att: MeshAttachment): AcpMcpServerStdio {
@@ -232,6 +261,17 @@ export class AgyProvider implements HarnessProvider {
 
   private client: AcpClient | null = null;
   private clientOff: Array<() => void> = [];
+  /** Identity of the `agy` executable when the current front process started. */
+  private clientExe: string | null = null;
+  /** The current front cannot start workers any more (its executable is gone). */
+  private clientStale = false;
+  /**
+   * Front processes replaced after `agy` was updated, with their listener offs. Each keeps
+   * serving the sessions that were busy on it and is closed when the last of them closes.
+   */
+  private readonly retired = new Map<AcpClient, Array<() => void>>();
+  /** Front processes in use outside `live`: a session being opened, a probe, a one-shot. */
+  private readonly borrowed = new Map<AcpClient, number>();
   private initResult: AcpInitializeResult | null = null;
   private connecting: Promise<AcpClient> | null = null;
 
@@ -274,19 +314,120 @@ export class AgyProvider implements HarnessProvider {
 
   private async ensureClient(): Promise<AcpClient> {
     if (this.disposed) throw new RpcError("provider_unavailable", "Antigravity provider is disposed");
-    if (this.client && !this.client.closed) return this.client;
     if (this.connecting) return this.connecting;
+    const current = this.client && !this.client.closed ? this.client : null;
+    if (current && !this.frontIsStale()) return current;
 
-    this.connecting = this.openClient().finally(() => {
+    this.connecting = (async () => {
+      if (current) await this.retireClient(current);
+      const fresh = await this.openClient();
+      if (current) this.events.emit({ type: "descriptorChanged" });
+      return fresh;
+    })().finally(() => {
       this.connecting = null;
     });
     return this.connecting;
+  }
+
+  /**
+   * The current front process was started from an `agy` executable that has since been
+   * replaced (an update), or it has already failed to start a worker because of that. Either
+   * way it cannot open new sessions; sessions already open in it keep working.
+   */
+  private frontIsStale(): boolean {
+    if (this.clientStale) return true;
+    if (this.clientExe === null || !this.opts.executable) return false;
+    const now = fileIdentity(this.opts.executable);
+    // A missing executable is not a reason to restart: a new front could not start either.
+    return now !== null && now !== this.clientExe;
+  }
+
+  /**
+   * Stops sending new sessions to `client`: its quiet sessions are closed (they resume in the
+   * new front on next use) and its busy ones finish where they are. The process is closed
+   * once its last session closes. Nothing running is interrupted.
+   */
+  private async retireClient(client: AcpClient): Promise<void> {
+    if (this.client !== client) return;
+    this.retired.set(client, this.clientOff);
+    this.clientOff = [];
+    this.client = null;
+    this.initResult = null;
+    this.clientExe = null;
+    this.clientStale = false;
+    const mine = [...this.live.values()].filter((l) => l.client === client);
+    const quiet = mine.filter(sessionIsQuiet);
+    this.opts.log(
+      `agy acp: the agy executable was replaced; starting a fresh agy acp (${mine.length - quiet.length} busy session(s) finish in the old one)`,
+    );
+    await Promise.all(quiet.map((l) => this.closeLiveSession(l)));
+    await this.closeRetiredIfDone(client);
+  }
+
+  /** Closes a retired front process once no session is open in it. */
+  private async closeRetiredIfDone(client: AcpClient): Promise<void> {
+    const offs = this.retired.get(client);
+    if (!offs) return;
+    if (this.borrowed.has(client)) return;
+    for (const l of this.live.values()) if (l.client === client) return;
+    this.retired.delete(client);
+    for (const off of offs) off();
+    await client.close().catch(() => {});
+  }
+
+  /**
+   * Sends a session-opening request (`session/new`, `session/resume`, `session/load`,
+   * `session/fork`) in the current front process. When the front cannot start the session's
+   * worker because its executable is gone, nothing was opened, so the same request goes once
+   * to a fresh front process.
+   */
+  private async openSession<T>(
+    method: string,
+    params: unknown,
+    timeoutMs: number,
+  ): Promise<{ client: AcpClient; result: T; release: () => void }> {
+    const client = await this.ensureClient();
+    const release = this.borrow(client);
+    try {
+      return { client, result: await client.request<T>(method, params, timeoutMs), release };
+    } catch (e) {
+      release();
+      if (!isWorkerExecutableMissing(e)) throw e;
+      if (this.client === client) this.clientStale = true;
+      const fresh = await this.ensureClient();
+      if (fresh === client) throw e;
+      const releaseFresh = this.borrow(fresh);
+      try {
+        return { client: fresh, result: await fresh.request<T>(method, params, timeoutMs), release: releaseFresh };
+      } catch (e2) {
+        releaseFresh();
+        throw e2;
+      }
+    }
+  }
+
+  /**
+   * Keeps `client` open while it is used outside `live` (until the session is registered, or
+   * for a probe or one-shot session). Call the returned function once when done.
+   */
+  private borrow(client: AcpClient): () => void {
+    this.borrowed.set(client, (this.borrowed.get(client) ?? 0) + 1);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      const n = (this.borrowed.get(client) ?? 1) - 1;
+      if (n > 0) this.borrowed.set(client, n);
+      else this.borrowed.delete(client);
+      if (this.retired.has(client)) void this.closeRetiredIfDone(client);
+    };
   }
 
   private async openClient(): Promise<AcpClient> {
     if (!this.opts.connect && !this.opts.executable) {
       throw new RpcError("provider_unavailable", "Antigravity CLI (agy) is not installed on this target");
     }
+    const exe = this.opts.executable ? fileIdentity(this.opts.executable) : null;
     const client = this.opts.connect
       ? await this.opts.connect()
       : new StdioAcpClient({
@@ -324,6 +465,8 @@ export class AgyProvider implements HarnessProvider {
       this.client = client;
       this.clientOff = offs;
       this.initResult = init;
+      this.clientExe = exe;
+      this.clientStale = false;
       return client;
     } catch (e) {
       for (const off of offs) off();
@@ -333,15 +476,29 @@ export class AgyProvider implements HarnessProvider {
   }
 
   private handleClientClose(client: AcpClient, err?: Error): void {
+    const retiredOffs = this.retired.get(client);
+    if (retiredOffs) {
+      // A retired front process died before its last busy session finished.
+      this.retired.delete(client);
+      for (const off of retiredOffs) off();
+      const reason = err?.message ?? "Antigravity ACP server disconnected";
+      for (const live of [...this.live.values()]) {
+        if (live.client === client) this.teardownLiveSession(live, reason);
+      }
+      if (!this.disposing && !this.disposed) this.opts.log(`agy acp (retired) closed unexpectedly: ${reason}`);
+      return;
+    }
     if (this.client !== client) return;
     for (const off of this.clientOff) off();
     this.clientOff = [];
     this.client = null;
     this.initResult = null;
+    this.clientExe = null;
+    this.clientStale = false;
 
     const reason = err?.message ?? "Antigravity ACP server disconnected";
     for (const live of [...this.live.values()]) {
-      this.teardownLiveSession(live, reason);
+      if (live.client === client) this.teardownLiveSession(live, reason);
     }
     if (!this.disposing && !this.disposed) {
       this.opts.log(`agy acp closed unexpectedly: ${reason}`);
@@ -433,6 +590,7 @@ export class AgyProvider implements HarnessProvider {
     // Probe models, per-model efforts, modes, and auth by opening and closing a throwaway
     // session in a temporary directory. Verified on `agy` 1.5.30: an unprompted session is
     // not saved to `session/list`, and `-32000` is returned when not signed in.
+    const releaseFront = this.borrow(client);
     const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), "hird-agy-probe-"));
     let opened: AcpSessionOpenResult | null = null;
     const effortsByModel = new Map<string, ModelEffortCatalog>();
@@ -518,6 +676,7 @@ export class AgyProvider implements HarnessProvider {
         modes: [],
       };
     } finally {
+      releaseFront();
       fs.rmSync(probeDir, { recursive: true, force: true });
     }
 
@@ -652,17 +811,17 @@ export class AgyProvider implements HarnessProvider {
       await this.closeLiveSession(existing);
     }
 
-    const client = await this.ensureClient();
     const cwd = this.knownCwds.get(thread) ?? (await this.lookupThread(thread).catch(() => null))?.cwd ?? os.homedir();
     const collector = new HistoryReplayCollector(cwd || null, this.opts.storeToolImage);
     this.replayListeners.set(thread, (update) => collector.push(update));
     try {
-      await client.request<AcpSessionOpenResult>(
+      const { client, release } = await this.openSession<AcpSessionOpenResult>(
         "session/load",
         { sessionId: thread, cwd: cwd || os.homedir(), mcpServers: [] },
         RPC_TIMEOUT_MS,
       );
       await client.request("session/close", { sessionId: thread }, 5_000).catch(() => {});
+      release();
     } catch (e) {
       if (e instanceof AcpRpcError && e.code === ACP_ERR_SESSION_NOT_FOUND) {
         return { items: [], cursor: null };
@@ -677,7 +836,7 @@ export class AgyProvider implements HarnessProvider {
   // ── Thread creation, turns, steering, interruption ────────────────────────────────────────
 
   async startThread(params: StartThreadParams, input: ProviderInput): Promise<{ thread: NativeId; turn: TurnId }> {
-    const client = await this.ensureClient();
+    await this.ensureClient();
     await this.evictIfNeeded();
 
     const att = this.meshHooks
@@ -691,14 +850,18 @@ export class AgyProvider implements HarnessProvider {
       ...this.additionalDirsParam(input),
     };
 
-    const opened = await client.request<AcpSessionOpenResult>("session/new", openParams, RPC_TIMEOUT_MS);
+    const { client, result: opened, release } = await this.openSession<AcpSessionOpenResult>("session/new", openParams, RPC_TIMEOUT_MS);
     const sessionId = opened.sessionId;
     this.knownCwds.set(sessionId, params.cwd);
 
-    if (att) await att.bind(sessionId);
-    if (params.beforeFirstPrompt) await params.beforeFirstPrompt(sessionId, sessionId);
-
-    const live = this.registerLiveSession(sessionId, params.cwd, opened, !!att);
+    let live: LiveSession;
+    try {
+      if (att) await att.bind(sessionId);
+      if (params.beforeFirstPrompt) await params.beforeFirstPrompt(sessionId, sessionId);
+      live = this.registerLiveSession(sessionId, params.cwd, opened, !!att, client);
+    } finally {
+      release();
+    }
     const mode = params.planMode === true ? PLAN_MODE : params.mode;
     await this.applySessionOverrides(live, { model: params.model, effort: params.effort, mode });
 
@@ -725,7 +888,7 @@ export class AgyProvider implements HarnessProvider {
       throw new RpcError("turn_not_active", "Wait for the shell command to finish before steering");
     }
     const turn = live.activeTurn;
-    const client = await this.ensureClient();
+    const client = live.client;
     const prompt = buildPromptBlocks(input);
     input.beforeSend?.();
     // `agy acp` resolves the prior `session/prompt` immediately when a steering `session/prompt`
@@ -756,7 +919,7 @@ export class AgyProvider implements HarnessProvider {
     if (live.activeTurn !== turn || turn.aborted || live.pendingRequests.size > 0) {
       return null;
     }
-    const client = await this.ensureClient();
+    const client = live.client;
     const prompt = buildPromptBlocks(input);
     input.beforeSend?.();
     turn.inFlightPrompts += 1;
@@ -843,7 +1006,7 @@ export class AgyProvider implements HarnessProvider {
         return;
       }
 
-      const client = this.client;
+      const client = live.client;
       if (!client || client.closed) {
         this.finishTurn(live, turn, null, new Error("Antigravity ACP server is disconnected"));
         return;
@@ -875,7 +1038,7 @@ export class AgyProvider implements HarnessProvider {
         return;
       }
     }
-    const client = this.client;
+    const client = live.client;
     if (client && !client.closed) {
       client.notify("session/cancel", { sessionId: thread });
     }
@@ -884,7 +1047,7 @@ export class AgyProvider implements HarnessProvider {
   async compact(thread: NativeId): Promise<void> {
     const live = await this.ensureLiveSession(thread, null);
     if (live.activeTurn) throw new RpcError("thread_busy", "Cannot compact while a turn is running");
-    const client = await this.ensureClient();
+    const client = live.client;
     await client.request<AcpPromptResult>("session/prompt", {
       sessionId: thread,
       prompt: [{ type: "text", text: "/compact" }],
@@ -892,7 +1055,7 @@ export class AgyProvider implements HarnessProvider {
   }
 
   async forkThread(thread: NativeId, opts: ForkOptions): Promise<NativeId> {
-    const client = await this.ensureClient();
+    await this.ensureClient();
     await this.evictIfNeeded();
     const att = this.meshHooks
       ? await this.meshHooks.open({ native: null, cwd: opts.cwd, phase: "fork", spawnedBy: null })
@@ -904,13 +1067,17 @@ export class AgyProvider implements HarnessProvider {
       ...(att ? { mcpServers: [mcpServerFromAttachment(att)] } : {}),
       ...this.systemPromptMeta(att),
     };
-    const forked = await client.request<AcpSessionOpenResult>("session/fork", forkParams, RPC_TIMEOUT_MS);
+    const { client, result: forked, release } = await this.openSession<AcpSessionOpenResult>("session/fork", forkParams, RPC_TIMEOUT_MS);
     const newId = forked.sessionId;
     this.knownCwds.set(newId, opts.cwd);
-    if (att) await att.bind(newId);
-    if (opts.beforeFirstPrompt) await opts.beforeFirstPrompt(newId, newId);
-
-    const live = this.registerLiveSession(newId, opts.cwd, forked, !!att);
+    let live: LiveSession;
+    try {
+      if (att) await att.bind(newId);
+      if (opts.beforeFirstPrompt) await opts.beforeFirstPrompt(newId, newId);
+      live = this.registerLiveSession(newId, opts.cwd, forked, !!att, client);
+    } finally {
+      release();
+    }
     const mode = opts.planMode === true ? PLAN_MODE : opts.mode;
     await this.applySessionOverrides(live, { model: opts.model, effort: opts.effort, mode });
     this.armIdleTimer(live);
@@ -1092,7 +1259,7 @@ export class AgyProvider implements HarnessProvider {
     analysis?: { cwd?: string; effort: string; instructions: string },
   ): Promise<string | null> {
     if (signal?.aborted) return null;
-    const client = await this.ensureClient();
+    await this.ensureClient();
     if (signal?.aborted) return null;
 
     const instructions = analysis?.instructions ?? COMMAND_EXPLANATION_INSTRUCTIONS;
@@ -1104,7 +1271,7 @@ export class AgyProvider implements HarnessProvider {
       ...(supportsAppend ? { _meta: { antigravity: { systemPrompt: { append: instructions } } } } : {}),
     };
 
-    const opened = await client.request<AcpSessionOpenResult>("session/new", openParams, PROBE_TIMEOUT_MS);
+    const { client, result: opened, release } = await this.openSession<AcpSessionOpenResult>("session/new", openParams, PROBE_TIMEOUT_MS);
     const sessionId = opened.sessionId;
     this.rememberEphemeral(sessionId);
 
@@ -1188,6 +1355,7 @@ export class AgyProvider implements HarnessProvider {
       if (!client.closed) {
         await client.request("session/close", { sessionId }, 5_000).catch(() => {});
       }
+      release();
       if (this.opts.executable && this.isDefaultHome()) {
         await this.exec(this.opts.executable, ["conversations", "clean", "--yes", sessionId], this.opts.env, 10_000).catch(() => {});
       }
@@ -1278,11 +1446,16 @@ export class AgyProvider implements HarnessProvider {
         clearTimeout(live.idleTimer);
         live.idleTimer = null;
       }
-      if (client && !client.closed) {
-        if (live.activeTurn) client.notify("session/cancel", { sessionId: live.sessionId });
-        await client.request("session/close", { sessionId: live.sessionId }, 2_000).catch(() => {});
+      if (!live.client.closed) {
+        if (live.activeTurn) live.client.notify("session/cancel", { sessionId: live.sessionId });
+        await live.client.request("session/close", { sessionId: live.sessionId }, 2_000).catch(() => {});
       }
       this.teardownLiveSession(live, "hirdd is stopping");
+    }
+    for (const [old, offs] of [...this.retired]) {
+      this.retired.delete(old);
+      for (const off of offs) off();
+      await old.close().catch(() => {});
     }
     if (client) {
       for (const off of this.clientOff) off();
@@ -1310,7 +1483,7 @@ export class AgyProvider implements HarnessProvider {
     return { additionalDirectories: dirs };
   }
 
-  private registerLiveSession(sessionId: NativeId, cwd: string, open: AcpSessionOpenResult, meshAttached: boolean): LiveSession {
+  private registerLiveSession(sessionId: NativeId, cwd: string, open: AcpSessionOpenResult, meshAttached: boolean, client: AcpClient): LiveSession {
     const configOptions = open.configOptions ?? [];
     const applied = extractAppliedSettings(open);
     const live: LiveSession = {
@@ -1326,6 +1499,7 @@ export class AgyProvider implements HarnessProvider {
       lastUsed: this.now(),
       idleTimer: null,
       background: new Map(),
+      client,
     };
     this.live.set(sessionId, live);
     return live;
@@ -1342,7 +1516,7 @@ export class AgyProvider implements HarnessProvider {
       return existing;
     }
 
-    const client = await this.ensureClient();
+    await this.ensureClient();
     await this.evictIfNeeded();
     const cwd = cwdOverride ?? this.knownCwds.get(thread) ?? (await this.lookupThread(thread).catch(() => null))?.cwd ?? os.homedir();
     this.knownCwds.set(thread, cwd);
@@ -1359,8 +1533,10 @@ export class AgyProvider implements HarnessProvider {
       ...this.additionalDirsParam(input),
     };
 
-    const resumed = await client.request<AcpSessionOpenResult>("session/resume", resumeParams, RPC_TIMEOUT_MS);
-    return this.registerLiveSession(thread, cwd, resumed, !!att);
+    const { client, result: resumed, release } = await this.openSession<AcpSessionOpenResult>("session/resume", resumeParams, RPC_TIMEOUT_MS);
+    const live = this.registerLiveSession(thread, cwd, resumed, !!att, client);
+    release();
+    return live;
   }
 
   private resolveBypassBackingMode(live: LiveSession): string | null {
@@ -1375,7 +1551,7 @@ export class AgyProvider implements HarnessProvider {
     live: LiveSession,
     overrides: { model?: string | null; effort?: string | null; mode?: string | null },
   ): Promise<void> {
-    const client = await this.ensureClient();
+    const client = live.client;
     let changed = false;
 
     const setOpt = async (configId: string, value: string) => {
@@ -1461,7 +1637,7 @@ export class AgyProvider implements HarnessProvider {
 
     this.events.emit({ type: "turnStarted", thread: live.sessionId, turnId, origin: input.origin });
 
-    const client = this.client;
+    const client = live.client;
     if (!client || client.closed) {
       live.activeTurn = null;
       this.events.emit({ type: "turnCompleted", thread: live.sessionId, turnId, status: "failed", error: "Antigravity ACP server is disconnected" });
@@ -1604,21 +1780,25 @@ export class AgyProvider implements HarnessProvider {
   }
 
   private armIdleTimer(live: LiveSession): void {
-    if (this.idleMs <= 0 || this.disposing || this.disposed) return;
+    if (this.disposing || this.disposed) return;
+    // A session in a retired front process closes as soon as it is quiet, so that process can
+    // exit; its thread resumes in the current front on next use.
+    const retired = this.retired.has(live.client);
+    if (!retired && this.idleMs <= 0) return;
     if (live.idleTimer) clearTimeout(live.idleTimer);
     live.idleTimer = setTimeout(() => {
       live.idleTimer = null;
-      if (!live.activeTurn && live.pendingRequests.size === 0 && live.background.size === 0) {
+      if (sessionIsQuiet(live)) {
         void this.closeLiveSession(live);
       }
-    }, this.idleMs);
+    }, retired ? 0 : this.idleMs);
     live.idleTimer.unref?.();
   }
 
   private async evictIfNeeded(): Promise<void> {
     if (this.live.size < this.maxLive) return;
     const idle = [...this.live.values()]
-      .filter((l) => !l.activeTurn && l.pendingRequests.size === 0 && l.background.size === 0)
+      .filter(sessionIsQuiet)
       .sort((a, b) => a.lastUsed - b.lastUsed);
     while (this.live.size >= this.maxLive && idle.length > 0) {
       await this.closeLiveSession(idle.shift()!);
@@ -1636,9 +1816,10 @@ export class AgyProvider implements HarnessProvider {
       live.background.clear();
       this.publishBackground(live);
     }
-    if (this.client && !this.client.closed) {
-      await this.client.request("session/close", { sessionId: live.sessionId }, 5_000).catch(() => {});
+    if (!live.client.closed) {
+      await live.client.request("session/close", { sessionId: live.sessionId }, 5_000).catch(() => {});
     }
+    if (this.retired.has(live.client)) await this.closeRetiredIfDone(live.client);
   }
 
   // ── Incoming ACP notifications and requests ───────────────────────────────────────────────
