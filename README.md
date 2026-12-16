@@ -4,6 +4,27 @@
 
 Run **Codex, Claude Code, and Antigravity (`agy`)** from one window across your computer, SSH servers, and WSL. Agents can delegate work to one another across harnesses and machines. The headless hub keeps work running when you close the window.
 
+## How HIRD works
+
+HIRD separates the **UI**, the **hub**, and the **targets** where agents actually run ([architecture](docs/02-architecture.md)):
+
+```text
+Desktop (Windows / Linux / WSLg) ─┐
+Another desktop over Tailscale ───┼── attach ──▶  hird hub (headless)
+Android phone over Tailscale ─────┘                 │      │      │  (one stream per target)
+                                    ┌───────────────┘      │      └───────────────┐
+                                    ▼                      ▼                      ▼
+                             Target: local           Target: WSL            Target: SSH
+                             hirdd (Codex,           hirdd (Codex,          hirdd (Codex,
+                             Claude, Agy)            Claude, Agy)           Claude, Agy)
+```
+
+- **Target (`hirdd`)**: A user account on a machine where your repositories and harnesses (`codex`, `claude`, `agy`) live — this computer, an SSH server, or a WSL distro. On first connection, HIRD installs its self-contained target daemon (`hirdd`) under `~/.hird/`. Each target journals every thread on disk so turns keep running and nothing is lost across disconnects.
+- **Hub (`hird hub`)**: The headless coordinator running on one machine you pick (your PC, a WSL distro, or a Linux server — and movable between machines with **Transfer hub**). **One hub connects to many targets** using **one multiplexed stream per target** (one SSH session or `wsl.exe` pipe carrying all threads, attachments, terminals, web previews, browser casts, remote desktops, and cross-machine agent messages). It also holds the cache, routes the cross-target agent mesh, runs schedules, and stays online when no UI is open.
+- **UI (desktop & Android)**: A thin client (Windows, Linux, WSLg, or Android) that **only talks to hubs — never directly to targets**. It attaches over a local socket on the same machine, a WSL bridge, or Tailscale.
+  - **Many UIs → one hub**: your Windows PC, a Linux laptop, and your Android phone can all attach to the same hub at the same time and see the same live threads, approvals, and desktops.
+  - **One UI → many hubs**: a desktop window or Android app can save several hubs (for example, work and personal) and switch between them while receiving notifications from each.
+
 ## Install
 
 Get the files from [GitHub Releases](https://github.com/lelemm/hird/releases/latest).
