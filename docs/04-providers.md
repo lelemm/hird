@@ -166,6 +166,17 @@ Rules:
   shares it. Nothing here runs by itself, from a schedule, a
   timer or an agent's call; the `hird` MCP tools have none of it. **HIRD never installs a
   harness:** *not installed* stays a status with `installHint`.
+- **Proposed ([agy-fresh-front-after-update](decisions/agy-fresh-front-after-update.md)) —
+  a fresh `agy acp` after `agy` updates itself.** The `agy acp --process-per-session` front is
+  `hirdd`'s own child and starts every session's worker from its own executable path, which the
+  updater removes. Before opening a session `hirdd` compares the executable with the one the
+  front started from (device, inode, size, modification time). When it changed — or when a
+  session open fails because the worker's executable is gone (`fork/exec …: no such file or
+  directory`) — new sessions go to a fresh front. In the old front, quiet sessions are closed
+  (their threads resume in the new one on next use) and busy ones — a running turn, a pending
+  question or approval, a background command — finish where they are; the old front is closed
+  after its last session. A session open that failed that way opened nothing, so it is sent once
+  to the fresh front; a second failure is shown. Nothing running is interrupted.
 - On Windows, discovery also checks per-user npm and WinGet locations and the Codex and
   Claude desktop applications' bundled CLIs. An existing native Codex daemon is reached
   through `codex app-server proxy` over its control socket. A desktop CLI without the full
