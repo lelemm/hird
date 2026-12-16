@@ -31,7 +31,7 @@ You can run the Linux desktop UI directly inside Ubuntu on WSL 2 via WSLg (Windo
 
 ```sh
 sudo apt update
-sudo apt install -y libasound2t64 libegl1 libgl1 libgl1-mesa-dri libxkbcommon0 libwayland-client0 xdg-desktop-portal xdg-desktop-portal-gtk
+sudo apt install -y libasound2t64 libgl1 libglx-mesa0 libgl1-mesa-dri libegl1 libxkbcommon0 libxkbcommon-x11-0 xdg-desktop-portal xdg-desktop-portal-gtk
 ```
 
 2. Download [`hird-linux-x86_64.tar.gz`](https://github.com/lelemm/hird/releases/latest/download/hird-linux-x86_64.tar.gz) and [`manifest.json`](https://github.com/lelemm/hird/releases/latest/download/manifest.json) from the same release into one directory inside Ubuntu, then install without `sudo`:
@@ -41,7 +41,23 @@ tar -xzf hird-linux-x86_64.tar.gz
 ./hird-linux-x86_64/install.sh
 ```
 
-3. Launch `~/.local/bin/hird` from your Ubuntu shell, or open **HIRD** from the Windows Start menu (WSLg automatically registers the installed `.desktop` entry). If a hub already runs in that WSL distro, the window attaches to it automatically; otherwise choose **Use this computer** or connect to another hub.
+3. Launch over WSLg's XWayland display (unsetting `WAYLAND_DISPLAY` and `WAYLAND_SOCKET` avoids EGL/Zink warnings under WSLg's Weston compositor and keeps clipboard paste working):
+
+```sh
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET DISPLAY=:0 PULSE_SERVER=unix:/mnt/wslg/PulseServer "$HOME/.local/bin/hird"
+```
+
+To detach it from the terminal under systemd:
+
+```sh
+systemd-run --user --unit=hird-egui-wsl \
+  --setenv=DISPLAY=:0 \
+  --setenv=PULSE_SERVER=unix:/mnt/wslg/PulseServer \
+  /usr/bin/env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+  "$HOME/.local/bin/hird"
+```
+
+Add `--hub <host:port>` to attach to a remote or Tailscale hub; without it, HIRD attaches to a local hub running in that WSL distro or lets you choose one on launch. Note that `install.sh` writes `~/.local/share/applications/hird.desktop` (per-user), which WSLg does not automatically mirror into the Windows Start menu (WSLg mirrors `/usr/share/applications/` only).
 
 ### Android 10+ (ARM64)
 
