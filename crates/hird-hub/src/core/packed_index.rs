@@ -10,12 +10,17 @@
 //! that is removed leaves no gap, because a page continues after the last row by order, not by
 //! position.
 
-use hird_protocol::attach::{self, IndexRowsParams, IndexRowsResult};
-use hird_protocol::rpc::{ErrorObject, RpcId};
-use hird_protocol::{SyncToken, TargetId, ThreadSummary, ThreadSyncResult};
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use hird_protocol::attach::{IndexRowsParams, IndexRowsResult};
+#[cfg(test)]
+use hird_protocol::{ThreadSummary, attach};
+use hird_protocol::rpc::{ErrorCode, ErrorObject, RpcId};
+use hird_protocol::{SyncToken, TargetId, ThreadSyncResult};
 use serde_json::{Value, json};
 
-use super::{ClientKey, Core};
+use super::{ClientKey, Core, CoreEvent};
 
 /// The token prefix of a continuation page the hub serves.
 const HUB_PAGE: &str = "hubpage:";
@@ -75,23 +80,68 @@ impl Core {
         let max_bytes = params.get("maxBytes").and_then(Value::as_u64).map_or(PAGE_BYTES, |n| usize::try_from(n).unwrap_or(PAGE_BYTES).max(1024));
         let stale = self.stale_instances.get(target).cloned().unwrap_or_default();
         let target = target.clone();
-        self.store_reply(client, rid, move |s| {
-            let continued = cursor(&token);
-            let snapshot = match &continued {
-                Some((t0, _, _)) => t0.clone(),
-                None => s.cache.sync_token(&target).map_err(|e| e.to_string())?.unwrap_or_default(),
-            };
-            let (rows, more) = s.cache.threads_page(&target, continued.as_ref().map(|(_, u, i)| (u.as_str(), i.as_str())), max_bytes)
-                .map_err(|e| e.to_string())?;
-            let next = match (more, rows.last()) {
-                (true, Some(last)) => SyncToken::new(format!("{HUB_PAGE}{}", json!([snapshot.as_str(), last.updated_at.as_str(), last.id.as_str()]))),
-                _ => snapshot,
-            };
-            let mut result = serde_json::to_value(ThreadSyncResult {
-                changed: vec![], removed: vec![], token: next, more, full: continued.is_none(), stale_instances: stale,
-            }).map_err(|e| e.to_string())?;
-            result["packed"] = serde_json::to_value(attach::pack_rows(&rows)).map_err(|e| e.to_string())?;
-            Ok(result)
+        let rid = rid.clone();
+        self.worker.submit(move |s| {
+            let result = (|| -> Result<Arc<[u8]>, String> {
+                let continued = cursor(&token);
+                let snapshot = match &continued {
+                    Some((t0, _, _)) => t0.clone(),
+                    None => s.cache.sync_token(&target).map_err(|e| e.to_string())?.unwrap_or_default(),
+                };
+                let page = s.cache.packed_page(
+                    &target,
+                    continued.as_ref().map(|(_, u, i)| (u.as_str(), i.as_str())),
+                    max_bytes,
+                ).map_err(|e| e.to_string())?;
+                let next = match (page.more, &page.last) {
+                    (true, Some((updated, id))) => SyncToken::new(format!("{HUB_PAGE}{}", json!([snapshot.as_str(), updated.as_str(), id.as_str()]))),
+                    _ => snapshot,
+                };
+                let header = ThreadSyncResult {
+                    changed: vec![],
+                    removed: vec![],
+                    token: next,
+                    more: page.more,
+                    full: continued.is_none(),
+                    stale_instances: stale,
+                };
+                // Build the compact JSON-RPC response payload directly from the cached
+                // `packed_json` bytes without constructing an intermediate `serde_json::Value`.
+                #[derive(serde::Serialize)]
+                struct RespPrefix<'a> {
+                    id: &'a RpcId,
+                    result: ThreadSyncResult,
+                }
+                let mut payload = Vec::with_capacity(page.packed_json.len() + 256);
+                serde_json::to_writer(&mut payload, &RespPrefix { id: &rid, result: header }).map_err(|e| e.to_string())?;
+                // Payload ends with `}}` (end of `result` object, end of response object).
+                // Splice `,"packed":<packed_json>` inside `result`.
+                if payload.ends_with(b"}}") {
+                    payload.truncate(payload.len() - 2);
+                    payload.extend_from_slice(b",\"packed\":");
+                    payload.extend_from_slice(&page.packed_json);
+                    payload.extend_from_slice(b"}}");
+                }
+                let mut frames = Vec::with_capacity(payload.len() + 5);
+                if let Err(err) = hird_protocol::message_chunks::encode_into(&payload, Some(0), &mut frames) {
+                    if matches!(err, hird_protocol::frame::FrameError::Oversize { .. }) {
+                        frames.clear();
+                        let response = hird_protocol::rpc::Message::Error {
+                            id: Some(rid.clone()),
+                            error: ErrorObject::new(ErrorCode::LimitExceeded, "result exceeds the attach message limit"),
+                        };
+                        hird_protocol::message_chunks::encode_into(&response.to_json(), None, &mut frames)
+                            .map_err(|e| e.to_string())?;
+                    } else {
+                        return Err(err.to_string());
+                    }
+                }
+                Ok(Arc::from(frames))
+            })();
+            match result {
+                Ok(frames) => Some(CoreEvent::PreencodedReply { client, kind: Cow::Borrowed("reply"), frames }),
+                Err(detail) => Some(CoreEvent::Reply { client, id: rid, outcome: Err(ErrorObject::new(ErrorCode::InternalError, detail)) }),
+            }
         });
     }
 

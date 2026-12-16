@@ -747,13 +747,71 @@ pub struct IndexPatch {
 /// A stable digest of a summary as both ends serialize it (FNV-1a 64 of its JSON). The hub and
 /// its windows are one build, so they serialize a `ThreadSummary` identically.
 pub fn summary_hash(summary: &crate::ThreadSummary) -> String {
-    let bytes = serde_json::to_vec(summary).unwrap_or_default();
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
+    struct Fnv1a(u64);
+    impl std::io::Write for Fnv1a {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let mut h = self.0;
+            for &b in buf {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            self.0 = h;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
-    format!("{h:016x}")
+    let mut hasher = Fnv1a(0xcbf2_9ce4_8422_2325);
+    let _ = serde_json::to_writer(&mut hasher, summary);
+    format!("{:016x}", hasher.0)
+}
+
+/// Encodes a routed notification (`hub/notification`) directly from typed `params` into attach
+/// wire frames without building an intermediate `serde_json::Value`.
+pub fn encode_routed_notification_frames<T: Serialize>(
+    target: &TargetId,
+    method: &str,
+    params: &T,
+    lane: Option<u8>,
+) -> Result<Vec<u8>, crate::frame::FrameError> {
+    #[derive(Serialize)]
+    struct Inner<'a, T: Serialize> {
+        method: &'a str,
+        params: &'a T,
+        target: &'a TargetId,
+    }
+    #[derive(Serialize)]
+    struct Envelope<'a, T: Serialize> {
+        method: &'static str,
+        params: Inner<'a, T>,
+    }
+    let payload = serde_json::to_vec(&Envelope {
+        method: names::NOTIFICATION,
+        params: Inner { method, params, target },
+    })
+    .unwrap_or_default();
+    let mut frames = Vec::with_capacity(payload.len() + 5);
+    crate::message_chunks::encode_into(&payload, lane, &mut frames)?;
+    Ok(frames)
+}
+
+/// Encodes any notification directly from typed `params` into attach wire frames without building
+/// an intermediate `serde_json::Value`.
+pub fn encode_notification_frames<T: Serialize>(
+    method: &str,
+    params: &T,
+    lane: Option<u8>,
+) -> Result<Vec<u8>, crate::frame::FrameError> {
+    #[derive(Serialize)]
+    struct Envelope<'a, T: Serialize> {
+        method: &'a str,
+        params: &'a T,
+    }
+    let payload = serde_json::to_vec(&Envelope { method, params }).unwrap_or_default();
+    let mut frames = Vec::with_capacity(payload.len() + 5);
+    crate::message_chunks::encode_into(&payload, lane, &mut frames)?;
+    Ok(frames)
 }
 
 /// The top-level fields of `next` that differ from `prev`: `(set, unset)`.
@@ -870,92 +928,218 @@ pub const PACK_DEFAULTS: &[PackedDefault] = &[
 
 /// Fields an inactive thread's lean row leaves out: only its open view shows them. The
 /// preview stays: the sidebar's filter matches it (already capped at the source, P619).
+#[cfg(test)]
 const INACTIVE_LEAN: &[&str] = &["model", "hold", "artifacts"];
 /// Fields an archived thread's lean row also leaves out.
+#[cfg(test)]
 const ARCHIVED_LEAN: &[&str] = &["nativeId", "reportsToParent"];
 /// The shortest string shared inside a shared value.
 const SHARED_STRING: usize = 16;
 /// Values never shared: unique per row.
+#[cfg(test)]
 const UNSHARED: &[&str] = &["id", "nativeId", "title", "preview", "createdAt", "updatedAt"];
+
+fn is_pack_default(k: &str, v: &Value) -> bool {
+    match k {
+        "archived" | "fast" => *v == Value::Bool(false),
+        "children" | "peers" => v.as_u64() == Some(0),
+        "agents" => v.as_str() == Some("ask"),
+        "control" => v.as_str() == Some("free"),
+        _ => false,
+    }
+}
+
+fn is_unshared(k: &str) -> bool {
+    matches!(k, "id" | "nativeId" | "title" | "preview" | "createdAt" | "updatedAt")
+}
+
+fn is_inactive_lean(k: &str) -> bool {
+    matches!(k, "model" | "hold" | "artifacts")
+}
+
+fn is_archived_lean(k: &str) -> bool {
+    matches!(k, "nativeId" | "reportsToParent")
+}
+
+/// Writes `v`'s compact JSON into `buf` only when its encoded length could be at least 8 bytes.
+/// Returns `true` when `buf` holds the encoded bytes and `buf.len() >= 8`.
+fn write_shareable_key(v: &Value, buf: &mut Vec<u8>) -> bool {
+    match v {
+        Value::Null | Value::Bool(_) => false,
+        Value::Number(n) => {
+            if n.as_i64().is_some_and(|x| (-999_999..10_000_000).contains(&x)) {
+                return false;
+            }
+            buf.clear();
+            let _ = serde_json::to_writer(&mut *buf, v);
+            buf.len() >= 8
+        }
+        Value::String(s) => {
+            let plain = s.bytes().all(|b| b >= 0x20 && b != b'"' && b != b'\\');
+            if plain {
+                if s.len() < 6 {
+                    return false;
+                }
+                buf.clear();
+                buf.reserve(s.len() + 2);
+                buf.push(b'"');
+                buf.extend_from_slice(s.as_bytes());
+                buf.push(b'"');
+                true
+            } else {
+                buf.clear();
+                let _ = serde_json::to_writer(&mut *buf, v);
+                buf.len() >= 8
+            }
+        }
+        Value::Array(_) | Value::Object(_) => {
+            buf.clear();
+            let _ = serde_json::to_writer(&mut *buf, v);
+            buf.len() >= 8
+        }
+    }
+}
+
+fn pack_object_row(
+    index: usize,
+    fields: serde_json::Map<String, Value>,
+    active: bool,
+    archived: bool,
+    keys: &mut std::collections::HashMap<String, i64>,
+    shared: &mut std::collections::HashMap<Vec<u8>, i64>,
+    buf: &mut Vec<u8>,
+    out: &mut PackedRows,
+) {
+    let mut lean = false;
+    let mut packed = Vec::with_capacity(fields.len() * 2);
+    for (k, v) in fields {
+        if is_pack_default(&k, &v) {
+            continue;
+        }
+        let dropped = (!active && is_inactive_lean(&k)) || (archived && is_archived_lean(&k));
+        if dropped {
+            lean |= !matches!(&v, Value::String(s) if s.is_empty());
+            continue;
+        }
+        let ki = match keys.get(k.as_str()) {
+            Some(ki) => *ki,
+            None => {
+                let next = keys.len() as i64;
+                out.keys.push(k.clone());
+                keys.insert(k.clone(), next);
+                next
+            }
+        };
+        if !is_unshared(&k) && write_shareable_key(&v, buf) {
+            let si = match shared.get(buf.as_slice()) {
+                Some(si) => *si,
+                None => {
+                    let key_bytes = buf.clone();
+                    let deep = share_inside(&v, shared, &mut out.shared, buf);
+                    let si = out.shared.len() as i64;
+                    out.shared.push(deep);
+                    shared.insert(key_bytes, si);
+                    si
+                }
+            };
+            packed.push(Value::from(-ki - 1));
+            packed.push(Value::from(si));
+        } else {
+            packed.push(Value::from(ki));
+            packed.push(v);
+        }
+    }
+    if lean {
+        out.partial.push(u32::try_from(index).expect("row index fits the wire message"));
+    }
+    out.rows.push(packed);
+}
 
 /// Packs `rows` for a window. Lean rows are listed in `partial`.
 pub fn pack_rows(rows: &[crate::ThreadSummary]) -> PackedRows {
     use std::collections::HashMap;
-    let mut out = PackedRows::default();
-    let mut keys: HashMap<String, i64> = HashMap::new();
-    let mut shared: HashMap<String, i64> = HashMap::new();
-    let defaults: Vec<(&str, Value)> = PACK_DEFAULTS.iter().map(|(k, value)| (*k, value())).collect();
+    let mut out = PackedRows {
+        rows: Vec::with_capacity(rows.len()),
+        ..PackedRows::default()
+    };
+    let mut keys: HashMap<String, i64> = HashMap::with_capacity(32);
+    let mut shared: HashMap<Vec<u8>, i64> = HashMap::new();
+    let mut buf = Vec::with_capacity(256);
     for (i, row) in rows.iter().enumerate() {
         let Ok(Value::Object(fields)) = serde_json::to_value(row) else { continue };
         let active = row.turn_active == Some(true)
             || matches!(row.state, crate::ThreadState::Running | crate::ThreadState::NeedsAttention | crate::ThreadState::Waiting);
-        let mut lean = false;
-        let mut packed = Vec::with_capacity(fields.len() * 2);
-        for (k, v) in fields {
-            if defaults.iter().any(|(d, value)| *d == k && *value == v) {
-                continue;
-            }
-            let dropped = (!active && INACTIVE_LEAN.contains(&k.as_str())) || (row.archived && ARCHIVED_LEAN.contains(&k.as_str()));
-            if dropped {
-                lean |= v != Value::String(String::new());
-                continue;
-            }
-            let ki = match keys.get(k.as_str()) {
-                Some(ki) => *ki,
-                None => {
-                    let next = keys.len() as i64;
-                    out.keys.push(k.clone());
-                    keys.insert(k.clone(), next);
-                    next
-                }
-            };
-            // An unshared field's text is never needed: it is the largest part of a row.
-            let text = (!UNSHARED.contains(&k.as_str())).then(|| serde_json::to_string(&v).unwrap_or_default());
-            if let Some(text) = text.filter(|text| text.len() >= 8) {
-                let si = match shared.get(&text) {
-                    Some(si) => *si,
-                    None => {
-                        let deep = share_inside(&v, &mut shared, &mut out.shared);
-                        let si = out.shared.len() as i64;
-                        out.shared.push(deep);
-                        shared.insert(text, si);
-                        si
-                    }
-                };
-                packed.push(Value::from(-ki - 1));
-                packed.push(Value::from(si));
-            } else {
-                packed.push(Value::from(ki));
-                packed.push(v);
-            }
-        }
-        if lean {
-            out.partial.push(u32::try_from(i).expect("row index fits the wire message"));
-        }
-        out.rows.push(packed);
+        pack_object_row(i, fields, active, row.archived, &mut keys, &mut shared, &mut buf, &mut out);
+    }
+    out
+}
+
+/// Packs raw JSON-encoded `ThreadSummary` objects directly without an intermediate
+/// `ThreadSummary` deserialize/re-serialize round-trip.
+pub fn pack_raw_rows(raw_rows: &[String]) -> PackedRows {
+    use std::collections::HashMap;
+    let mut out = PackedRows {
+        rows: Vec::with_capacity(raw_rows.len()),
+        ..PackedRows::default()
+    };
+    let mut keys: HashMap<String, i64> = HashMap::with_capacity(32);
+    let mut shared: HashMap<Vec<u8>, i64> = HashMap::new();
+    let mut buf = Vec::with_capacity(256);
+    for (i, raw) in raw_rows.iter().enumerate() {
+        let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(raw) else { continue };
+        let active = fields.get("turnActive") == Some(&Value::Bool(true))
+            || matches!(
+                fields.get("state").and_then(Value::as_str),
+                Some("running" | "needsAttention" | "waiting")
+            );
+        let archived = fields.get("archived") == Some(&Value::Bool(true));
+        pack_object_row(i, fields, active, archived, &mut keys, &mut shared, &mut buf, &mut out);
     }
     out
 }
 
 /// `v` with its repeated objects and long strings replaced by references to `table`.
-fn share_inside(v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>) -> Value {
-    let share = |v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>| {
-        let text = serde_json::to_string(v).unwrap_or_default();
-        let next = table.len() as i64;
-        let i = *index.entry(text).or_insert_with(|| { table.push(v.clone()); next });
-        serde_json::json!({ "$": i })
+fn share_inside(
+    v: &Value,
+    index: &mut std::collections::HashMap<Vec<u8>, i64>,
+    table: &mut Vec<Value>,
+    buf: &mut Vec<u8>,
+) -> Value {
+    let share = |v: &Value, index: &mut std::collections::HashMap<Vec<u8>, i64>, table: &mut Vec<Value>, buf: &mut Vec<u8>| {
+        buf.clear();
+        let _ = serde_json::to_writer(&mut *buf, v);
+        let i = match index.get(buf.as_slice()) {
+            Some(&i) => i,
+            None => {
+                let next = table.len() as i64;
+                table.push(v.clone());
+                index.insert(buf.clone(), next);
+                next
+            }
+        };
+        let mut ref_obj = serde_json::Map::new();
+        ref_obj.insert("$".to_owned(), Value::from(i));
+        Value::Object(ref_obj)
     };
     match v {
         Value::Object(fields) => {
-            let text = serde_json::to_string(v).unwrap_or_default();
-            if let Some(i) = index.get(&text) {
-                return serde_json::json!({ "$": i });
+            buf.clear();
+            let _ = serde_json::to_writer(&mut *buf, v);
+            if let Some(&i) = index.get(buf.as_slice()) {
+                let mut ref_obj = serde_json::Map::new();
+                ref_obj.insert("$".to_owned(), Value::from(i));
+                return Value::Object(ref_obj);
             }
-            Value::Object(fields.iter().map(|(k, x)| (k.clone(), match x {
-                Value::String(s) if s.len() >= SHARED_STRING => share(x, index, table),
-                Value::Object(_) => share_inside(x, index, table),
-                _ => x.clone(),
-            })).collect())
+            let mut out = serde_json::Map::new();
+            for (k, x) in fields {
+                let val = match x {
+                    Value::String(s) if s.len() >= SHARED_STRING => share(x, index, table, buf),
+                    Value::Object(_) => share_inside(x, index, table, buf),
+                    _ => x.clone(),
+                };
+                out.insert(k.clone(), val);
+            }
+            Value::Object(out)
         }
         _ => v.clone(),
     }
@@ -965,10 +1149,18 @@ fn share_inside(v: &Value, index: &mut std::collections::HashMap<String, i64>, t
 /// entries before it).
 fn resolve(v: &Value, done: &[Value]) -> Option<Value> {
     match v {
-        Value::Object(fields) if fields.len() == 1 && fields.contains_key("$") => {
-            done.get(usize::try_from(fields["$"].as_u64()?).ok()?).cloned()
+        Value::Object(fields) => {
+            if fields.len() == 1
+                && let Some(idx) = fields.get("$")
+            {
+                return done.get(usize::try_from(idx.as_u64()?).ok()?).cloned();
+            }
+            let mut out = serde_json::Map::new();
+            for (k, x) in fields {
+                out.insert(k.clone(), resolve(x, done)?);
+            }
+            Some(Value::Object(out))
         }
-        Value::Object(fields) => fields.iter().map(|(k, x)| Some((k.clone(), resolve(x, done)?))).collect::<Option<_>>().map(Value::Object),
         _ => Some(v.clone()),
     }
 }
@@ -980,23 +1172,45 @@ pub fn unpack_rows(p: &PackedRows) -> Option<Vec<Value>> {
         let value = resolve(v, &shared)?;
         shared.push(value);
     }
-    p.rows.iter().map(|row| {
+    let key_default_bit: Vec<u8> = p
+        .keys
+        .iter()
+        .map(|k| match k.as_str() {
+            "archived" => 1 << 0,
+            "fast" => 1 << 1,
+            "children" => 1 << 2,
+            "peers" => 1 << 3,
+            "agents" => 1 << 4,
+            "control" => 1 << 5,
+            _ => 0,
+        })
+        .collect();
+    let mut out = Vec::with_capacity(p.rows.len());
+    for row in &p.rows {
         let mut fields = serde_json::Map::new();
+        let mut present: u8 = 0;
         for pair in row.chunks(2) {
             let [k, v] = pair else { return None };
             let k = k.as_i64()?;
-            let (key, value) = if k >= 0 {
-                (p.keys.get(usize::try_from(k).ok()?)?, v.clone())
+            let (ki, value) = if k >= 0 {
+                (usize::try_from(k).ok()?, v.clone())
             } else {
-                (p.keys.get(usize::try_from(-k - 1).ok()?)?, shared.get(usize::try_from(v.as_u64()?).ok()?)?.clone())
+                (usize::try_from(-k - 1).ok()?, shared.get(usize::try_from(v.as_u64()?).ok()?)?.clone())
             };
+            let key = p.keys.get(ki)?;
+            present |= key_default_bit[ki];
             fields.insert(key.clone(), value);
         }
-        for (k, value) in PACK_DEFAULTS {
-            fields.entry((*k).to_owned()).or_insert_with(value);
+        if present != 0b11_1111 {
+            for (bit, (k, value)) in PACK_DEFAULTS.iter().enumerate() {
+                if (present & (1 << bit)) == 0 {
+                    fields.insert((*k).to_owned(), value());
+                }
+            }
         }
-        Some(Value::Object(fields))
-    }).collect()
+        out.push(Value::Object(fields));
+    }
+    Some(out)
 }
 
 /// A thread on a target.
@@ -2058,7 +2272,8 @@ mod index_patch_tests {
         use std::collections::HashMap;
         let mut out = PackedRows::default();
         let mut keys: HashMap<String, i64> = HashMap::new();
-        let mut shared: HashMap<String, i64> = HashMap::new();
+        let mut shared: HashMap<Vec<u8>, i64> = HashMap::new();
+        let mut buf = Vec::new();
         for (i, row) in rows.iter().enumerate() {
             let Ok(Value::Object(fields)) = serde_json::to_value(row) else { continue };
             let active = row.turn_active == Some(true)
@@ -2076,12 +2291,12 @@ mod index_patch_tests {
                 }
                 let next = keys.len() as i64;
                 let ki = *keys.entry(k.clone()).or_insert_with(|| { out.keys.push(k.clone()); next });
-                let text = serde_json::to_string(&v).unwrap_or_default();
+                let text = serde_json::to_vec(&v).unwrap_or_default();
                 if text.len() >= 8 && !UNSHARED.contains(&k.as_str()) {
                     let si = match shared.get(&text) {
                         Some(si) => *si,
                         None => {
-                            let deep = share_inside(&v, &mut shared, &mut out.shared);
+                            let deep = share_inside(&v, &mut shared, &mut out.shared, &mut buf);
                             let si = out.shared.len() as i64;
                             out.shared.push(deep);
                             shared.insert(text, si);
@@ -2142,6 +2357,8 @@ mod index_patch_tests {
         let reference = pack_rows_reference(&rows);
         assert_eq!(packed, reference);
         assert_eq!(serde_json::to_vec(&packed).unwrap(), serde_json::to_vec(&reference).unwrap());
+        let raw: Vec<String> = rows.iter().map(|r| serde_json::to_string(r).unwrap()).collect();
+        assert_eq!(pack_raw_rows(&raw), packed);
         assert!(!packed.partial.is_empty() && !packed.shared.is_empty());
     }
 }

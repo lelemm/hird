@@ -24,6 +24,8 @@
 
 pub mod apply;
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -35,6 +37,8 @@ use hird_protocol::{
     DiscoveryCaps, Epoch, Item, ItemBody, JournalPosition, Project, ProviderDescriptor, Seq, SyncToken, TargetFacts, TargetId, ThreadEvent,
     ThreadEventParams, ThreadId, ThreadState, ThreadSummary,
 };
+
+use crate::find::{FindParams, RankedHit, TargetSearchIndex};
 
 pub use apply::LiveState;
 
@@ -165,6 +169,27 @@ pub enum Fault {
     BeforePosition,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct PackedPageKey {
+    target: TargetId,
+    after: Option<(String, String)>,
+    max_bytes: usize,
+}
+
+/// A pre-packed, pre-serialized page of cached thread summaries for `packedIndex` listings.
+#[derive(Debug)]
+pub(crate) struct CachedPackedPage {
+    /// Pre-serialized compact JSON for the `packed` member (`attach::PackedRows`).
+    pub(crate) packed_json: Vec<u8>,
+    /// The `(updatedAt, id)` of the last row on this page, if any.
+    pub(crate) last: Option<(String, String)>,
+    /// Whether more rows follow this page.
+    pub(crate) more: bool,
+}
+
+/// Cap cached packed pages so memory stays bounded.
+const MAX_PACKED_PAGES: usize = 128;
+
 /// The cache. See the module docs.
 #[derive(Debug)]
 pub struct Cache {
@@ -172,6 +197,9 @@ pub struct Cache {
     path: PathBuf,
     fault: Option<Fault>,
     load: Arc<Mutex<CacheLoad>>,
+    writable: bool,
+    search_index: RefCell<Option<HashMap<TargetId, TargetSearchIndex>>>,
+    packed_pages: RefCell<HashMap<PackedPageKey, Arc<CachedPackedPage>>>,
 }
 
 #[derive(Debug, Default)]
@@ -246,6 +274,8 @@ impl Cache {
         crate::paths::make_private_file(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "cache_size", -16_000)?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table'", [], |r| r.get(0))?;
@@ -265,7 +295,15 @@ impl Cache {
         conn.execute_batch(UPDATE_INDEX)?;
         // Every write of a thread's events and index rows reuses its statements.
         conn.set_prepared_statement_cache_capacity(64);
-        Ok(Some(Self { conn, path: path.to_owned(), fault: None, load: Default::default() }))
+        Ok(Some(Self {
+            conn,
+            path: path.to_owned(),
+            fault: None,
+            load: Default::default(),
+            writable: true,
+            search_index: RefCell::new(None),
+            packed_pages: RefCell::new(HashMap::new()),
+        }))
     }
 
     /// Opens the cache read-only (the window). Fails if the file is missing or has another
@@ -277,7 +315,15 @@ impl Cache {
         if version != CACHE_SCHEMA {
             return Err(CacheError::Sql(rusqlite::Error::InvalidQuery));
         }
-        Ok(Self { conn, path: path.to_owned(), fault: None, load: Default::default() })
+        Ok(Self {
+            conn,
+            path: path.to_owned(),
+            fault: None,
+            load: Default::default(),
+            writable: false,
+            search_index: RefCell::new(None),
+            packed_pages: RefCell::new(HashMap::new()),
+        })
     }
 
     /// The file.
@@ -431,25 +477,57 @@ impl Cache {
         if full_first_page {
             tx.prepare_cached("DELETE FROM threads WHERE target_id = ?1")?.execute(params![target.as_str()])?;
         }
-        for summary in changed {
-            tx.prepare_cached("INSERT OR REPLACE INTO threads (target_id, thread_id, state, updated_at, summary) VALUES (?1, ?2, ?3, ?4, ?5)")?.execute(params![
+        if !changed.is_empty() {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR REPLACE INTO threads (target_id, thread_id, state, updated_at, summary) VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for summary in changed {
+                stmt.execute(params![
                     target.as_str(),
                     summary.id.as_str(),
                     summary.state.as_str(),
                     summary.updated_at.as_str(),
                     serde_json::to_string(summary)?
-                ],
-            )?;
+                ])?;
+            }
         }
-        for id in removed {
-            tx.prepare_cached("DELETE FROM threads WHERE target_id = ?1 AND thread_id = ?2")?.execute(params![target.as_str(), id.as_str()])?;
-            tx.prepare_cached("DELETE FROM items WHERE target_id = ?1 AND thread_id = ?2")?.execute(params![target.as_str(), id.as_str()])?;
-            tx.prepare_cached("DELETE FROM thread_positions WHERE target_id = ?1 AND thread_id = ?2")?.execute(params![target.as_str(), id.as_str()],
-            )?;
+        if !removed.is_empty() {
+            let mut del_threads = tx.prepare_cached("DELETE FROM threads WHERE target_id = ?1 AND thread_id = ?2")?;
+            let mut del_items = tx.prepare_cached("DELETE FROM items WHERE target_id = ?1 AND thread_id = ?2")?;
+            let mut del_pos = tx.prepare_cached("DELETE FROM thread_positions WHERE target_id = ?1 AND thread_id = ?2")?;
+            for id in removed {
+                del_threads.execute(params![target.as_str(), id.as_str()])?;
+                del_items.execute(params![target.as_str(), id.as_str()])?;
+                del_pos.execute(params![target.as_str(), id.as_str()])?;
+            }
         }
         tx.prepare_cached("INSERT OR REPLACE INTO sync_tokens (target_id, token) VALUES (?1, ?2)")?.execute(params![target.as_str(), token.as_str()],
         )?;
         tx.commit()?;
+        // Invalidate cached packed pages for this target and update the search index if built.
+        if full_first_page || !changed.is_empty() || !removed.is_empty() {
+            self.packed_pages.borrow_mut().retain(|k, _| &k.target != target);
+            if let Some(indexes) = self.search_index.borrow_mut().as_mut() {
+                if full_first_page {
+                    indexes.remove(target);
+                }
+                if !changed.is_empty() || !removed.is_empty() {
+                    let idx = indexes.entry(target.clone()).or_default();
+                    for summary in changed {
+                        idx.upsert(
+                            summary.id.clone(),
+                            summary.native_id.clone(),
+                            summary.state.as_str().to_owned(),
+                            summary.updated_at.as_str().to_owned(),
+                            &summary.title,
+                        );
+                    }
+                    for id in removed {
+                        idx.remove(id);
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -487,6 +565,10 @@ impl Cache {
             tx.execute(&format!("DELETE FROM {table} WHERE target_id = ?1"), params![target.as_str()])?;
         }
         tx.commit()?;
+        self.packed_pages.borrow_mut().retain(|k, _| &k.target != target);
+        if let Some(indexes) = self.search_index.borrow_mut().as_mut() {
+            indexes.remove(target);
+        }
         Ok(())
     }
 
@@ -497,6 +579,8 @@ impl Cache {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
         tx.commit()?;
+        self.packed_pages.borrow_mut().clear();
+        *self.search_index.borrow_mut() = None;
         Ok(())
     }
 
@@ -726,15 +810,169 @@ impl Cache {
         let mut out = Vec::new();
         let mut bytes = 0;
         while let Some(row) = rows.next()? {
-            let summary: ThreadSummary = serde_json::from_str(row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?)?;
-            let size = serde_json::to_vec(&summary).map_or(0, |v| v.len());
+            let raw = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+            let size = raw.len();
             if !out.is_empty() && bytes + size > max_bytes {
                 return Ok((out, true));
             }
+            let summary: ThreadSummary = serde_json::from_str(raw)?;
             bytes += size;
             out.push(summary);
         }
         Ok((out, false))
+    }
+
+    /// One pre-packed page of a target's cached index, avoiding intermediate `ThreadSummary`
+    /// decode/re-encode and caching the serialized `PackedRows` bytes across windows until the
+    /// target's index changes.
+    pub(crate) fn packed_page(
+        &self,
+        target: &TargetId,
+        after: Option<(&str, &str)>,
+        max_bytes: usize,
+    ) -> Result<Arc<CachedPackedPage>, CacheError> {
+        let key = PackedPageKey {
+            target: target.clone(),
+            after: after.map(|(u, i)| (u.to_owned(), i.to_owned())),
+            max_bytes,
+        };
+        if self.writable
+            && let Some(hit) = self.packed_pages.borrow().get(&key)
+        {
+            return Ok(hit.clone());
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT updated_at, thread_id, summary FROM threads INDEXED BY threads_by_update WHERE target_id = ?1
+             AND (?2 IS NULL OR updated_at < ?2 OR (updated_at = ?2 AND thread_id > ?3))
+             ORDER BY updated_at DESC, thread_id ASC",
+        )?;
+        let (updated, id) = after.unzip();
+        let mut rows = stmt.query(params![target.as_str(), updated, id])?;
+        let mut raws = Vec::new();
+        let mut last: Option<(String, String)> = None;
+        let mut bytes = 0usize;
+        let mut more = false;
+        while let Some(row) = rows.next()? {
+            let raw = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
+            let size = raw.len();
+            if !raws.is_empty() && bytes + size > max_bytes {
+                more = true;
+                break;
+            }
+            bytes += size;
+            let u = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+            let tid = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+            last = Some((u.to_owned(), tid.to_owned()));
+            raws.push(raw.to_owned());
+        }
+        let packed = hird_protocol::attach::pack_raw_rows(&raws);
+        let packed_json = serde_json::to_vec(&packed)?;
+        let page = Arc::new(CachedPackedPage { packed_json, last, more });
+        if self.writable {
+            let mut cache = self.packed_pages.borrow_mut();
+            if cache.len() >= MAX_PACKED_PAGES {
+                cache.clear();
+            }
+            cache.insert(key, page.clone());
+        }
+        Ok(page)
+    }
+
+    /// Ensures the in-memory search index is loaded from SQLite (for writable hub caches).
+    fn ensure_search_index(&self) -> Result<(), CacheError> {
+        if self.search_index.borrow().is_some() {
+            return Ok(());
+        }
+        #[derive(serde::Deserialize)]
+        struct Lite<'a> {
+            #[serde(borrow, default, rename = "nativeId")]
+            native_id: Option<std::borrow::Cow<'a, str>>,
+            #[serde(borrow, default)]
+            title: std::borrow::Cow<'a, str>,
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT target_id, thread_id, state, updated_at, summary FROM threads ORDER BY updated_at DESC",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut indexes: HashMap<TargetId, TargetSearchIndex> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let text = |i| row.get_ref(i).and_then(|v| v.as_str().map_err(rusqlite::Error::from));
+            let target = TargetId::new(text(0)?);
+            let thread_id = ThreadId::new(text(1)?);
+            let state = text(2)?.to_owned();
+            let updated_at = text(3)?.to_owned();
+            let lite: Lite<'_> = serde_json::from_str(text(4)?)?;
+            indexes.entry(target).or_default().upsert(
+                thread_id,
+                lite.native_id.map(std::borrow::Cow::into_owned),
+                state,
+                updated_at,
+                &lite.title,
+            );
+        }
+        *self.search_index.borrow_mut() = Some(indexes);
+        Ok(())
+    }
+
+    /// Searches `targets` using the in-memory inverted index and hydrates full `ThreadSummary`
+    /// rows from SQLite ONLY for the page to return.
+    pub(crate) fn search_threads(
+        &self,
+        targets: &[TargetId],
+        params: &FindParams,
+        cursor_rows: Option<&[(TargetId, ThreadId)]>,
+    ) -> Result<(Vec<RankedHit>, bool, HashMap<(TargetId, ThreadId), ThreadSummary>), CacheError> {
+        if let Some(keys) = cursor_rows {
+            let mut summaries = HashMap::with_capacity(keys.len());
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT summary FROM threads WHERE target_id = ?1 AND thread_id = ?2",
+            )?;
+            for (target, thread) in keys {
+                if let Some(raw) = stmt
+                    .query_row(params![target.as_str(), thread.as_str()], |r| r.get::<_, String>(0))
+                    .optional()?
+                {
+                    summaries.insert((target.clone(), thread.clone()), serde_json::from_str(&raw)?);
+                }
+            }
+            return Ok((Vec::new(), false, summaries));
+        }
+        self.ensure_search_index()?;
+        let guard = self.search_index.borrow();
+        let indexes = guard.as_ref().expect("search index populated");
+        let refs: Vec<(&TargetId, &TargetSearchIndex)> = targets
+            .iter()
+            .filter_map(|t| indexes.get(t).map(|idx| (t, idx)))
+            .collect();
+        let (hits, ambiguous) = crate::find::search_indexes(&refs, params);
+        drop(guard);
+        let page_size = params.limit.map_or(crate::find::PAGE_MAX, |l| (l as usize).clamp(1, crate::find::PAGE_MAX));
+        let mut summaries = HashMap::with_capacity(page_size.min(hits.len()));
+        if !hits.is_empty() {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT summary FROM threads WHERE target_id = ?1 AND thread_id = ?2",
+            )?;
+            for (target, thread, ..) in hits.iter().take(page_size) {
+                if let Some(raw) = stmt
+                    .query_row(params![target.as_str(), thread.as_str()], |r| r.get::<_, String>(0))
+                    .optional()?
+                {
+                    summaries.insert((target.clone(), thread.clone()), serde_json::from_str(&raw)?);
+                }
+            }
+        }
+        Ok((hits, ambiguous, summaries))
+    }
+
+    /// Count of cached threads per state for one target (avoids decoding full summaries).
+    pub(crate) fn thread_state_counts(&self, target: &TargetId) -> Result<Vec<(ThreadState, usize)>, CacheError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT state, COUNT(*) FROM threads WHERE target_id = ?1 GROUP BY state",
+        )?;
+        let rows = stmt.query_map(params![target.as_str()], |r| {
+            Ok((ThreadState::from_wire(&r.get::<_, String>(0)?), usize::try_from(r.get::<_, i64>(1)?).unwrap_or(0)))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The target's cached summaries that `keep` wants, in [`Cache::threads`]'s order. `keep`

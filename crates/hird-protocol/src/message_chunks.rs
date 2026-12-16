@@ -11,6 +11,33 @@ const CHUNK: usize = 16 * 1024;
 const MAX_MESSAGE: usize = 32 * 1024 * 1024;
 const LANES: usize = 2;
 
+/// Encodes one logical message directly into `out`, keeping its fragments in the same FIFO lane.
+pub fn encode_into(payload: &[u8], lane: Option<u8>, out: &mut Vec<u8>) -> Result<(), FrameError> {
+    if payload.len() <= frame::MAX_MESSAGE_PAYLOAD || lane.is_none() {
+        return frame::encode_message_frame(payload, out);
+    }
+    if payload.len() > MAX_MESSAGE {
+        return Err(FrameError::Oversize {
+            len: payload.len(),
+            max: MAX_MESSAGE,
+        });
+    }
+    let lane = lane
+        .filter(|lane| usize::from(*lane) < LANES)
+        .ok_or(FrameError::InvalidMessageFragment)?;
+    let total = u32::try_from(payload.len()).map_err(|_| FrameError::InvalidMessageFragment)?.to_le_bytes();
+    let mut chunk_buf = Vec::with_capacity(HEADER + CHUNK);
+    for (index, part) in payload.chunks(CHUNK).enumerate() {
+        chunk_buf.clear();
+        chunk_buf.push(lane);
+        chunk_buf.extend_from_slice(&total);
+        chunk_buf.extend_from_slice(&u32::try_from(index * CHUNK).map_err(|_| FrameError::InvalidMessageFragment)?.to_le_bytes());
+        chunk_buf.extend_from_slice(part);
+        frame::encode_data_frame(STREAM, &chunk_buf, out)?;
+    }
+    Ok(())
+}
+
 /// Encodes one logical message, keeping its fragments in the same FIFO lane.
 pub fn encode(payload: &[u8], lane: Option<u8>) -> Result<Vec<Vec<u8>>, FrameError> {
     if payload.len() <= frame::MAX_MESSAGE_PAYLOAD || lane.is_none() {
@@ -128,7 +155,7 @@ impl Decoder {
         }
         let partial = slot.get_or_insert_with(|| Partial {
             total,
-            payload: Vec::new(),
+            payload: Vec::with_capacity(total.min(2 * 1024 * 1024)),
         });
         if partial.total != total || partial.payload.len() != offset {
             return Err(FrameError::InvalidMessageFragment);

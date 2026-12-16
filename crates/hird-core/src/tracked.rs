@@ -17,18 +17,36 @@ pub struct Tracked<T> {
     /// another (a new client) never matches the old one's revision.
     epoch: u64,
     revision: u64,
+    /// Moves on every mutable borrow *except* [`Self::mutate_non_sidebar`], which only edits
+    /// fields the sidebar, attention map, and related-agent caches never read (e.g. composer
+    /// drafts while typing).
+    sidebar_revision: u64,
 }
 
 impl<T> Tracked<T> {
     pub fn new(value: T) -> Self {
         static EPOCHS: AtomicU64 = AtomicU64::new(0);
-        Self { value, epoch: EPOCHS.fetch_add(1, Ordering::Relaxed), revision: 0 }
+        Self { value, epoch: EPOCHS.fetch_add(1, Ordering::Relaxed), revision: 0, sidebar_revision: 0 }
     }
 
     /// Moves whenever the value may have changed since it was last read; never repeats for
     /// another `Tracked` in the process.
     pub fn revision(&self) -> (u64, u64) {
         (self.epoch, self.revision)
+    }
+
+    /// Moves whenever any field read by the sidebar, attention map, or agent panels may have
+    /// changed; stays steady across pure composer draft edits.
+    pub fn sidebar_revision(&self) -> (u64, u64) {
+        (self.epoch, self.sidebar_revision)
+    }
+
+    /// Mutates fields that the sidebar, attention map, and related-agent projections never read
+    /// (such as composer draft text while typing). Still bumps [`Self::revision`] so caches keyed
+    /// on the full revision observe the change.
+    pub fn mutate_non_sidebar<R>(&mut self, f: impl FnOnce(&mut T) -> R) -> R {
+        self.revision = self.revision.wrapping_add(1);
+        f(&mut self.value)
     }
 }
 
@@ -49,6 +67,7 @@ impl<T> Deref for Tracked<T> {
 impl<T> DerefMut for Tracked<T> {
     fn deref_mut(&mut self) -> &mut T {
         self.revision = self.revision.wrapping_add(1);
+        self.sidebar_revision = self.sidebar_revision.wrapping_add(1);
         &mut self.value
     }
 }

@@ -22,7 +22,7 @@ pub fn is_worker(summary: &ThreadSummary) -> bool {
 
 /// Whether the user kept this worker in the ordinary thread list.
 pub fn kept(state: &AppState, key: &ThreadKey) -> bool {
-    state.view.get(key).is_some_and(|view| view.kept_as_thread)
+    !state.view.is_empty() && state.view.get(key).is_some_and(|view| view.kept_as_thread)
 }
 
 /// A worker whose original parent is currently unavailable, regardless of Keep.
@@ -81,7 +81,10 @@ impl Ancestry {
 /// Resolve each distinct parent address once per sidebar projection. Linked workers
 /// in a large sibling set share a cache hit and never start their own ancestry walk.
 #[derive(Default)]
-pub(crate) struct Ancestors<'a>(HashMap<&'a Address, (Parent, Ancestry)>);
+pub(crate) struct Ancestors<'a> {
+    map: HashMap<&'a Address, (Parent, Ancestry)>,
+    last: Option<(&'a Address, (Parent, Ancestry))>,
+}
 
 impl<'a> Ancestors<'a> {
     pub(crate) fn of(
@@ -89,27 +92,34 @@ impl<'a> Ancestors<'a> {
         state: &'a AppState,
         worker: &'a ThreadSummary,
     ) -> (Option<Parent>, Ancestry) {
-        let Some(mut address) = worker.spawned_by.as_ref() else {
+        let Some(orig) = worker.spawned_by.as_ref() else {
             return if worker.subagent.is_some() {
                 (Some(Parent::Unavailable), Ancestry::Unavailable)
             } else {
                 (None, Ancestry::Linked)
             };
         };
-        if let Some(&(parent, ancestry)) = self.0.get(address) {
+        if let Some((last_addr, (parent, ancestry))) = self.last
+            && last_addr == orig
+        {
             return (Some(parent), ancestry);
         }
+        if let Some(&(parent, ancestry)) = self.map.get(orig) {
+            self.last = Some((orig, (parent, ancestry)));
+            return (Some(parent), ancestry);
+        }
+        let mut address = orig;
         let mut path = Vec::new();
         let mut visited = HashSet::new();
         let (mut parent, mut ancestry) = loop {
-            if let Some(&cached) = self.0.get(address) {
+            if let Some(&cached) = self.map.get(address) {
                 break cached;
             }
             let (parent, summary) = indexed_parent(state, address);
             if parent == Parent::Active && !state.view.is_empty()
                 && ThreadKey::from_address(address).is_some_and(|key| kept(state, &key))
             {
-                self.0.insert(address, (parent, Ancestry::Linked));
+                self.map.insert(address, (parent, Ancestry::Linked));
                 break (parent, Ancestry::Linked);
             }
             if parent != Parent::Archived
@@ -125,14 +135,15 @@ impl<'a> Ancestors<'a> {
                 _ => Ancestry::Unavailable,
             };
             let ancestry = tail.through(parent);
-            self.0.insert(address, (parent, ancestry));
+            self.map.insert(address, (parent, ancestry));
             break (parent, ancestry);
         };
         for (edge, immediate) in path.into_iter().rev() {
             parent = immediate;
             ancestry = ancestry.through(parent);
-            self.0.insert(edge, (parent, ancestry));
+            self.map.insert(edge, (parent, ancestry));
         }
+        self.last = Some((orig, (parent, ancestry)));
         (Some(parent), ancestry)
     }
 }

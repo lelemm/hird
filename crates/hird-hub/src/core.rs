@@ -193,13 +193,33 @@ pub(crate) enum CoreEvent {
     ProjectIconsRemoved { snapshot: attach::HubProjectIconListResult, receipts: Vec<(TargetId,MessageId,Receipt)>, in_flight:u64 },
     /// Undelivered-message notices to hand to their senders' targets now.
     Notices { deliveries: Vec<(TargetId, MeshMessage)>, in_flight: u64 },
-    /// The cached index of every target, for `hub/threads/find`.
-    FindReady { client: ClientKey, id: RpcId, params: FindParams, threads: Vec<(TargetId, hird_protocol::ThreadSummary)> },
+    /// Pre-encoded reply frames (e.g. a packed listing page) ready to queue for `client`.
+    PreencodedReply { client: ClientKey, kind: std::borrow::Cow<'static, str>, frames: Arc<[u8]> },
+    /// The cached index of every target, searched for `hub/threads/find`.
+    FindReady {
+        client: ClientKey,
+        id: RpcId,
+        params: FindParams,
+        hits: Vec<crate::find::RankedHit>,
+        ambiguous: bool,
+        summaries: HashMap<(TargetId, ThreadId), hird_protocol::ThreadSummary>,
+    },
     TextDeadline(u64),
     TextReady { reply: text_search::Reply, result: Value },
     /// The cached index of every target, for an agent's `findThreads` / `listTargets`.
     MeshIndexError { source: TargetId, generation: u64, peer_id: RpcId, detail: String },
-    MeshIndexReady { source: TargetId, generation: u64, peer_id: RpcId, query: hird_protocol::MeshQuery, threads: Vec<(TargetId, hird_protocol::ThreadSummary)>, labels: Vec<(TargetId, crate::mesh::TargetLabels)>, unanswered: Vec<TargetId> },
+    MeshIndexReady {
+        source: TargetId,
+        generation: u64,
+        peer_id: RpcId,
+        query: hird_protocol::MeshQuery,
+        hits: Vec<crate::find::RankedHit>,
+        ambiguous: bool,
+        summaries: HashMap<(TargetId, ThreadId), hird_protocol::ThreadSummary>,
+        states: Vec<(TargetId, ThreadState)>,
+        labels: Vec<(TargetId, crate::mesh::TargetLabels)>,
+        unanswered: Vec<TargetId>,
+    },
     /// The relay changed; how much is still in flight.
     InFlight(u64),
     /// A bounded batch of eligible PR-monitor candidates.
@@ -221,8 +241,8 @@ pub(crate) enum CoreEvent {
     RebuildFailed { target: TargetId, thread: ThreadId, serial: u64, error: String },
     /// A commit of the subscription `serial` failed.
     CommitFailed { key: Key, serial: Option<u64>, error: String },
-    /// A target's `thread/updated` is in the cache (P619: coalesced, patched, by visibility).
-    IndexUpdated { target: TargetId, thread: ThreadSummary, token: SyncToken },
+    /// A target's `thread/updated` batch is in the cache (P619: coalesced, patched, by visibility).
+    IndexUpdatedBatch { target: TargetId, updates: Vec<(ThreadSummary, SyncToken)> },
     /// A target's `thread/removed` is in the cache.
     IndexRemoved { target: TargetId, removed: ThreadRemovedParams },
     /// The hub's own sync of a target is in the cache; foreground windows sync too.
@@ -704,6 +724,9 @@ pub(crate) struct Core {
     /// Each target's instances whose last scan was incomplete, from the hub's own sync.
     stale_instances: HashMap<TargetId, Vec<hird_protocol::InstanceId>>,
     batch: BTreeMap<Key, Vec<ThreadEventParams>>,
+    /// Per-target `thread/updated` notifications accumulated during one receive burst, committed
+    /// in a single SQLite transaction.
+    index_batch: BTreeMap<TargetId, Vec<(ThreadSummary, SyncToken)>>,
     in_flight: u64,
     supervisors: Arc<AtomicU64>,
     serials: u64,
@@ -879,6 +902,7 @@ impl Core {
             activity: Default::default(),
             stale_instances: HashMap::new(),
             batch: BTreeMap::new(),
+            index_batch: BTreeMap::new(),
             in_flight: loaded.in_flight,
             supervisors: Arc::new(AtomicU64::new(0)),
             serials: 0,
@@ -1135,7 +1159,16 @@ impl Core {
             }
             CoreEvent::Broadcast(message) => self.broadcast(&message),
             CoreEvent::Activity(result) => self.activity_ready(result),
-            CoreEvent::IndexUpdated { target, thread, token } => self.index_updated(target, thread, token),
+            CoreEvent::PreencodedReply { client, kind, frames } => {
+                if let Some(c) = self.clients.get(&client) {
+                    let _ = c.tx.send_preencoded(kind, frames);
+                }
+            }
+            CoreEvent::IndexUpdatedBatch { target, updates } => {
+                for (thread, token) in updates {
+                    self.index_updated(target.clone(), thread, token);
+                }
+            }
             CoreEvent::IndexRemoved { target, removed } => self.index_removed(target, removed),
             CoreEvent::IndexChanged(target) => {
                 let message = Message::notification(ext::names::INDEX_CHANGED, json!({ "target": target }));
@@ -1184,14 +1217,16 @@ impl Core {
                     self.deliver(&dest, message);
                 }
             }
-            CoreEvent::FindReady { client, id, params, threads } => self.on_find_ready(client, id, &params, &threads),
+            CoreEvent::FindReady { client, id, params, hits, ambiguous, summaries } => {
+                self.on_find_ready(client, id, &params, hits, ambiguous, &summaries);
+            }
             CoreEvent::TextDeadline(serial) => self.text_deadline(serial),
             CoreEvent::TextReady { reply, result } => self.reply_text(reply, Ok(result)),
             CoreEvent::MeshIndexError { source, generation, peer_id, detail } => {
                 self.respond_peer(&source, generation, peer_id, names::MESH_QUERY, Err(err(ErrorCode::InternalError, detail)));
             }
-            CoreEvent::MeshIndexReady { source, generation, peer_id, query, threads, labels, unanswered } => {
-                self.on_mesh_index(&source, generation, peer_id, &query, &threads, &labels, unanswered);
+            CoreEvent::MeshIndexReady { source, generation, peer_id, query, hits, ambiguous, summaries, states, labels, unanswered } => {
+                self.on_mesh_index(&source, generation, peer_id, &query, hits, ambiguous, &summaries, &states, &labels, unanswered);
             }
             CoreEvent::PendingModes(target, generation, changes) => {
                 let conn = self.targets.get_mut(&target).and_then(|t| t.conn.as_mut());
@@ -3499,6 +3534,7 @@ impl Core {
         }
         self.index_synced(id, &result.changed, &result.removed);
         self.stale_instances.insert(id.clone(), result.stale_instances.clone());
+        self.flush_index_batch(id);
         let target = id.clone();
         self.worker.submit(move |s| match s.cache.apply_index(&target, &result.changed, &result.removed, &result.token, first_full) {
             Ok(()) => Some(CoreEvent::IndexChanged(target)),
@@ -3513,11 +3549,7 @@ impl Core {
             Inbound::ThreadUpdated { thread, token } => {
                 self.note_state(id, &thread);
                 self.tokens.insert(id.clone(), token.clone());
-                let target = id.clone();
-                self.worker.submit(move |s| match s.cache.apply_index(&target, std::slice::from_ref(&thread), &[], &token, false) {
-                    Ok(()) => Some(CoreEvent::IndexUpdated { target, thread, token }),
-                    Err(e) => Some(CoreEvent::StoreError(e.to_string())),
-                });
+                self.index_batch.entry(id.clone()).or_default().push((thread, token));
             }
             Inbound::ThreadPatchMissed { thread_id, token } => {
                 log(format!("{id}: a summary patch of {thread_id} did not apply; reading the thread again"));
@@ -3526,6 +3558,7 @@ impl Core {
                 self.flush(id);
             }
             Inbound::ThreadRemoved(p) => {
+                self.flush_index_batch(id);
                 let key = (id.clone(), p.thread_id.clone());
                 if let Some(legacy) = self.targets.get_mut(id).and_then(|target| target.conn.as_mut()).and_then(|conn| conn.legacy_retention.as_mut()) {
                     legacy.threads.remove(&p.thread_id);
@@ -3915,10 +3948,40 @@ impl Core {
         self.submit_commit(key.clone(), events);
     }
 
+    fn flush_index_batch(&mut self, target: &TargetId) {
+        let Some(updates) = self.index_batch.remove(target) else { return };
+        if updates.is_empty() {
+            return;
+        }
+        let target = target.clone();
+        self.worker.submit(move |s| {
+            let changed: Vec<ThreadSummary> = updates.iter().map(|(t, _)| t.clone()).collect();
+            let last_token = updates.last().map(|(_, tok)| tok.clone()).unwrap_or_default();
+            match s.cache.apply_index(&target, &changed, &[], &last_token, false) {
+                Ok(()) => Some(CoreEvent::IndexUpdatedBatch { target, updates }),
+                Err(e) => Some(CoreEvent::StoreError(e.to_string())),
+            }
+        });
+    }
+
     fn flush_batches(&mut self) {
         let batch = std::mem::take(&mut self.batch);
         for (key, events) in batch {
             self.submit_commit(key, events);
+        }
+        let index_batch = std::mem::take(&mut self.index_batch);
+        for (target, updates) in index_batch {
+            if updates.is_empty() {
+                continue;
+            }
+            self.worker.submit(move |s| {
+                let changed: Vec<ThreadSummary> = updates.iter().map(|(t, _)| t.clone()).collect();
+                let last_token = updates.last().map(|(_, tok)| tok.clone()).unwrap_or_default();
+                match s.cache.apply_index(&target, &changed, &[], &last_token, false) {
+                    Ok(()) => Some(CoreEvent::IndexUpdatedBatch { target, updates }),
+                    Err(e) => Some(CoreEvent::StoreError(e.to_string())),
+                }
+            });
         }
     }
 
@@ -3967,10 +4030,22 @@ impl Core {
                 _ => direct.push(*client),
             }
         }
-        for event in &events {
-            let message = Self::routed_notification(target, names::THREAD_EVENT, to_value(event));
-            for client in &direct {
-                self.send_to(*client, message.clone());
+        if !direct.is_empty() {
+            for event in &events {
+                if let Ok(frames) = attach::encode_routed_notification_frames(target, names::THREAD_EVENT, event, Some(0)) {
+                    let frames: Arc<[u8]> = Arc::from(frames);
+                    let kind = hird_protocol::wire_stats::thread_event_key(&event.event);
+                    for client in &direct {
+                        if let Some(c) = self.clients.get(client) {
+                            let _ = c.tx.send_preencoded(kind.clone(), frames.clone());
+                        }
+                    }
+                } else {
+                    let message = Self::routed_notification(target, names::THREAD_EVENT, to_value(event));
+                    for client in &direct {
+                        self.send_to(*client, message.clone());
+                    }
+                }
             }
         }
         for client in held {
@@ -4820,50 +4895,75 @@ impl Core {
             .map(|d| (d.id.clone(), Some(d.name.clone()), self.targets.get(&d.id).is_some_and(|t| t.conn.as_ref().is_some_and(|c| c.ready))))
             .collect();
         let source = source.clone();
-        // A search reads only the rows it can return; a target listing counts every state.
-        let wanted = match &query {
-            hird_protocol::MeshQuery::FindThreads(q) => Some(crate::find::Wanted::new(&crate::mesh::find_params(q), &self.finder, Instant::now())),
+        // A search uses the in-memory index and loads only the page's summaries; a target listing
+        // aggregates state counts in SQLite without decoding summaries.
+        let now = Instant::now();
+        let find_req = match &query {
+            hird_protocol::MeshQuery::FindThreads(q) => {
+                let params = crate::mesh::find_params(q);
+                let cursor_rows = params.cursor.as_ref().map(|_| self.finder.cursor_rows(&params, now));
+                Some((params, cursor_rows))
+            }
             _ => None,
         };
         self.worker.submit(move |s| {
-            let mut threads = Vec::new();
             let mut labels = Vec::new();
             let mut unanswered = Vec::new();
+            let mut states = Vec::new();
+            let mut search_targets = Vec::new();
             for (t, name, reachable) in &targets {
                 if matches!(&query, hird_protocol::MeshQuery::FindThreads(q) if q.only_target.as_ref().is_some_and(|only| only != t)) {
                     continue;
                 }
-                if matches!(query, hird_protocol::MeshQuery::FindThreads(_)) && !reachable {
-                    unanswered.push(t.clone());
-                }
-                let list = match &wanted {
-                    Some(w) => s.cache.threads_where(t, |id, native, title, state| w.keeps(t, id, native, title, state)),
-                    None => s.cache.threads(t),
-                };
-                match list {
-                    Ok(list) => threads.extend(list.into_iter().map(|th| (t.clone(), th))),
-                    Err(e) => {
-                        if !matches!(query, hird_protocol::MeshQuery::FindThreads(_)) {
+                if matches!(query, hird_protocol::MeshQuery::FindThreads(_)) {
+                    if !reachable {
+                        unanswered.push(t.clone());
+                    }
+                    search_targets.push(t.clone());
+                } else {
+                    match s.cache.thread_state_counts(t) {
+                        Ok(counts) => {
+                            for (st, n) in counts {
+                                for _ in 0..n {
+                                    states.push((t.clone(), st.clone()));
+                                }
+                            }
+                        }
+                        Err(e) => {
                             return Some(CoreEvent::MeshIndexError { source, generation, peer_id, detail: e.to_string() });
                         }
-                        log(format!("{t}: cannot search the mesh index: {e}"));
-                        unanswered.push(t.clone());
                     }
                 }
                 let providers = s.cache.providers(t).unwrap_or_default();
                 labels.push((t.clone(), crate::mesh::TargetLabels { name: name.clone(), reachable: *reachable, providers }));
             }
-            Some(CoreEvent::MeshIndexReady { source, generation, peer_id, query, threads, labels, unanswered })
+            let (hits, ambiguous, summaries) = if let Some((params, cursor_rows)) = find_req {
+                match s.cache.search_threads(&search_targets, &params, cursor_rows.as_deref()) {
+                    Ok(res) => res,
+                    Err(e) => {
+                        log(format!("cannot search the mesh index: {e}"));
+                        unanswered.extend(search_targets);
+                        (Vec::new(), false, HashMap::new())
+                    }
+                }
+            } else {
+                (Vec::new(), false, HashMap::new())
+            };
+            Some(CoreEvent::MeshIndexReady { source, generation, peer_id, query, hits, ambiguous, summaries, states, labels, unanswered })
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn on_mesh_index(
         &mut self,
         source: &TargetId,
         generation: u64,
         peer_id: RpcId,
         query: &hird_protocol::MeshQuery,
-        threads: &[(TargetId, hird_protocol::ThreadSummary)],
+        hits: Vec<crate::find::RankedHit>,
+        ambiguous: bool,
+        summaries: &HashMap<(TargetId, ThreadId), hird_protocol::ThreadSummary>,
+        states: &[(TargetId, ThreadState)],
         labels: &[(TargetId, crate::mesh::TargetLabels)],
         mut unanswered: Vec<TargetId>,
     ) {
@@ -4871,7 +4971,7 @@ impl Core {
             let params = crate::mesh::find_params(q);
             if params.cursor.is_none()
                 && crate::find::looks_like_exact_id(&params.query)
-                && self.finder.page(threads, &params, Instant::now()).is_ok_and(|p| p.results.is_empty())
+                && hits.is_empty()
             {
                 let targets = self.lookup_targets(params.target.as_ref());
                 // The live search can cover a target whose cache failed, but cannot cover
@@ -4887,7 +4987,7 @@ impl Core {
         let outcome = match query {
             hird_protocol::MeshQuery::FindThreads(q) => self
                 .finder
-                .page_with_unanswered(threads, &crate::mesh::find_params(q), Instant::now(), unanswered)
+                .page_preranked(hits, ambiguous, summaries, &crate::mesh::find_params(q), Instant::now(), unanswered)
                 .map(|page| {
                     let label = |t: &TargetId| labels.iter().find(|(id, _)| id == t).map(|(_, l)| l.clone());
                     to_value(&hird_protocol::MeshQueryResult::FindThreads(crate::mesh::find_reply(&page, &label)))
@@ -4896,8 +4996,7 @@ impl Core {
             _ => {
                 let targets: Vec<(TargetId, TargetName, bool)> =
                     labels.iter().map(|(id, l)| (id.clone(), l.name.clone().unwrap_or_else(|| TargetName::new(id.as_str())), l.reachable)).collect();
-                let states: Vec<(TargetId, ThreadState)> = threads.iter().map(|(t, s)| (t.clone(), s.state.clone())).collect();
-                Ok(to_value(&hird_protocol::MeshQueryResult::ListTargets(crate::mesh::targets_reply(&targets, &states))))
+                Ok(to_value(&hird_protocol::MeshQueryResult::ListTargets(crate::mesh::targets_reply(&targets, states))))
             }
         };
         self.respond_peer(source, generation, peer_id, names::MESH_QUERY, outcome);
@@ -4907,21 +5006,25 @@ impl Core {
     fn find_threads(&mut self, client: ClientKey, id: &RpcId, params: FindParams) {
         let id = id.clone();
         let targets: Vec<TargetId> = self.targets.keys().cloned().collect();
-        let wanted = crate::find::Wanted::new(&params, &self.finder, Instant::now());
+        let cursor_rows = params.cursor.as_ref().map(|_| self.finder.cursor_rows(&params, Instant::now()));
         self.worker.submit(move |s| {
-            let mut threads = Vec::new();
-            for t in &targets {
-                match s.cache.threads_where(t, |id, native, title, state| wanted.keeps(t, id, native, title, state)) {
-                    Ok(list) => threads.extend(list.into_iter().map(|th| (t.clone(), th))),
-                    Err(e) => return Some(CoreEvent::Reply { client, id, outcome: Err(err(ErrorCode::InternalError, e.to_string())) }),
-                }
+            match s.cache.search_threads(&targets, &params, cursor_rows.as_deref()) {
+                Ok((hits, ambiguous, summaries)) => Some(CoreEvent::FindReady { client, id, params, hits, ambiguous, summaries }),
+                Err(e) => Some(CoreEvent::Reply { client, id, outcome: Err(err(ErrorCode::InternalError, e.to_string())) }),
             }
-            Some(CoreEvent::FindReady { client, id, params, threads })
         });
     }
 
-    fn on_find_ready(&mut self, client: ClientKey, id: RpcId, params: &FindParams, threads: &[(TargetId, hird_protocol::ThreadSummary)]) {
-        let outcome = self.finder.page(threads, params, Instant::now());
+    fn on_find_ready(
+        &mut self,
+        client: ClientKey,
+        id: RpcId,
+        params: &FindParams,
+        hits: Vec<crate::find::RankedHit>,
+        ambiguous: bool,
+        summaries: &HashMap<(TargetId, ThreadId), hird_protocol::ThreadSummary>,
+    ) {
+        let outcome = self.finder.page_preranked(hits, ambiguous, summaries, params, Instant::now(), Vec::new());
         // An exact-looking id no index has: ask the targets (and their harnesses) directly.
         if let Ok(page) = &outcome
             && page.results.is_empty()

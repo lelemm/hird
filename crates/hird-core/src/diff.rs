@@ -290,9 +290,130 @@ pub struct FileStat {
     pub removed: u32,
 }
 
+fn strip_prefix_path_ref(p: &str) -> Option<&str> {
+    let p = p.trim_end();
+    let p = p.split('\t').next().unwrap_or(p);
+    if p == "/dev/null" {
+        return None;
+    }
+    Some(p.strip_prefix("a/").or_else(|| p.strip_prefix("b/")).unwrap_or(p))
+}
+
 /// The per-file counts of a diff text, or `None` when it is not a diff.
+/// Single-pass over lines without allocating hunks, diff lines, or verbatim diff text.
 pub fn stats(text: &str) -> Option<Vec<FileStat>> {
-    parse(text).map(|files| files.iter().map(|f| FileStat { title: f.title(), added: f.added, removed: f.removed }).collect())
+    #[derive(Default)]
+    struct StatCur<'a> {
+        old_path: Option<&'a str>,
+        new_path: Option<&'a str>,
+        status: Option<FileStatus>,
+        has_hunk: bool,
+        added: u32,
+        removed: u32,
+        started: bool,
+    }
+    impl StatCur<'_> {
+        fn finish(self, out: &mut Vec<FileStat>, any: &mut bool) {
+            if !self.started {
+                return;
+            }
+            let status = self.status.unwrap_or(match (self.old_path, self.new_path) {
+                (None, Some(_)) => FileStatus::Added,
+                (Some(_), None) => FileStatus::Deleted,
+                (Some(a), Some(b)) if a != b => FileStatus::Renamed,
+                _ => FileStatus::Modified,
+            });
+            if self.has_hunk || status == FileStatus::Renamed {
+                *any = true;
+            }
+            let path = self.new_path.or(self.old_path).unwrap_or("");
+            let title = match status {
+                FileStatus::Modified => format!("Edited {path}"),
+                FileStatus::Added => format!("Created {path}"),
+                FileStatus::Deleted => format!("Deleted {path}"),
+                FileStatus::Renamed => format!("Renamed {} → {}", self.old_path.unwrap_or(""), self.new_path.unwrap_or("")),
+            };
+            out.push(FileStat { title, added: self.added, removed: self.removed });
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut any = false;
+    let mut cur = StatCur::default();
+    let mut in_hunk = false;
+    let mut owed: Option<(u32, u32)> = None;
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(raw) = lines.next() {
+        let line = raw.trim_end_matches('\n').trim_end_matches('\r');
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            std::mem::take(&mut cur).finish(&mut out, &mut any);
+            cur.started = true;
+            in_hunk = false;
+            owed = None;
+            if let Some((a, b)) = rest.split_once(" b/") {
+                cur.old_path = strip_prefix_path_ref(a);
+                cur.new_path = Some(b);
+            }
+            continue;
+        }
+        let next_is_plus = lines.peek().is_some_and(|n| n.starts_with("+++ "));
+        let hunk_owes = in_hunk && owed.is_some_and(|(o, n)| o > 0 || n > 0);
+        if line.starts_with("--- ") && next_is_plus && !hunk_owes && (!in_hunk || !line[4..].trim().is_empty()) {
+            if !cur.started || cur.has_hunk {
+                std::mem::take(&mut cur).finish(&mut out, &mut any);
+                cur.started = true;
+            }
+            in_hunk = false;
+            let next_raw = lines.next().unwrap_or("");
+            let next = next_raw.trim_end_matches('\n').trim_end_matches('\r');
+            cur.old_path = strip_prefix_path_ref(&line[4..]);
+            cur.new_path = strip_prefix_path_ref(&next[4..]);
+            continue;
+        }
+        if !cur.started {
+            if line.trim().is_empty() {
+                continue;
+            }
+            return None;
+        }
+        if hunk_starts(line).is_some() {
+            cur.has_hunk = true;
+            in_hunk = true;
+            owed = hunk_counts(line);
+        } else if in_hunk && cur.has_hunk {
+            match line.as_bytes().first() {
+                Some(b'+') => {
+                    cur.added += 1;
+                    if let Some((_, n)) = owed.as_mut() { *n = n.saturating_sub(1); }
+                }
+                Some(b'-') => {
+                    cur.removed += 1;
+                    if let Some((o, _)) = owed.as_mut() { *o = o.saturating_sub(1); }
+                }
+                Some(b'\\') => {}
+                _ => {
+                    if let Some((o, n)) = owed.as_mut() {
+                        *o = o.saturating_sub(1);
+                        *n = n.saturating_sub(1);
+                    }
+                }
+            }
+        } else if let Some(p) = line.strip_prefix("rename from ") {
+            cur.old_path = Some(p);
+            cur.status = Some(FileStatus::Renamed);
+        } else if let Some(p) = line.strip_prefix("rename to ") {
+            cur.new_path = Some(p);
+            cur.status = Some(FileStatus::Renamed);
+        } else if line.starts_with("new file mode") {
+            cur.status = Some(FileStatus::Added);
+            cur.old_path = None;
+        } else if line.starts_with("deleted file mode") {
+            cur.status = Some(FileStatus::Deleted);
+            cur.new_path = None;
+        }
+    }
+    cur.finish(&mut out, &mut any);
+    if out.is_empty() || !any { None } else { Some(out) }
 }
 
 /// A turn's files changed.

@@ -28,14 +28,7 @@ const PINNED_SHARE: f32 = 0.4;
 /// A row's inset from the panel's edges.
 const INSET: f32 = row::INSET;
 
-enum Line<'a> {
-    Head(&'a Section),
-    Discovered(&'a Section),
-    Row(&'a Section, usize),
-    Settled(&'a Section),
-    SettledRow(&'a Section, usize),
-    Older(&'a Section, OlderScope, OlderLine),
-}
+use crate::sidebar_cache::{CachedPaneLayout, LineSlot};
 
 
 fn older_line(ui: &egui::Ui, app: &mut HirdApp, section: &Section, scope: &OlderScope, line: &OlderLine, rect: Rect, actions: &mut Vec<Action>) {
@@ -682,7 +675,7 @@ fn overflow(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, needs: usize, unre
 
 /// The list's rows and headers, virtualised, with sticky headers and the painted scrollbar.
 fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area: Rect, actions: &mut Vec<Action>) {
-    let fresh = crate::sidebar_cache::window_sections(app, map, now);
+    let (fresh, layout_version) = crate::sidebar_cache::window_sections_versioned(app, map, now);
     // Rows do not jump under the pointer (D116): while it is over the list, or a row's menu
     // is open, a reorder waits until it leaves.
     let pointer = ui.ctx().pointer_hover_pos();
@@ -690,10 +683,22 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
     let hold = app.ui.drag.is_some()
         || (app.shots.is_none()
             && (matches!(app.ui.menu, Some(Menu::Context(_) | Menu::Selection(_) | Menu::Header(_))) || pointer.is_some_and(|pt| app.ui.list_rect.is_some_and(|r| r.contains(pt)))));
-    let secs = app.ui.steady.apply_shared(fresh, hold);
+    let fresh_ptr = std::rc::Rc::as_ptr(&fresh) as usize;
+    let secs = app.ui.steady.apply_shared_version(fresh, layout_version, hold);
+    let secs_ptr = std::rc::Rc::as_ptr(&secs) as usize;
+    let cache_version = if secs_ptr == fresh_ptr { layout_version } else { 0 };
     // The multi-selection (D138) keeps only rows still listed, in the order they are shown.
-    let order: Vec<hird_core::ThreadKey> = secs.iter().flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| settled_visible(app, s, &app.ui.search))).map(|r| r.key.clone())).collect();
-    app.ui.list_sel.retain_listed(&order);
+    if !crate::sidebar_cache::list_order_matches(app, secs_ptr, cache_version) {
+        let order: Vec<hird_core::ThreadKey> = secs.iter().flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| settled_visible(app, s, &app.ui.search))).map(|r| r.key.clone())).collect();
+        app.ui.list_sel.retain_listed(&order);
+        app.ui.list_order = order;
+        crate::sidebar_cache::remember_list_order(app, secs_ptr, cache_version);
+    } else if !app.ui.list_sel.is_empty() {
+        let order = std::mem::take(&mut app.ui.list_order);
+        app.ui.list_sel.retain_listed(&order);
+        app.ui.list_order = order;
+    }
+    let order = std::mem::take(&mut app.ui.list_order);
     list_keys(ui.ctx(), app, &order);
     app.ui.list_order = order;
     app.ui.list_rows.clear();
@@ -710,53 +715,57 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
     let (pinned, rest) = secs.split_at(usize::from(split));
     let mut list_rect = None;
     let rest_area = if split {
-        let natural = list_lines(app, pinned).1;
+        let pinned_layout = crate::sidebar_cache::pane_layout(app, pinned, secs_ptr, cache_version, true, build_pane_layout);
+        let natural = pinned_layout.total;
         let cap = (area.height() * PINNED_SHARE).max(HEAD + ROW2);
         let band = Rect::from_min_size(area.min, vec2(area.width(), natural.min(cap).min(area.height())));
-        list_rect = Some(pane(ui, app, now, pinned, band, true, None, actions));
+        list_rect = Some(pane(ui, app, now, pinned, pinned_layout, band, true, None, actions));
         Rect::from_min_max(pos2(area.left(), (band.bottom() + HEAD_GAP).min(area.bottom())), area.max)
     } else {
         area
     };
-    let shown = pane(ui, app, now, rest, rest_area, false, older_reveal, actions);
+    let rest_layout = crate::sidebar_cache::pane_layout(app, rest, secs_ptr, cache_version, false, build_pane_layout);
+    let shown = pane(ui, app, now, rest, rest_layout, rest_area, false, older_reveal, actions);
     app.ui.list_rect = Some(list_rect.map_or(shown, |band: Rect| band.union(shown)));
     drag_overlay(ui, app, &secs, &tint, drop_fill, actions);
 }
 
-/// A section's lines (headers, rows, captions), each at its top with its height, and their
-/// total height.
-fn list_lines<'a>(app: &HirdApp, secs: &'a [Section]) -> (Vec<(f32, f32, Line<'a>)>, f32) {
-    let mut lines: Vec<(f32, f32, Line<'a>)> = Vec::new();
+/// A section's lines (headers, rows, captions), each at its top with its height, precomputed
+/// section header positions, and their total height.
+fn build_pane_layout(app: &HirdApp, secs: &[Section]) -> CachedPaneLayout {
+    let mut lines: Vec<(f32, f32, LineSlot)> = Vec::new();
+    let mut heads: Vec<(f32, usize)> = Vec::new();
     let mut y = 0.0;
     let mut first = true;
     let mut older_scopes = std::collections::BTreeSet::new();
-    for s in secs {
+    for (si, s) in secs.iter().enumerate() {
         if s.header.is_some() {
             if !first {
                 y += HEAD_GAP;
             }
-            lines.push((y, HEAD, Line::Head(s)));
+            lines.push((y, HEAD, LineSlot::Head(si)));
+            heads.push((y, si));
             y += HEAD;
         }
         first = false;
         for (r, row) in s.visible_rows().iter().enumerate() {
             if s.discovery.as_ref().is_some_and(|discovery| discovery.caption_at == Some(r)) {
                 let height = hird_core::design::menu::HEADER;
-                lines.push((y, height, Line::Discovered(s)));
+                lines.push((y, height, LineSlot::Discovered(si)));
                 y += height;
             }
             let h = if row.line2.is_some() { ROW2 } else { ROW };
-            lines.push((y, h, Line::Row(s, r)));
+            lines.push((y, h, LineSlot::Row(si, r)));
             y += h;
         }
         if !s.collapsed && !s.settled_rows.is_empty() {
             if y > 0.0 { y += HEAD_GAP; }
-            lines.push((y, HEAD, Line::Settled(s)));
+            lines.push((y, HEAD, LineSlot::Settled(si)));
             y += HEAD;
             if settled_visible(app, s, &app.ui.search) {
                 for (r, row) in s.settled_rows.iter().enumerate() {
                     let h = if row.line2.is_some() { ROW2 } else { ROW };
-                    lines.push((y, h, Line::SettledRow(s, r)));
+                    lines.push((y, h, LineSlot::SettledRow(si, r)));
                     y += h;
                 }
             }
@@ -767,20 +776,21 @@ fn list_lines<'a>(app: &HirdApp, secs: &'a [Section]) -> (Vec<(f32, f32, Line<'a
         {
             for line in older {
                 let height = if matches!(line, OlderLine::Status(..)) { hird_core::design::menu::HEADER } else { ROW };
-                lines.push((y, height, Line::Older(s, scope.clone(), line)));
+                lines.push((y, height, LineSlot::Older(si, scope.clone(), line)));
                 y += height;
             }
         }
     }
-    (lines, y)
+    CachedPaneLayout { lines, heads, total: y }
 }
 
 /// One scrolling part of the list, virtualised, with sticky headers and the painted scrollbar:
 /// the whole list, or (P610) the Pinned band (`band`) or the rest below it. Its visible rect.
 #[allow(clippy::too_many_arguments, reason = "a part of the list is drawn from all of these")]
-fn pane(ui: &mut egui::Ui, app: &mut HirdApp, now: i64, secs: &[Section], area: Rect, band: bool, older_reveal: Option<OlderScope>, actions: &mut Vec<Action>) -> Rect {
+fn pane(ui: &mut egui::Ui, app: &mut HirdApp, now: i64, secs: &[Section], layout: std::rc::Rc<CachedPaneLayout>, area: Rect, band: bool, older_reveal: Option<OlderScope>, actions: &mut Vec<Action>) -> Rect {
     let p = app.p;
-    let (lines, total) = list_lines(app, secs);
+    let lines = &layout.lines;
+    let total = layout.total;
     let (salt, anchor, scope) = if band {
         ("sidebar-pinned", "sidebar.pinned.scroll", "sidebar-pinned-scope")
     } else {
@@ -813,7 +823,7 @@ fn pane(ui: &mut egui::Ui, app: &mut HirdApp, now: i64, secs: &[Section], area: 
             let width = ui.max_rect().width() - INSET * 2.0;
             if let Some(scope) = older_reveal
                 && let Some((top, height, _)) = lines.iter().find(|(_, _, line)| {
-                    matches!(line, Line::Older(_, current, _) if *current == scope)
+                    matches!(line, LineSlot::Older(_, current, _) if *current == scope)
                 })
                 && (*top < view.top() || top + height > view.bottom())
             {
@@ -821,16 +831,14 @@ fn pane(ui: &mut egui::Ui, app: &mut HirdApp, now: i64, secs: &[Section], area: 
             }
             // The active project pins below its machine. The next project pushes just
             // that lower header away; the next top-level section pushes the whole stack.
-            let heads: Vec<_> = lines.iter().filter_map(|(ly, _, line)| match line {
-                Line::Head(s) => Some((*ly, *s)),
-                _ => None,
-            }).collect();
+            let heads = &layout.heads;
             let at = view.top();
-            let root = heads.iter().rposition(|(y, s)| *y <= at && !machine_child(app, s));
+            let root = heads.iter().rposition(|(y, si)| *y <= at && !machine_child(app, &secs[*si]));
             let mut sticky = [None, None];
             if let Some(root) = root {
-                let (y, section) = heads[root];
-                let end = heads[root + 1..].iter().position(|(_, s)| !machine_child(app, s))
+                let (y, si) = heads[root];
+                let section = &secs[si];
+                let end = heads[root + 1..].iter().position(|(_, si)| !machine_child(app, &secs[*si]))
                     .map_or(heads.len(), |i| root + 1 + i);
                 let children = &heads[root + 1..end];
                 let child = if matches!(section.kind, SectionKind::Machine(_)) {
@@ -844,26 +852,30 @@ fn pane(ui: &mut egui::Ui, app: &mut HirdApp, now: i64, secs: &[Section], area: 
                 }
                 if let Some(child) = child {
                     let next = children.get(child + 1).map_or(boundary, |(y, _)| *y - HEAD_GAP);
-                    sticky[1] = Some((children[child].1, rect_at((top + HEAD).min(next - HEAD))));
+                    sticky[1] = Some((&secs[children[child].1], rect_at((top + HEAD).min(next - HEAD))));
                 }
             }
             let clip = ui.clip_rect();
             let covered = sticky.iter().flatten().map(|(_, rect)| rect.bottom()).fold(clip.top(), f32::max);
             ui.set_clip_rect(clip.with_min_y(covered));
-            // Rows, only those in view.
-            for (ly, h, line) in &lines {
-                if origin + ly + h <= ui.clip_rect().top() || *ly > view.bottom() {
-                    continue;
+            // Rows, only those in view: O(log N) binary search over monotonically ordered lines.
+            let clip_top = ui.clip_rect().top();
+            let first_visible = lines.partition_point(|(ly, h, _)| origin + ly + h <= clip_top);
+            for (ly, h, line) in &lines[first_visible..] {
+                if *ly > view.bottom() {
+                    break;
                 }
                 // The sticky painter owns the header once its natural top is above the clip.
                 // One widget keeps the same keyboard focus while its visible position changes.
-                if matches!(line, Line::Head(s) if sticky.iter().flatten().any(|(pinned, _)| pinned.id == s.id)) {
+                if matches!(line, LineSlot::Head(si) if sticky.iter().flatten().any(|(pinned, _)| pinned.id == secs[*si].id)) {
                     continue;
                 }
                 let rect = Rect::from_min_size(pos2(left, origin + ly), vec2(width, *h));
-                let id = match line {
-                    Line::Head(s) | Line::Discovered(s) | Line::Row(s, _) | Line::Settled(s) | Line::SettledRow(s, _) | Line::Older(s, ..) => &s.id,
+                let si = match line {
+                    LineSlot::Head(si) | LineSlot::Discovered(si) | LineSlot::Row(si, _) | LineSlot::Settled(si) | LineSlot::SettledRow(si, _) | LineSlot::Older(si, ..) => *si,
                 };
+                let s = &secs[si];
+                let id = &s.id;
                 // Where each section is, for dropping dragged rows on it (D144).
                 let drop_rect = rect.intersect(ui.clip_rect());
                 match app.ui.drop_zones.last_mut() {
@@ -871,11 +883,11 @@ fn pane(ui: &mut egui::Ui, app: &mut HirdApp, now: i64, secs: &[Section], area: 
                     _ => app.ui.drop_zones.push((id.clone(), drop_rect)),
                 }
                 match line {
-                    Line::Head(s) => {
+                    LineSlot::Head(_) => {
                         app.ui.list_heads.push((s.id.clone(), rect));
                         header(ui, app, s, rect, actions);
                     }
-                    Line::Discovered(s) => {
+                    LineSlot::Discovered(_) => {
                         let text_rect = ui.painter().text(
                             pos2(ux::anatomy(rect, true, 0).text_x, rect.center().y),
                             egui::Align2::LEFT_CENTER, sidebar_discovery::DISCOVERED_CAPTION, ux::font(text::CAPTION), p.text2,
@@ -883,10 +895,10 @@ fn pane(ui: &mut egui::Ui, app: &mut HirdApp, now: i64, secs: &[Section], area: 
                         ux_side::record_visible(ui, format!("sidebar.group.{}.discovered.header", s.id),
                             ux_side::passive(Painted { visual: rect, hit: rect, text: Some(text_rect) }));
                     }
-                    Line::Row(s, r) => row(ui, app, s, *r, rect, selected.as_ref(), now, actions),
-                    Line::Settled(s) => settled_header(ui, app, s, rect, actions),
-                    Line::SettledRow(s, r) => thread_row(ui, app, s, &s.settled_rows[*r], rect, selected.as_ref(), now, actions, 0),
-                    Line::Older(s, scope, line) => older_line(ui, app, s, scope, line, rect, actions),
+                    LineSlot::Row(_, r) => row(ui, app, s, *r, rect, selected.as_ref(), now, actions),
+                    LineSlot::Settled(_) => settled_header(ui, app, s, rect, actions),
+                    LineSlot::SettledRow(_, r) => thread_row(ui, app, s, &s.settled_rows[*r], rect, selected.as_ref(), now, actions, 0),
+                    LineSlot::Older(_, scope, line) => older_line(ui, app, s, scope, line, rect, actions),
                 }
             }
             for (i, (s, rect)) in sticky.iter().enumerate().filter_map(|(i, s)| s.map(|s| (i, s))) {

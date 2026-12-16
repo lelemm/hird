@@ -178,3 +178,56 @@ fn a_change_within_a_frame_is_projected() {
     assert!(*after != *before, "the new title shows");
     assert!(*after == crate::sidebar::window_sections(&w.app, &map, now));
 }
+
+#[test]
+fn streaming_a_single_summary_hits_the_incremental_sidebar_cache() {
+    let mut w = Window::new();
+    let base = w.app.now();
+    w.app.clock = Clock::Story { base, frozen: true };
+    w.app.apply(vec![Action::Open(threads::fix())]);
+    let template = w.app.client.state.summary(&threads::fix()).unwrap().clone();
+    let target = threads::fix().target;
+    let key = hird_core::ThreadKey::new(target.clone(), "stream-probe-0000");
+    let mut thread = template;
+    thread.id = key.thread.clone();
+    thread.title = "Streaming probe".into();
+    thread.spawned_by = None;
+    thread.root = None;
+    thread.state = hird_protocol::ThreadState::Idle;
+    thread.archived = false;
+    thread.turn_active = None;
+    thread.children = 0;
+    thread.updated_at = hird_core::time::timestamp(base - 10);
+    w.app.client.state.upsert_summary(&target, thread);
+    w.settle();
+    let hits_before = w.app.sidebar_cache.hits();
+    for i in 0..10 {
+        let mut summary = w.app.client.state.summary(&key).unwrap().clone();
+        summary.preview = format!("Streaming delta {i}");
+        summary.updated_at = hird_core::time::timestamp(base);
+        w.app.client.state.upsert_summary(&target, summary);
+        w.frame(vec![]);
+    }
+    assert!(w.app.sidebar_cache.hits() >= hits_before + 8, "expected incremental cache hits, got {}", w.app.sidebar_cache.hits() - hits_before);
+}
+
+#[test]
+fn typing_in_composer_keeps_the_sidebar_cache_hot() {
+    let mut w = Window::new();
+    let base = w.app.now();
+    w.app.clock = Clock::Story { base, frozen: true };
+    w.app.apply(vec![Action::Open(threads::fix())]);
+    w.settle();
+    let at = w.ctx.read_response(crate::composer::composer_id(&DraftRef::Thread(threads::fix()))).map(|r| r.rect.center()).expect("the composer");
+    w.frame(vec![egui::Event::PointerMoved(at), egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }]);
+    w.frame(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]);
+    w.settle();
+    let before_sidebar_rev = w.app.client.state.sidebar_revision();
+    let hits_before = w.app.sidebar_cache.hits();
+    let key = |pressed| egui::Event::Key { key: egui::Key::A, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    for _ in 0..10 {
+        w.frame(vec![key(true), egui::Event::Text("a".into()), key(false)]);
+    }
+    assert_eq!(w.app.client.state.sidebar_revision(), before_sidebar_rev, "typing moved sidebar_revision");
+    assert!(w.app.sidebar_cache.hits() >= hits_before + 10, "expected 10 cache hits while typing, got {}", w.app.sidebar_cache.hits() - hits_before);
+}

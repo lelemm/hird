@@ -104,14 +104,21 @@ pub struct Location {
     pub repo: Option<RepoLocation>,
 }
 
-fn components(path: &str) -> Vec<&str> {
-    path.split(['/', '\\']).filter(|c| !c.is_empty() && *c != ".").collect()
+fn components(path: &str) -> impl Iterator<Item = &str> {
+    path.split(['/', '\\']).filter(|c| !c.is_empty() && *c != ".")
 }
 
 /// Whether `inner` is `outer` or inside it, by whole path components.
 pub fn contains(outer: &str, inner: &str) -> bool {
-    let (o, i) = (components(outer), components(inner));
-    o.len() <= i.len() && o.iter().zip(&i).all(|(a, b)| a == b)
+    let mut oi = components(outer);
+    let mut ii = components(inner);
+    for a in &mut oi {
+        match ii.next() {
+            Some(b) if a == b => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// The project a thread belongs to: first the repository rule (same repository and the
@@ -119,32 +126,63 @@ pub fn contains(outer: &str, inner: &str) -> bool {
 /// rule (the deepest project folder containing the thread's folder). `None`: a temporary
 /// project.
 pub fn project_for<'a>(projects: &'a [Project], loc: &Location) -> Option<&'a Project> {
-    let same_machine = projects.iter().filter(|p| p.target == loc.target);
-    if let Some(trepo) = &loc.repo {
+    project_for_parts(
+        projects,
+        &loc.target,
+        &loc.folder,
+        loc.repo.as_ref().map(|r| (r.repo.as_str(), r.relative.as_str(), r.checkout.is_some())),
+    )
+}
+
+/// Zero-allocation [`project_for`] directly from wire summary fields.
+pub(crate) fn project_for_wire<'a>(
+    projects: &'a [Project],
+    target: &TargetId,
+    folder: &str,
+    repo: Option<&hird_protocol::RepoLocation>,
+) -> Option<&'a Project> {
+    project_for_parts(
+        projects,
+        target,
+        folder,
+        repo.map(|r| (r.repo.as_str(), r.relative.as_str(), r.worktree_name.is_some())),
+    )
+}
+
+fn project_for_parts<'a>(
+    projects: &'a [Project],
+    target: &TargetId,
+    folder: &str,
+    repo: Option<(&str, &str, bool)>,
+) -> Option<&'a Project> {
+    let same_machine = projects.iter().filter(|p| &p.target == target);
+    if let Some((trepo, trel, _)) = repo {
         let best = same_machine
             .clone()
             .filter_map(|p| {
                 let prepo = p.repo.as_ref()?;
-                (prepo.repo == trepo.repo && contains(&prepo.relative, &trepo.relative))
-                    .then(|| (components(&prepo.relative).len(), p))
+                (prepo.repo == trepo && contains(&prepo.relative, trel))
+                    .then(|| (components(&prepo.relative).count(), p))
             })
             .max_by_key(|(depth, _)| *depth);
         if let Some((_, p)) = best {
             return Some(p);
         }
     }
-    let main = loc.repo.as_ref().filter(|repo| repo.checkout.is_some())
-        .and_then(|repo| repo.repo.rsplit_once(['/', '\\']))
-        .filter(|(_, name)| *name == ".git").map(|(folder, _)| folder);
+    let main = repo
+        .filter(|(_, _, has_checkout)| *has_checkout)
+        .and_then(|(r, _, _)| r.rsplit_once(['/', '\\']))
+        .filter(|(_, name)| *name == ".git")
+        .map(|(f, _)| f);
     same_machine
-        .filter(|p| contains(&p.folder, &loc.folder)
-            || p.repo.is_none() && main.is_some_and(|folder| contains(&p.folder, folder)))
-        .max_by_key(|p| components(&p.folder).len())
+        .filter(|p| contains(&p.folder, folder)
+            || p.repo.is_none() && main.is_some_and(|f| contains(&p.folder, f)))
+        .max_by_key(|p| components(&p.folder).count())
 }
 
 /// The last folder name, for prefilling "Name" in Create project.
 pub fn suggested_name(folder: &str) -> String {
-    components(folder).last().map_or_else(|| folder.to_owned(), |s| (*s).to_owned())
+    components(folder).last().map_or_else(|| folder.to_owned(), str::to_owned)
 }
 
 /// Create project (screen 29) on the dialog host: the machine as a fact; the folder (`folder`,
