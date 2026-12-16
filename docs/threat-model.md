@@ -649,6 +649,11 @@ confirmed.
   FileProvider; drafts and the startup cache stay in app-private storage.
 - A dictation's recording is kept in the controller's memory while the link is down (P618),
   bounded by the transcriber's limit and 16 MiB, and never written to disk.
+- Connection stability guidance declares `<queries><package android:name="com.tailscale.ipn" /></queries>`
+  in the manifest solely to check whether Tailscale is installed and whether Android exempts HIRD
+  or Tailscale from battery optimization (`PowerManager.isIgnoringBatteryOptimizations`). HIRD
+  requests no battery-optimization exemption itself and opens Android's system settings on the
+  user's tap.
 
 ### Remote desktop (P690–P699)
 

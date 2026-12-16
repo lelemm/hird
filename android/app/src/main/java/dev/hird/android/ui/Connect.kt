@@ -105,6 +105,7 @@ fun ConnectScreen(prefill: String?, adding: Boolean, onConnect: (address: String
             Spacer(Modifier.height(20.dp))
             ImportHubAddresses(onImport)
         }
+        BatteryGuidance(inset = LocalMetrics.current.zero)
     }
 }
 
