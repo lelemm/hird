@@ -399,7 +399,11 @@ for (const initial of [4000, 40000]) {
       delta("A".repeat(initial));
       const before = rt().journal!.headSeq;
       fakeOf(d).events.emit({ type: "itemUpdated", thread: rt().record.native, item: tool });
-      await until(() => rt().journal!.headSeq > before && rt().journal!.itemStateAt(tool.id, rt().journal!.headSeq)?.kind === "toolCall");
+      // item/read serves what is committed and does not wait for provider events still in flight,
+      // so wait for the update itself to be journaled, not for the item to exist (its start
+      // alone already makes it a toolCall, before the stream's output is committed).
+      await until(() => rt().journal!.entries().some(({ seq, event }) =>
+        seq > before && event.type === "itemUpdated" && event.item.id === tool.id), "the update to be journaled");
       assert.equal((await read(initial - 2)).data, "AA");
       const writer = rt().outputs.get(tool.id);
       assert.ok(writer);
