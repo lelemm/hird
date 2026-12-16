@@ -143,9 +143,8 @@ fn activity_ring(painter: &egui::Painter, c: egui::Pos2, d: f32, running: bool, 
 pub(crate) fn harness_mark(painter: &egui::Painter, c: egui::Pos2, d: f32, kind: Option<&str>, provider: Option<&str>, dim: bool, p: &Palette) {
     match kind.and_then(crate::logos::for_kind) {
         Some((logo, own)) => {
-            let color = own.unwrap_or(p.text);
-            let color = if dim { color.gamma_multiply(0.45) } else { color };
-            crate::logos::draw(painter, c, d * 0.9, logo, color);
+            let ink = crate::logos::Ink::Own { fallback: own.unwrap_or(p.text), alpha: if dim { 0.45 } else { 1.0 } };
+            crate::logos::draw(painter, c, d * 0.9, logo, ink);
         }
         None => {
             let color = if dim { p.text2.gamma_multiply(0.6) } else { p.text };

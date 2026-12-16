@@ -529,8 +529,12 @@ pub(crate) fn provider_glyph(painter: &Painter, c: Pos2, d: f32, kind: &str, dim
     match crate::logos::for_kind(kind) {
         Some((logo, own)) => {
             let color = own.unwrap_or(p.text);
-            let color = if dim { p.unavailable.gamma_multiply(color.a() as f32 / 255.0) } else { color };
-            crate::logos::draw_crisp(painter, c, d, logo, color);
+            let ink = if dim {
+                crate::logos::Ink::Tint(p.unavailable.gamma_multiply(color.a() as f32 / 255.0))
+            } else {
+                crate::logos::Ink::Own { fallback: color, alpha: 1.0 }
+            };
+            crate::logos::draw_crisp(painter, c, d, logo, ink);
         }
         None => crate::agents_ui::harness_mark(painter, c, d, Some(kind), None, dim, p),
     }
