@@ -58,12 +58,13 @@ fn set_column_margin(ctx: &egui::Context, pill: bool) {
 
 
 pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: ChatWidth, alignment: ChatAlignment, contents: impl FnOnce(&mut egui::Ui) -> Option<Rect>) -> Option<ChatWidth> {
-    composer_column_to(ui, preferred, alignment, None, contents).0
+    composer_column_to(ui, preferred, alignment, contents).0
 }
 
-/// Where the thread's Todo list fits beside its composer this frame: the composer's narrowed
-/// right edge and the columns shown. `None` puts the list above the composer.
-fn todo_beside(ui: &egui::Ui, preferred: ChatWidth, alignment: ChatAlignment, columns: usize) -> Option<hird_core::todo_list::Beside> {
+/// Where the thread's Todo list fits beside its editor this frame: the editor's narrowed right
+/// edge and the columns shown (0: folded), and the room that leaves right of the editor. `None`
+/// puts the list above the composer.
+fn todo_beside(ui: &egui::Ui, preferred: ChatWidth, alignment: ChatAlignment, columns: usize) -> Option<(hird_core::todo_list::Beside, f32)> {
     let bounds = ui.available_rect_before_wrap();
     if hird_core::shell_layout::reflow_chat(bounds.width()) {
         return None;
@@ -72,21 +73,15 @@ fn todo_beside(ui: &egui::Ui, preferred: ChatWidth, alignment: ChatAlignment, co
     let column = column_with(bounds, preferred, alignment, margin);
     let min = hird_core::design::shell::COLUMN_MIN.min(column.width());
     hird_core::todo_list::beside(column.left(), column.right(), bounds.right() - margin, columns, min)
+        .map(|b| (b, column.right() - b.composer_right))
 }
 
-/// As [`composer_column`], the composer ending at `right` when given (the Todo list beside it).
-/// Also returns the composer's own rect, when it drew one.
-fn composer_column_to(ui: &mut egui::Ui, preferred: ChatWidth, alignment: ChatAlignment, right: Option<f32>, contents: impl FnOnce(&mut egui::Ui) -> Option<Rect>) -> (Option<ChatWidth>, Option<Rect>) {
+/// As [`composer_column`], also returning the editor's rect when it drew one.
+fn composer_column_to(ui: &mut egui::Ui, preferred: ChatWidth, alignment: ChatAlignment, contents: impl FnOnce(&mut egui::Ui) -> Option<Rect>) -> (Option<ChatWidth>, Option<Rect>) {
     let viewport = ui.available_width();
     let margin = column_margin(ui.ctx());
     let bounds = ui.available_rect_before_wrap();
     let column = column_with(bounds, preferred, alignment, margin);
-    // A drag starts from the chat's own width, which the transcript keeps.
-    let chat_width = column.width();
-    let column = match right {
-        Some(r) => column.with_max_x(r.clamp(column.left(), column.right())),
-        None => column,
-    };
     let width = column.width();
     let spacing = column.left() - bounds.left();
     let visible = bounds.intersect(column).intersect(ui.clip_rect());
@@ -105,7 +100,10 @@ fn composer_column_to(ui: &mut egui::Ui, preferred: ChatWidth, alignment: ChatAl
         }).inner
     }).inner;
     let Some(editor) = editor else { return (None, None) };
-    (resize_grips(ui, editor, chat_width, preferred, alignment, viewport, margin), Some(editor))
+    // The grips sit on the column's edges, at the editor's height: the editor may end short of
+    // the right one, leaving room for the Todo list.
+    let grips = Rect::from_min_max(pos2(column.left(), editor.top()), pos2(column.right(), editor.bottom()));
+    (resize_grips(ui, grips, width, preferred, alignment, viewport, margin), Some(editor))
 }
 
 /// The grips on the composer's edges: drag to resize the chat, double-click for full width.
@@ -246,10 +244,16 @@ fn body(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key: &ThreadKe
 fn transcript_and_composer(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key: &ThreadKey, now: i64, actions: &mut Vec<Action>) -> bool {
     let p = app.p;
     let mut contents = |ui: &mut egui::Ui| {
-        // The Todo list beside the composer, which narrows for it; above it when there is no room.
-        let todo = crate::composer::todo_columns(ui, app, key);
-        let beside = todo.and_then(|cols| todo_beside(ui, app.ui.chat_width, app.ui.chat_alignment, cols));
-        let (width, editor) = composer_column_to(ui, app.ui.chat_width, app.ui.chat_alignment, beside.map(|b| b.composer_right), |ui| {
+        // The Todo list beside the editor, which narrows for it (the control row under both
+        // keeps the chat's width); above the composer when there is no room. Its rows follow
+        // the editor's height, as last drawn.
+        let editor_height = egui::Id::unique(("composer-editor-height", key));
+        let last_height = ui.ctx().data(|d| d.get_temp::<f32>(editor_height));
+        let beside = crate::composer::todo_columns(ui, app, key, Some(last_height.unwrap_or(0.0)))
+            .and_then(|cols| todo_beside(ui, app.ui.chat_width, app.ui.chat_alignment, cols));
+        let above = beside.is_none().then(|| crate::composer::todo_columns(ui, app, key, None)).flatten();
+        let reserve = beside.map_or(0.0, |(_, r)| r);
+        let (width, editor) = composer_column_to(ui, app.ui.chat_width, app.ui.chat_alignment, |ui| {
             let focus = app.ui.focus_wake.take_if(|(thread, _)| thread == key);
             if let Some(wake) = hird_core::wake::sticky(&app.client.state, key) {
                 let focus = focus.is_some_and(|(_, id)| id == wake.id);
@@ -261,9 +265,9 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut HirdApp, map: &Attention
                     if ui.button("Cancel").clicked(){crate::planning::command(app,key,"planning.cancelChanges",&serde_json::Value::Null);}
                 });
             }
-            if let Some(cols) = todo.filter(|_| beside.is_none()) {
+            if let Some(cols) = above {
                 let shown = hird_core::todo_list::columns_above(ui.available_width(), cols);
-                crate::composer::todo_list(ui, app, key, shown);
+                crate::composer::todo_list(ui, app, key, shown, None);
                 ui.add_space(hird_core::design::space::XS);
             }
             crate::composer::running_commands(ui, app, key, actions);
@@ -291,17 +295,19 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut HirdApp, map: &Attention
                     ui.add_space(8.0);
                     None
                 }
-                None => crate::composer::bottom(ui, app, map, key, actions),
+                None => crate::composer::bottom(ui, app, map, key, reserve, actions),
             }
         });
         if let Some(width) = width {
             app.ui.chat_width = width;
         }
-        if let (Some(b), Some(editor)) = (beside, editor) {
-            use hird_core::todo_list::{BESIDE_GAP, card_width};
-            let left = b.composer_right + BESIDE_GAP;
-            let place = Rect::from_min_max(pos2(left, editor.top()), pos2(left + card_width(b.columns), ui.max_rect().bottom().max(editor.bottom())));
-            ui.scope_builder(UiBuilder::new().max_rect(place), |ui| crate::composer::todo_list(ui, app, key, b.columns));
+        if let Some(editor) = editor {
+            ui.ctx().data_mut(|d| d.insert_temp(editor_height, editor.height()));
+        }
+        if let (Some((b, _)), Some(editor)) = (beside, editor) {
+            let left = editor.right() + hird_core::todo_list::BESIDE_GAP;
+            let place = Rect::from_min_size(pos2(left, editor.top()), vec2(b.width(), editor.height()));
+            ui.scope_builder(UiBuilder::new().max_rect(place), |ui| crate::composer::todo_list(ui, app, key, b.columns, Some(editor.height())));
         }
     };
     let height_limit = ui.available_height();

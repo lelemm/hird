@@ -737,7 +737,9 @@ fn attach_button(ui: &mut egui::Ui, app: &HirdApp, d: &DraftRef, actions: &mut V
 }
 
 /// Everything under the transcript of a started thread.
-pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key: &ThreadKey, actions: &mut Vec<Action>) -> Option<egui::Rect> {
+/// `reserve`: the room to leave right of the editor for the Todo list beside it; the control row
+/// under the editor keeps the whole width.
+pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key: &ThreadKey, reserve: f32, actions: &mut Vec<Action>) -> Option<egui::Rect> {
     let p = app.p;
     // Dictated words for a thread whose composer is not this one: the end of its draft.
     for k in crate::voice::settle_elsewhere(app, Some(&DraftRef::Thread(key.clone()))) {
@@ -817,7 +819,9 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, k
             if shell.is_some() {
                 frame = frame.fill(widgets::blend(p.faint, p.shell, f32::from(p.shell_tint().a()) / 255.0));
             }
-            let inner = frame.show(ui, |ui| {
+            let inner = ui.scope(|ui| {
+            ui.set_max_width((ui.available_width() - reserve).max(1.0));
+            frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 // 12 + the text + 8 + the action row + 12: nothing else between them.
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -975,7 +979,8 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, k
                 voice_clicked(app, &d, voice_click);
                 #[cfg(feature = "desktop")]
                 if call_click { crate::desktop_call::ask(app, key); }
-            });
+            })
+            }).inner;
             if shell.is_some() {
                 // The shell-mode bar on the left edge (P346, the border policy).
                 let r = inner.response.rect;
@@ -1367,59 +1372,98 @@ fn todo_collapsed_id(key: &ThreadKey) -> egui::Id {
     egui::Id::unique(("todo-list-collapsed", key))
 }
 
-/// Columns the thread's **Todo list** needs (one while folded); `None` without an open plan.
-pub(crate) fn todo_columns(ui: &egui::Ui, app: &HirdApp, key: &ThreadKey) -> Option<usize> {
+/// Columns the thread's **Todo list** needs beside an editor `height` tall (above the composer
+/// when `None`), 0 while folded; `None` without an open plan.
+pub(crate) fn todo_columns(ui: &egui::Ui, app: &HirdApp, key: &ThreadKey, height: Option<f32>) -> Option<usize> {
     let list = hird_core::todo_list::latest(app.client.state.transcripts.get(key)?)?;
     let collapsed = ui.ctx().data(|d| d.get_temp::<bool>(todo_collapsed_id(key))).unwrap_or(false);
-    Some(if collapsed { 1 } else { hird_core::todo_list::grid(list.steps.len()).1 })
+    Some(if collapsed { 0 } else { hird_core::todo_list::grid_in(list.steps.len(), height).1 })
 }
 
-/// The **Todo list** card, beside the composer or above it: the thread's newest plan while a
-/// step is open. Steps run down columns; `shown` columns are in view and the rest scroll
-/// sideways. The heading folds it; the state lives in this window's memory only.
-pub(crate) fn todo_list(ui: &mut egui::Ui, app: &HirdApp, key: &ThreadKey, shown: usize) {
+/// The **Todo list**: the thread's newest plan while a step is open, on the editor's own fill and
+/// without a border. Beside the editor (`height` given) it is as tall as the editor, its steps
+/// down as many rows as that holds, `shown` columns in view and the rest scrolling sideways;
+/// folded there, it is a strip with its heading turned clockwise. Above the composer (`None`)
+/// it is a card in columns of four, folded to its heading. The heading (or the strip) folds and
+/// unfolds it; the state lives in this window's memory only.
+pub(crate) fn todo_list(ui: &mut egui::Ui, app: &HirdApp, key: &ThreadKey, shown: usize, height: Option<f32>) {
     use crate::{icons, ux, ux_side};
     use hird_core::attention::Mark;
-    use hird_core::design::{line, radius, text};
-    use hird_core::todo_list::{self as todo, COLUMN_GAP, HEADING_HEIGHT, PAD, STEP_HEIGHT, STEP_WIDTH};
+    use hird_core::design::{radius, space, text};
+    use hird_core::todo_list::{self as todo, COLUMN_GAP, HEADING_GAP, HEADING_HEIGHT, PAD, STEP_HEIGHT, STEP_WIDTH, STRIP_WIDTH};
 
     let Some(t) = app.client.state.transcripts.get(key) else { return };
     let Some(list) = todo::latest(t) else { return };
     let p = app.p;
     let state_id = todo_collapsed_id(key);
     let collapsed = ui.ctx().data(|d| d.get_temp::<bool>(state_id)).unwrap_or(false);
-    let (rows, cols) = todo::grid(list.steps.len());
+    let label = list.heading();
+    let toggle_id = egui::Id::unique(("todo-list-toggle", key));
+    let bold = ux::font(hird_core::design::Type { bold: true, ..text::UI });
+    let count = format!("{} of {} done", list.done, list.steps.len());
+    let share = list.done as f32 / list.steps.len().max(1) as f32;
+    let hover_fill = |r: &egui::Response| if r.is_pointer_button_down_on() { p.pressed } else { p.selected };
+
+    if let (true, Some(h)) = (collapsed, height) {
+        // Folded beside the editor: a strip as tall as it, the heading read top to bottom.
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(STRIP_WIDTH, h), egui::Sense::hover());
+        let toggle = ui.interact(rect, toggle_id, egui::Sense::click()).on_hover_text("Show the steps");
+        toggle.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, false, &label));
+        let painter = ui.painter();
+        painter.rect_filled(rect, radius::CARD, if toggle.hovered() { hover_fill(&toggle) } else { p.faint });
+        let along = (rect.height() - 2.0 * PAD).max(1.0);
+        let title = ux_side::elided(ui, "Todo list", &bold, p.text, along);
+        let title_len = title.size().x;
+        let rest = (along - title_len - space::S).max(1.0);
+        let count = ux_side::elided(ui, &list.short_count(), &ux::font(text::CAPTION), p.text2, rest);
+        // Turned a quarter clockwise about its top-left corner, the text runs down and its
+        // height lies to the left of that corner.
+        // Centred along the strip, as a whole.
+        let turn = std::f32::consts::FRAC_PI_2;
+        let x = rect.center().x + title.size().y / 2.0;
+        let count_x = rect.center().x + count.size().y / 2.0;
+        let top = (rect.center().y - (title_len + space::S + count.size().x) / 2.0).max(rect.top() + PAD);
+        painter.add(egui::epaint::TextShape::new(egui::pos2(x, top), title, p.text).with_angle(turn));
+        painter.add(egui::epaint::TextShape::new(egui::pos2(count_x, top + title_len + space::S), count, p.text2).with_angle(turn));
+        ux_side::record_visible(ui, "composer.todo.toggle", ux::Painted::same(rect));
+        if toggle.clicked() {
+            ui.ctx().data_mut(|d| d.insert_temp(state_id, false));
+        }
+        return;
+    }
+
+    let (rows, cols) = todo::grid_in(list.steps.len(), height);
     let shown = if collapsed { 1 } else { shown.clamp(1, cols) };
     let inner_w = todo::columns_width(shown);
+    #[allow(clippy::cast_possible_truncation, reason = "a token")]
     let pad = PAD as i8;
     egui::Frame::NONE
-        .fill(p.raised)
-        .stroke(egui::Stroke::new(line::HAIRLINE, p.border))
+        .fill(p.faint)
         .corner_radius(radius::CARD)
         .inner_margin(egui::Margin::same(pad))
         .show(ui, |ui| {
             ui.set_width(inner_w);
+            if let Some(h) = height {
+                ui.set_min_height(h - 2.0 * PAD);
+            }
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
             // The heading: the title, the count, and a progress rule under them; it folds the list.
-            let label = list.heading();
             let (rect, _) = ui.allocate_exact_size(egui::vec2(inner_w, HEADING_HEIGHT), egui::Sense::hover());
-            let toggle = ui.interact(rect, egui::Id::unique(("todo-list-toggle", key)), egui::Sense::click())
+            let toggle = ui.interact(rect, toggle_id, egui::Sense::click())
                 .on_hover_text(if collapsed { "Show the steps" } else { "Hide the steps" });
             toggle.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, !collapsed, &label));
             if toggle.hovered() {
-                ui.painter().rect_filled(rect, radius::CONTROL, if toggle.is_pointer_button_down_on() { p.raised_pressed } else { p.raised_hover });
+                ui.painter().rect_filled(rect, radius::CONTROL, hover_fill(&toggle));
             }
             let painter = ui.painter();
-            let x0 = rect.left() + hird_core::design::space::XS;
-            let title = ux_side::elided(ui, "Todo list", &ux::font(hird_core::design::Type { bold: true, ..text::UI }), p.text, inner_w);
+            let x0 = rect.left() + space::XS;
+            let title = ux_side::elided(ui, "Todo list", &bold, p.text, inner_w);
             let ink = ux_side::put(painter, title, x0, rect.top(), HEADING_HEIGHT, p.text);
-            let count = format!("{} of {} done", list.done, list.steps.len());
-            let room = (rect.right() - ink.right() - 8.0).max(1.0);
+            let room = (rect.right() - ink.right() - space::S).max(1.0);
             let count = ux_side::elided(ui, &count, &ux::font(text::CAPTION), p.text2, room);
-            ux_side::put(painter, count, ink.right() + 8.0, rect.top(), HEADING_HEIGHT, p.text2);
+            ux_side::put(painter, count, ink.right() + space::S, rect.top(), HEADING_HEIGHT, p.text2);
             let track = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.bottom() - 2.0), egui::vec2(inner_w, 2.0));
-            painter.rect_filled(track, 1.0, p.faint);
-            let share = list.done as f32 / list.steps.len().max(1) as f32;
+            painter.rect_filled(track, 1.0, p.border);
             painter.rect_filled(track.with_max_x(track.left() + inner_w * share), 1.0, p.running);
             ux_side::record_visible(ui, "composer.todo.toggle", ux::Painted::same(rect));
             if toggle.clicked() {
@@ -1428,7 +1472,7 @@ pub(crate) fn todo_list(ui: &mut egui::Ui, app: &HirdApp, key: &ThreadKey, shown
             if collapsed {
                 return;
             }
-            ui.add_space(hird_core::design::space::XS);
+            ui.add_space(HEADING_GAP);
             let columns = |ui: &mut egui::Ui| {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(COLUMN_GAP, 0.0);
@@ -1446,7 +1490,7 @@ pub(crate) fn todo_list(ui: &mut egui::Ui, app: &HirdApp, key: &ThreadKey, shown
                                 };
                                 let painter = ui.painter();
                                 if mark == Mark::Running {
-                                    painter.rect_filled(rect, radius::CONTROL, p.faint);
+                                    painter.rect_filled(rect, radius::CONTROL, p.hover);
                                 }
                                 let at = egui::pos2(rect.left() + 10.0, rect.center().y);
                                 if mark == Mark::Idle {
@@ -1469,8 +1513,8 @@ pub(crate) fn todo_list(ui: &mut egui::Ui, app: &HirdApp, key: &ThreadKey, shown
             };
             if cols > shown {
                 // More columns than fit: they scroll sideways under the house scrollbar, which
-                // stays in view so the hidden columns are evident.
-                // A drag on the bar moves the columns from the next frame on.
+                // stays in view so the hidden columns are evident. A drag on the bar moves the
+                // columns from the next frame on.
                 let jump = egui::Id::unique(("todo-list-jump", key));
                 let mut area = egui::ScrollArea::horizontal().id_salt(("todo-list", key)).max_width(inner_w)
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
@@ -1478,17 +1522,19 @@ pub(crate) fn todo_list(ui: &mut egui::Ui, app: &HirdApp, key: &ThreadKey, shown
                     area = area.horizontal_scroll_offset(x);
                 }
                 let out = area.show(ui, columns);
-                let (gutter, bar) = ui.allocate_exact_size(egui::vec2(inner_w, hird_core::design::scroll::GUTTER), egui::Sense::click_and_drag());
+                let (gutter, bar) = ui.allocate_exact_size(egui::vec2(inner_w, todo::SCROLL_GUTTER), egui::Sense::click_and_drag());
                 let (view, content) = (out.inner_rect.width(), out.content_size.x);
                 let room = (content - view).max(0.0);
                 let len = (gutter.width() * view / content.max(1.0)).max(hird_core::design::scroll::THUMB_MIN).min(gutter.width());
                 if let Some(pos) = bar.interact_pointer_pos().filter(|_| bar.dragged() || bar.clicked()) {
-                    let share = ((pos.x - gutter.left() - len / 2.0) / (gutter.width() - len).max(1.0)).clamp(0.0, 1.0);
-                    ui.ctx().data_mut(|d| d.insert_temp(jump, share * room));
+                    let at = ((pos.x - gutter.left() - len / 2.0) / (gutter.width() - len).max(1.0)).clamp(0.0, 1.0);
+                    ui.ctx().data_mut(|d| d.insert_temp(jump, at * room));
                     ui.ctx().request_repaint();
                 }
-                let share = if room > 0.0 { out.state.offset().x / room } else { 0.0 };
-                ux::paint_scrollbar(ui.painter(), &p, gutter, ux::Axis::Horizontal, view, content, share, ux::interaction(&bar));
+                let at = if room > 0.0 { out.state.offset().x / room } else { 0.0 };
+                // The house bar centres its thumb in a full gutter: give it one, ending at ours.
+                let area = gutter.with_min_y(gutter.bottom() - hird_core::design::scroll::GUTTER);
+                ux::paint_scrollbar(ui.painter(), &p, area, ux::Axis::Horizontal, view, content, at, ux::interaction(&bar));
             } else {
                 columns(ui);
             }
