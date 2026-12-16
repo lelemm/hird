@@ -1238,6 +1238,7 @@ a client is attached. A journal position is a pair:
   A first `thread/read` returns everything published before it arrived and waits only for
   entries already reserved then, not for provider events still being handled
   (`open-thread-slow-disk`); later events reach the subscriber live, after the page's position.
+  A reader that does not subscribe (`item/read`, the mesh's `read_thread`) still waits for them.
   A write that makes partial progress continues at the next byte. A failed append or fsync
   prevents further appends to that journal until recovery. Operation records and durable
   thread snapshots likewise require the full bytes before their fsync can support a reply.
