@@ -71,6 +71,16 @@ impl CommandRow<'_> {
 /// the live commands of its connected workers.
 pub fn rows<'a>(state: &'a AppState, root: &ThreadKey) -> Vec<CommandRow<'a>> {
     let children = state.children_index();
+    rows_with_children(state, root, &children)
+}
+
+/// [`rows`] using a precomputed [`AppState::children_index`] to avoid scanning every thread on
+/// every frame.
+pub fn rows_with_children<'a>(
+    state: &'a AppState,
+    root: &ThreadKey,
+    children: &std::collections::BTreeMap<hird_protocol::Address, Vec<ThreadKey>>,
+) -> Vec<CommandRow<'a>> {
     let mut todo = vec![root.clone()];
     let mut seen = BTreeSet::new();
     let mut rows = Vec::new();

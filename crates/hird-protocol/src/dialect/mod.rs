@@ -597,6 +597,7 @@ pub struct Dialect {
     decode_summary: fn(&Dialect, Value) -> Result<ThreadSummary, DialectError>,
     decode_item: fn(&Dialect, Value) -> Result<Item, DialectError>,
     decode_event: fn(&Dialect, Value) -> Result<ThreadEventParams, DialectError>,
+    decode_event_frame: Option<fn(&[u8]) -> Option<ThreadEventParams>>,
 
     // Flow: start a thread.
     build_start: fn(&Dialect, &StartThread) -> Result<Value, DialectError>,
@@ -631,6 +632,7 @@ pub const CURRENT: Dialect = Dialect {
     decode_summary: current::decode_summary,
     decode_item: current::decode_item,
     decode_event: current::decode_event,
+    decode_event_frame: Some(current::decode_event_frame),
     build_start: current::build_start,
     decode_started: current::decode_started,
     build_subscribe: current::build_subscribe,
@@ -704,6 +706,13 @@ impl Dialect {
     /// Wire `thread/event` params → domain event.
     pub fn decode_event(&self, wire: Value) -> Result<ThreadEventParams, DialectError> {
         (self.decode_event)(self, wire)
+    }
+
+    /// Fast path: decodes a `thread/event` notification frame directly from JSON bytes without
+    /// building an intermediate `serde_json::Value`. Returns `None` for any other message shape
+    /// or on error so the caller falls back to the general path.
+    pub(crate) fn try_decode_event_frame(&self, payload: &[u8]) -> Option<ThreadEventParams> {
+        self.decode_event_frame.and_then(|f| f(payload))
     }
 
     pub(crate) fn build_start(&self, command: &StartThread) -> Result<Value, DialectError> {

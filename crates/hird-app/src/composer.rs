@@ -1130,7 +1130,9 @@ fn store_draft(app: &mut HirdApp, key: &ThreadKey, text: String) {
     if app.client.state.drafts.get(key).is_some_and(|draft| draft.text == text) {
         return;
     }
-    app.client.state.drafts.entry(key.clone()).or_default().text = text;
+    app.client.state.mutate_non_sidebar(|s| {
+        s.drafts.entry(key.clone()).or_default().text = text;
+    });
 }
 
 /// Finished dictation (docs/plan/voice.md): its words go in at the caret, once, and the caret
@@ -1501,7 +1503,8 @@ pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut HirdApp, key: &Threa
     use hird_core::running_commands::{CLOSE_LOGS, LIST_HEIGHT, LOG_HEIGHT, LOGS, STOP, STOPPING};
 
     app.tick_running_commands(ui.ctx(), key);
-    let rows = hird_core::running_commands::rows(&app.client.state, key);
+    let children = crate::sidebar_cache::children_index(app);
+    let rows = hird_core::running_commands::rows_with_children(&app.client.state, key, &children);
     let log = app.client.command_log.as_ref().filter(|log| &log.view == key);
     if rows.is_empty() && log.is_none() {
         return;
@@ -2169,9 +2172,18 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
             } else {
                 blocked.clone().filter(|_| plan_blocked.is_some() || !chip_views.is_empty())
             };
-            if !starting && text != d.draft.text && let Some(dd) = app.client.state.new_threads.iter_mut().find(|x| x.id == id) {
-                dd.draft.text = text;
-                actions.push(Action::DraftEdited(dref.clone()));
+            if !starting && text != d.draft.text {
+                let updated = app.client.state.mutate_non_sidebar(|s| {
+                    if let Some(dd) = s.new_threads.iter_mut().find(|x| x.id == id) {
+                        dd.draft.text = text;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if updated {
+                    actions.push(Action::DraftEdited(dref.clone()));
+                }
             }
             ui.add_space(space::S);
             let row = ui.horizontal(|ui| {

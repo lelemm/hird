@@ -4,6 +4,7 @@
 //! writes it at once. Once compression is agreed in `hub/hello`, the frames after the hello
 //! answer travel in `0x03` frames of the connection's own stream ([`compress`]); the stream
 //! starts and ends with the connection.
+use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use tokio::sync::mpsc;
@@ -25,6 +26,9 @@ pub(crate) enum Packet {
     /// A committed realtime fragment or its reverse credit.
     Piece(StreamId, Vec<u8>),
     Rpc(Message),
+    /// Pre-encoded RPC wire frames (e.g. a broadcast notification or packed listing response),
+    /// shared across windows without re-serializing JSON per connection.
+    Preencoded { kind: Cow<'static, str>, frames: Arc<[u8]> },
     Data(StreamId, Vec<u8>),
     OpaqueData(StreamId, Vec<u8>),
     /// Recheck expiry and sender lifetime just before encoding.
@@ -45,6 +49,7 @@ impl Packet {
     pub(crate) fn kind(&self) -> String {
         match self {
             Self::Rpc(msg) => hird_protocol::wire_stats::message_key(msg, None),
+            Self::Preencoded { kind, .. } => kind.as_ref().to_owned(),
             Self::Piece(..) | Self::Data(..) | Self::OpaqueData(..) | Self::Realtime(..) => "data".to_owned(),
             Self::StartCompression(_) => "compression".to_owned(),
         }
@@ -54,21 +59,21 @@ impl Packet {
         buffer.clear();
         match self {
             Self::StartCompression(_) => Ok(()),
+            Self::Preencoded { frames, .. } => {
+                buffer.extend_from_slice(&frames);
+                Ok(())
+            }
             Self::Rpc(msg) => {
-                let frames = match message_chunks::encode(&msg.to_json(), Some(0)) {
-                    Ok(frames) => frames,
-                    Err(error) => {
-                        let id = match msg {
-                            Message::Response { id, .. } => Some(id),
-                            Message::Error { id, .. } => id,
-                            _ => return Err(error),
-                        };
-                        let response = Message::Error { id, error: ErrorObject::new(ErrorCode::LimitExceeded, "result exceeds the attach message limit") };
-                        message_chunks::encode(&response.to_json(), None)?
-                    }
-                };
-                for frame in frames {
-                    buffer.extend_from_slice(&frame);
+                let payload = msg.to_json();
+                if let Err(error) = message_chunks::encode_into(&payload, Some(0), buffer) {
+                    buffer.clear();
+                    let id = match msg {
+                        Message::Response { id, .. } => Some(id),
+                        Message::Error { id, .. } => id,
+                        _ => return Err(error),
+                    };
+                    let response = Message::Error { id, error: ErrorObject::new(ErrorCode::LimitExceeded, "result exceeds the attach message limit") };
+                    message_chunks::encode_into(&response.to_json(), None, buffer)?;
                 }
                 Ok(())
             }
@@ -179,6 +184,11 @@ impl Sender {
             _ => &self.ordinary,
         };
         self.push(queue, Packet::Rpc(msg))
+    }
+
+    /// Sends pre-encoded RPC wire frames on the ordinary lane (shared across windows via `Arc`).
+    pub(crate) fn send_preencoded(&self, kind: Cow<'static, str>, frames: Arc<[u8]>) -> Result<(), ()> {
+        self.push(&self.ordinary, Packet::Preencoded { kind, frames })
     }
 
     /// The answer to a state-changing request a window is waiting on (a Send, an approval):
@@ -441,7 +451,7 @@ impl Batch {
             self.to_compress += frame.len();
         }
         match self.segments.last_mut() {
-            Some((true, bytes)) if compressed => bytes.extend_from_slice(frame),
+            Some((c, bytes)) if *c == compressed => bytes.extend_from_slice(frame),
             _ => self.segments.push((compressed, frame.to_vec())),
         }
     }

@@ -1794,9 +1794,17 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
     {
         use hird_core::timeline as timeline;
         let entries = timeline::entries(t, &bl);
+        let prompt_tops: std::collections::HashMap<usize, f32> = bl
+            .iter()
+            .enumerate()
+            .filter_map(|(bi, b)| match b {
+                Block::User { index } | Block::Task { index } => Some((*index, tops[bi])),
+                _ => None,
+            })
+            .collect();
         let etops: Vec<f32> = entries
             .iter()
-            .map(|e| bl.iter().position(|b| matches!(b, Block::User { index } | Block::Task { index } if *index == e.index)).map_or(0.0, |bi| tops[bi]))
+            .map(|e| prompt_tops.get(&e.index).copied().unwrap_or(0.0))
             .collect();
         let visible = timeline::visible(&etops, view_top, view_bottom);
         let index = t.prompts.as_deref();

@@ -152,6 +152,13 @@ pub fn finished(t: &Transcript, turn: &TurnId) -> Option<Finished> {
         return None;
     }
     let items: Vec<&Item> = t.items().iter().filter(|i| &i.turn_id == turn).collect();
+    finished_for_items(t, turn, &items)
+}
+
+fn finished_for_items(t: &Transcript, turn: &TurnId, items: &[&Item]) -> Option<Finished> {
+    if t.active_turn.as_ref() == Some(turn) {
+        return None;
+    }
     if items.is_empty() || items.iter().any(|i| waits_on_user(i)) {
         return None;
     }
@@ -263,21 +270,33 @@ pub fn collapse_with_step_counts(t: &Transcript, key: &ThreadKey, blocks: &[Bloc
 
 fn collapse_inner(t: &Transcript, key: &ThreadKey, blocks: &[Block], opened: &Opened, expansion: &Expansion, focus: Option<&ItemId>, mut count_steps: impl FnMut(&TurnId, usize)) -> Vec<Block> {
     let mut out = Vec::with_capacity(blocks.len());
-    let mut cache: BTreeMap<TurnId, Option<Finished>> = BTreeMap::new();
+    // Group transcript items by turn once (O(N)) instead of scanning all items for every turn.
+    let mut by_turn: std::collections::HashMap<&TurnId, Vec<&Item>> = std::collections::HashMap::new();
+    for item in t.items() {
+        by_turn.entry(&item.turn_id).or_default().push(item);
+    }
+    let mut cache: std::collections::HashMap<&TurnId, Option<Finished>> = std::collections::HashMap::with_capacity(by_turn.len());
     let mut i = 0;
     while i < blocks.len() {
-        let Some(turn) = block_turn(&blocks[i], t).cloned() else {
+        let Some(turn) = block_turn(&blocks[i], t) else {
             out.push(blocks[i].clone());
             i += 1;
             continue;
         };
         // The consecutive blocks of this turn.
         let mut end = i + 1;
-        while end < blocks.len() && block_turn(&blocks[end], t) == Some(&turn) {
+        while end < blocks.len() && block_turn(&blocks[end], t) == Some(turn) {
             end += 1;
         }
         let group = &blocks[i..end];
-        let fin = cache.entry(turn.clone()).or_insert_with(|| finished(t, &turn)).clone();
+        let fin = cache
+            .entry(turn)
+            .or_insert_with(|| {
+                by_turn
+                    .get(turn)
+                    .and_then(|items| finished_for_items(t, turn, items))
+            })
+            .clone();
         i = end;
         let Some(fin) = fin else {
             out.extend(group.iter().cloned());
@@ -292,13 +311,13 @@ fn collapse_inner(t: &Transcript, key: &ThreadKey, blocks: &[Block], opened: &Op
             out.extend(group.iter().cloned());
             continue;
         }
-        let open = opened.is_open(key, &turn)
+        let open = opened.is_open(key, turn)
             || expansion.turns.contains(&(key.clone(), turn.clone()))
             || focus.is_some_and(|f| work.iter().any(|&n| block_ids(&group[n], t).contains(&f)));
         out.extend(group[..lead].iter().cloned());
         let steps = work.iter().filter(|&&n| !matches!(group[n], Block::Prose { .. })).count();
-        count_steps(&turn, steps);
-        out.push(Block::Worked { text: worked_text(&fin), failed: fin.outcome == Outcome::Failed, error: fin.error.clone(), expanded: open, turn });
+        count_steps(turn, steps);
+        out.push(Block::Worked { text: worked_text(&fin), failed: fin.outcome == Outcome::Failed, error: fin.error.clone(), expanded: open, turn: turn.clone() });
         for (n, b) in group.iter().enumerate().skip(lead) {
             if open || !work.contains(&n) {
                 out.push(b.clone());

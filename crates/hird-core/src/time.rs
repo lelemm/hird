@@ -3,6 +3,22 @@
 
 use hird_protocol::Timestamp;
 
+#[inline]
+fn digit2(b: &[u8], i: usize) -> Option<i64> {
+    let a = b[i].wrapping_sub(b'0');
+    let c = b[i + 1].wrapping_sub(b'0');
+    if a < 10 && c < 10 {
+        Some(i64::from(a) * 10 + i64::from(c))
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn digit4(b: &[u8], i: usize) -> Option<i64> {
+    Some(digit2(b, i)? * 100 + digit2(b, i + 2)?)
+}
+
 /// Seconds since the Unix epoch for an RFC 3339 timestamp (`2026-11-20T18:04:11Z`, optional
 /// fraction, `Z` or `±hh:mm`). `None` when it cannot be read.
 pub fn parse_rfc3339(text: &str) -> Option<i64> {
@@ -10,36 +26,37 @@ pub fn parse_rfc3339(text: &str) -> Option<i64> {
     if bytes.len() < 20 {
         return None;
     }
-    let num = |range: std::ops::Range<usize>| -> Option<i64> { text.get(range)?.parse::<i64>().ok() };
-    let year = num(0..4)?;
-    let month = num(5..7)?;
-    let day = num(8..10)?;
-    let hour = num(11..13)?;
-    let minute = num(14..16)?;
-    let second = num(17..19)?;
-    if bytes[4] != b'-' || bytes[7] != b'-' || !matches!(bytes[10], b'T' | b't' | b' ') {
+    if bytes[4] != b'-' || bytes[7] != b'-' || !matches!(bytes[10], b'T' | b't' | b' ')
+        || bytes[13] != b':' || bytes[16] != b':'
+    {
         return None;
     }
+    let year = digit4(bytes, 0)?;
+    let month = digit2(bytes, 5)?;
+    let day = digit2(bytes, 8)?;
+    let hour = digit2(bytes, 11)?;
+    let minute = digit2(bytes, 14)?;
+    let second = digit2(bytes, 17)?;
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
         return None;
     }
-    let mut rest = &text[19..];
-    if let Some(stripped) = rest.strip_prefix('.') {
-        let digits = stripped.bytes().take_while(u8::is_ascii_digit).count();
-        rest = &stripped[digits..];
-    }
-    let offset = match rest {
-        "Z" | "z" => 0,
-        _ => {
-            let sign = match rest.as_bytes().first()? {
-                b'+' => 1,
-                b'-' => -1,
-                _ => return None,
-            };
-            let oh: i64 = rest.get(1..3)?.parse().ok()?;
-            let om: i64 = rest.get(4..6)?.parse().ok()?;
-            sign * (oh * 3600 + om * 60)
+    let mut idx = 19;
+    if bytes.get(idx) == Some(&b'.') {
+        idx += 1;
+        while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+            idx += 1;
         }
+    }
+    let rest = &bytes[idx..];
+    let offset = match rest {
+        [b'Z'] | [b'z'] => 0,
+        [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
+            let oh = digit2(rest, 1)?;
+            let om = digit2(rest, 4)?;
+            let s = if *sign == b'+' { 1 } else { -1 };
+            s * (oh * 3600 + om * 60)
+        }
+        _ => return None,
     };
     let days = days_from_civil(year, month, day);
     Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
@@ -69,17 +86,35 @@ pub fn clock(secs: i64) -> String {
     format!("{:02}:{:02}", rem / 3600, (rem % 3600) / 60)
 }
 
+fn push_u64_unit(mut n: u64, unit: u8) -> String {
+    let mut buf = [0u8; 21];
+    let mut pos = buf.len() - 1;
+    buf[pos] = unit;
+    if n == 0 {
+        pos -= 1;
+        buf[pos] = b'0';
+    } else {
+        while n > 0 {
+            pos -= 1;
+            buf[pos] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+    }
+    // SAFETY: `buf[pos..]` contains only ASCII digits and `unit` (`'m'`, `'h'`, `'d'`).
+    String::from_utf8(buf[pos..].to_vec()).unwrap_or_default()
+}
+
 /// A compact age for a list row: "now", "41m", "2h", "3d".
 pub fn short_age(seconds: i64) -> String {
-    let s = seconds.max(0);
+    let s = seconds.max(0).cast_unsigned();
     if s < 60 {
         "now".to_owned()
     } else if s < 3600 {
-        format!("{}m", s / 60)
+        push_u64_unit(s / 60, b'm')
     } else if s < 86_400 {
-        format!("{}h", s / 3600)
+        push_u64_unit(s / 3600, b'h')
     } else {
-        format!("{}d", s / 86_400)
+        push_u64_unit(s / 86_400, b'd')
     }
 }
 

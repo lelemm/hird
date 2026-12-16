@@ -426,6 +426,14 @@ impl ClientSession {
                     events.push(SessionEvent::Data { stream, bytes });
                 }
                 Frame::Message(payload) => {
+                    if let Phase::Ready { dialect, .. } = self.phase
+                        && let Some(event) = dialect.try_decode_event_frame(&payload)
+                    {
+                        let key = crate::wire_stats::thread_event_key(&event.event);
+                        self.stats.record(true, &key, payload.len() + 5);
+                        events.push(SessionEvent::Notification(Inbound::ThreadEvent(event)));
+                        continue;
+                    }
                     let message = Message::from_json(&payload)?;
                     let answered = match &message {
                         Message::Response { id, .. } | Message::Error { id: Some(id), .. } => self.pending.get(id).copied(),

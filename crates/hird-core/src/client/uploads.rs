@@ -145,8 +145,19 @@ impl Client {
 
     /// The composer's text changed (or a selection of a new-thread draft): store it soon.
     pub fn draft_changed(&mut self, d: &DraftRef) {
-        if let Some(draft) = self.draft_mut(d) {
-            draft.excerpts.retain(|e| draft.text.contains(&e.token));
+        let needs_prune = self.draft(d).is_some_and(|draft| {
+            !draft.excerpts.is_empty() && draft.excerpts.iter().any(|e| !draft.text.contains(&e.token))
+        });
+        if needs_prune {
+            self.state.mutate_non_sidebar(|state| {
+                let draft = match d {
+                    DraftRef::Thread(k) => state.drafts.get_mut(k),
+                    DraftRef::New(id) => state.new_threads.iter_mut().find(|n| n.id == *id).map(|n| &mut n.draft),
+                };
+                if let Some(draft) = draft {
+                    draft.excerpts.retain(|e| draft.text.contains(&e.token));
+                }
+            });
         }
         self.dirty.insert(d.clone());
     }

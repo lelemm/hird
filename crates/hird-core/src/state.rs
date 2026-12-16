@@ -582,6 +582,16 @@ pub enum FsListingState {
     Failed(String),
 }
 
+/// Metadata recorded by [`AppState::upsert_summary`] when a single existing thread's summary
+/// is updated in place, enabling O(1) / O(log N) incremental sidebar cache updates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SummaryDelta {
+    pub key: ThreadKey,
+    pub attention_unchanged: bool,
+    pub structure_unchanged: bool,
+    pub updated_at_changed: bool,
+}
+
 /// Everything the window shows, as data.
 ///
 /// No interior mutability, anywhere inside (`Cell`, `RefCell`, locks, atomics): the client holds
@@ -589,6 +599,11 @@ pub enum FsListingState {
 /// and the window's caches trust that revision (docs/07-ui.md, "Rendering and memory").
 #[derive(Clone, Debug, Default)]
 pub struct AppState {
+    /// Incremented only by [`AppState::upsert_summary`], paired with `Tracked::sidebar_revision`
+    /// to prove that a single in-place summary update was the sole mutation since the last cache.
+    pub summary_update_seq: u64,
+    /// Details of the most recent in-place [`AppState::upsert_summary`].
+    pub last_summary_update: Option<SummaryDelta>,
     /// The hub.
     pub hub: HubState,
     /// Targets, in the hub's order.
@@ -985,10 +1000,43 @@ impl AppState {
 
     /// A summary changed or appeared.
     pub fn upsert_summary(&mut self, target: &TargetId, summary: ThreadSummary) {
-        self.missing_budget_roots.remove(&Address::new(target, &summary.id));
+        if !self.missing_budget_roots.is_empty() {
+            self.missing_budget_roots.remove(&Address::new(target, &summary.id));
+        }
         let stamp = self.next_stamp();
         let key = ThreadKey::new(target.clone(), summary.id.clone());
-        self.copies.dirty = true;
+        let delta = if let Some(prev) = self.threads.get(&key) {
+            let old = &prev.summary;
+            let attention_unchanged = !self.hints.contains_key(&key)
+                && (self.budgets.is_empty() || !self.budgets.contains_key(&key.address()))
+                && old.state == summary.state
+                && old.control == summary.control
+                && old.subagent == summary.subagent
+                && old.reports_to_parent == summary.reports_to_parent
+                && old.spawned_by == summary.spawned_by
+                && old.unavailable == summary.unavailable;
+            let structure_unchanged = attention_unchanged
+                && old.archived == summary.archived
+                && old.resource_incident == summary.resource_incident
+                && old.root == summary.root
+                && old.origin_kind == summary.origin_kind
+                && old.turn_active == summary.turn_active
+                && old.cwd == summary.cwd
+                && old.project == summary.project
+                && old.worktree == summary.worktree
+                && old.branch == summary.branch
+                && old.repo == summary.repo
+                && old.placement == summary.placement;
+            let updated_at_changed = old.updated_at != summary.updated_at;
+            Some(SummaryDelta { key: key.clone(), attention_unchanged, structure_unchanged, updated_at_changed })
+        } else {
+            None
+        };
+        if delta.as_ref().is_none_or(|d| !d.structure_unchanged) {
+            self.copies.dirty = true;
+        }
+        self.summary_update_seq = self.summary_update_seq.wrapping_add(1);
+        self.last_summary_update = delta;
         self.threads.insert(key, ThreadRecord { summary, stamp });
     }
 
@@ -1193,14 +1241,7 @@ impl AppState {
                 self.projects.iter().find(|p| p.target == key.target && p.wire_id == id.as_str())
             }
             Some(_) => None,
-            None => {
-                let loc = crate::projects::Location {
-                    target: key.target.clone(),
-                    folder: s.cwd.to_string(),
-                    repo: s.repo.as_ref().map(crate::projects::RepoLocation::from_wire),
-                };
-                crate::projects::project_for(&self.projects, &loc)
-            }
+            None => crate::projects::project_for_wire(&self.projects, &key.target, s.cwd.as_str(), s.repo.as_ref()),
         }
     }
 

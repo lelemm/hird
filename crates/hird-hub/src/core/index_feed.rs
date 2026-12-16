@@ -16,12 +16,13 @@
 //!   target telemetry, no `hub/index/changed`, and no live events of the threads it has open
 //!   (they are named in the answer when it comes back, to subscribe again).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hird_protocol::attach::{self, IndexPatch};
 use hird_protocol::methods::names;
-use hird_protocol::rpc::Message;
 use hird_protocol::{SyncToken, TargetId, ThreadId, ThreadRemovedParams, ThreadSummary, ThreadUpdatedParams};
 use serde_json::to_value;
 
@@ -32,17 +33,49 @@ pub(super) const HOLD: Duration = Duration::from_millis(500);
 
 /// Summary fields whose change alone may wait for [`HOLD`] and is not sent to a window in the
 /// background. Every other field is urgent.
+#[cfg(test)]
 pub(super) const VOLATILE: &[&str] = &[
     "updatedAt", "preview", "git", "branch", "repo", "runningCommands", "artifacts",
     "related", "linkedChildren", "children", "peers", "wake", "model", "modelOff",
 ];
 
 #[derive(Default)]
+struct HeldTarget {
+    /// Held changes in target arrival order; tombstones (`None`) mark replaced entries.
+    order: Vec<Option<(ThreadSummary, SyncToken)>>,
+    /// Index of each thread's live entry in `order` for O(1) coalescing.
+    pos: HashMap<ThreadId, usize>,
+}
+
+impl HeldTarget {
+    fn is_empty(&self) -> bool {
+        self.pos.is_empty()
+    }
+
+    fn push(&mut self, thread: ThreadSummary, token: SyncToken) {
+        if let Some(prev) = self.pos.insert(thread.id.clone(), self.order.len()) {
+            self.order[prev] = None;
+        }
+        self.order.push(Some((thread, token)));
+    }
+
+    fn remove(&mut self, id: &ThreadId) {
+        if let Some(prev) = self.pos.remove(id) {
+            self.order[prev] = None;
+        }
+    }
+
+    fn into_iter(self) -> impl Iterator<Item = (ThreadSummary, SyncToken)> {
+        self.order.into_iter().flatten()
+    }
+}
+
+#[derive(Default)]
 pub(super) struct IndexFeed {
-    /// The summary each thread had in the last change sent, with its hash.
-    pub(super) sent: HashMap<Key, (ThreadSummary, String)>,
+    /// The summary each thread had in the last change sent, with its lazily-computed hash.
+    pub(super) sent: HashMap<Key, (ThreadSummary, Option<String>)>,
     /// Per target: changes waiting, in the order the target made them (oldest first).
-    held: HashMap<TargetId, Vec<(ThreadSummary, SyncToken)>>,
+    held: HashMap<TargetId, HeldTarget>,
     /// Per target: when a change last went out.
     last_flush: HashMap<TargetId, Instant>,
 }
@@ -73,11 +106,84 @@ pub(super) fn attention_changed(prev: Option<&ThreadSummary>, next: &ThreadSumma
     }
 }
 
-/// Whether `next` differs from `prev` in an urgent field.
+/// Whether `next` differs from `prev` in an urgent field (direct struct comparison, zero
+/// allocation; exhaustive destructuring keeps it in lockstep with `ThreadSummary`).
 pub(super) fn urgent(prev: Option<&ThreadSummary>, next: &ThreadSummary) -> bool {
     let Some(prev) = prev else { return true };
-    let (set, unset) = attach::summary_diff(prev, next);
-    set.keys().chain(unset.iter()).any(|k| !VOLATILE.contains(&k.as_str()))
+    let ThreadSummary {
+        // Volatile fields (must match `VOLATILE`):
+        wake: _,
+        preview: _,
+        repo: _,
+        git: _,
+        branch: _,
+        model: _,
+        model_off: _,
+        related: _,
+        linked_children: _,
+        artifacts: _,
+        children: _,
+        peers: _,
+        updated_at: _,
+        running_commands: _,
+        // Urgent fields:
+        schedule,
+        resource_incident,
+        id,
+        instance,
+        native_id,
+        title,
+        cwd,
+        project,
+        worktree,
+        state,
+        control,
+        control_holder,
+        forked_from,
+        spawned_by,
+        reports_to_parent,
+        root,
+        origin_kind,
+        created_at,
+        archived,
+        agents,
+        hold,
+        fast,
+        ultrafast,
+        placement,
+        subagent,
+        unavailable,
+        permission_mode,
+        turn_active,
+    } = prev;
+    schedule != &next.schedule
+        || resource_incident != &next.resource_incident
+        || id != &next.id
+        || instance != &next.instance
+        || native_id != &next.native_id
+        || title != &next.title
+        || cwd != &next.cwd
+        || project != &next.project
+        || worktree != &next.worktree
+        || state != &next.state
+        || control != &next.control
+        || control_holder != &next.control_holder
+        || forked_from != &next.forked_from
+        || spawned_by != &next.spawned_by
+        || reports_to_parent != &next.reports_to_parent
+        || root != &next.root
+        || origin_kind != &next.origin_kind
+        || created_at != &next.created_at
+        || archived != &next.archived
+        || agents != &next.agents
+        || hold != &next.hold
+        || fast != &next.fast
+        || ultrafast != &next.ultrafast
+        || placement != &next.placement
+        || subagent != &next.subagent
+        || unavailable != &next.unavailable
+        || permission_mode != &next.permission_mode
+        || turn_active != &next.turn_active
 }
 
 impl Core {
@@ -92,8 +198,7 @@ impl Core {
         let is_urgent = urgent(self.index_feed.sent.get(&key).map(|(s, _)| s), &thread);
         let open = self.index_feed.last_flush.get(&target).is_none_or(|at| now.duration_since(*at) >= HOLD);
         let held = self.index_feed.held.entry(target.clone()).or_default();
-        held.retain(|(s, _)| s.id != thread.id);
-        held.push((thread, token));
+        held.push(thread, token);
         if is_urgent || open {
             self.flush_index(&target, now);
         }
@@ -106,7 +211,7 @@ impl Core {
         }
         let now = Instant::now();
         if let Some(held) = self.index_feed.held.get_mut(&target) {
-            held.retain(|(s, _)| s.id != removed.thread_id);
+            held.remove(&removed.thread_id);
         }
         self.flush_index(&target, now);
         let key = (target.clone(), removed.thread_id.clone());
@@ -124,8 +229,7 @@ impl Core {
         self.activity.dirty = true;
         self.flush_index(target, Instant::now());
         for s in changed {
-            let hash = attach::summary_hash(s);
-            self.index_feed.sent.insert((target.clone(), s.id.clone()), (s.clone(), hash));
+            self.index_feed.sent.insert((target.clone(), s.id.clone()), (s.clone(), None));
         }
         for id in removed {
             self.index_feed.sent.remove(&(target.clone(), id.clone()));
@@ -158,44 +262,79 @@ impl Core {
     fn flush_index(&mut self, target: &TargetId, now: Instant) {
         let Some(held) = self.index_feed.held.remove(target).filter(|h| !h.is_empty()) else { return };
         self.index_feed.last_flush.insert(target.clone(), now);
-        for (thread, token) in held {
+        for (thread, token) in held.into_iter() {
             self.send_index_change(target, thread, token);
         }
     }
 
     fn send_index_change(&mut self, target: &TargetId, thread: ThreadSummary, token: SyncToken) {
         let key = (target.clone(), thread.id.clone());
-        let hash = attach::summary_hash(&thread);
         let prev = self.index_feed.sent.remove(&key);
-        if prev.as_ref().is_some_and(|(_, h)| *h == hash) {
+        if let Some((prev_summary, prev_hash)) = &prev
+            && *prev_summary == thread
+        {
             // Nothing in the summary changed (a held change undone): nothing to send.
-            self.index_feed.sent.insert(key, (thread, hash));
+            self.index_feed.sent.insert(key, (thread, prev_hash.clone()));
             return;
+        }
+        let hash = attach::summary_hash(&thread);
+        if let Some((prev_summary, prev_hash)) = &prev {
+            let same_hash = prev_hash.as_deref().map_or_else(|| attach::summary_hash(prev_summary) == hash, |h| h == hash);
+            if same_hash {
+                self.index_feed.sent.insert(key, (thread, Some(hash)));
+                return;
+            }
         }
         self.activity.dirty = true;
         let attention = attention_changed(prev.as_ref().map(|(s, _)| s), &thread);
-        let patch_from = |base: &ThreadSummary| {
+        let encode_patch_from = |base: &ThreadSummary| -> Option<Arc<[u8]>> {
             let (set, unset) = attach::summary_diff(base, &thread);
-            Message::notification(attach::names::INDEX_PATCH, to_value(&IndexPatch {
-                target: target.clone(), thread_id: thread.id.clone(), token: token.clone(), set, unset, hash: hash.clone(),
-            }).unwrap_or_default())
+            let patch = IndexPatch {
+                target: target.clone(),
+                thread_id: thread.id.clone(),
+                token: token.clone(),
+                set,
+                unset,
+                hash: hash.clone(),
+            };
+            attach::encode_notification_frames(attach::names::INDEX_PATCH, &patch, Some(0))
+                .ok()
+                .map(Arc::from)
         };
-        let patch = prev.as_ref().map(|(p, _)| patch_from(p));
-        let full = Self::routed_notification(target, names::THREAD_UPDATED, to_value(&ThreadUpdatedParams { thread: thread.clone(), token: token.clone(), rev: None }).unwrap_or_default());
+        let mut shared_patch: Option<Option<Arc<[u8]>>> = None;
+        let mut shared_full: Option<Option<Arc<[u8]>>> = None;
         for c in self.clients.values_mut().filter(|c| c.hello == super::Hello::Attached) {
             if c.background && !attention {
                 // What it holds stays the base of the change it gets next.
                 c.index_stale.entry(key.clone()).or_insert_with(|| prev.as_ref().map(|(p, _)| p.clone()));
                 continue;
             }
-            let message = match (c.index_stale.remove(&key), &patch) {
-                (Some(Some(base)), _) if c.index_patches => patch_from(&base),
-                (None, Some(patch)) if c.index_patches => patch.clone(),
-                _ => full.clone(),
-            };
-            let _ = c.tx.send(message);
+            match (c.index_stale.remove(&key), &prev) {
+                (Some(Some(base)), _) if c.index_patches => {
+                    if let Some(frames) = encode_patch_from(&base) {
+                        let _ = c.tx.send_preencoded(Cow::Borrowed(attach::names::INDEX_PATCH), frames);
+                    }
+                }
+                (None, Some((prev_summary, _))) if c.index_patches => {
+                    let frames = shared_patch.get_or_insert_with(|| encode_patch_from(prev_summary));
+                    if let Some(frames) = frames.as_ref() {
+                        let _ = c.tx.send_preencoded(Cow::Borrowed(attach::names::INDEX_PATCH), frames.clone());
+                    }
+                }
+                _ => {
+                    let frames = shared_full.get_or_insert_with(|| {
+                        let params = ThreadUpdatedParams { thread: thread.clone(), token: token.clone(), rev: None };
+                        attach::encode_routed_notification_frames(target, names::THREAD_UPDATED, &params, Some(0))
+                            .ok()
+                            .map(Arc::from)
+                    });
+                    if let Some(frames) = frames.as_ref() {
+                        let _ = c.tx.send_preencoded(Cow::Borrowed(names::THREAD_UPDATED), frames.clone());
+                    }
+                }
+            }
         }
-        self.index_feed.sent.insert(key, (thread, hash));
+        self.index_feed.sent.insert(key, (thread, Some(hash)));
     }
 
     /// `hub/index/get`: the base of the thread's next patch.
@@ -266,6 +405,30 @@ mod tests {
             v["spawnedBy"] = serde_json::json!(parent);
         }
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn urgent_matches_summary_diff_against_volatile() {
+        let base = row("idle", None);
+        let mut volatile_only = base.clone();
+        volatile_only.preview = "new preview".into();
+        volatile_only.updated_at = "2026-12-11T00:00:00Z".into();
+        volatile_only.branch = Some("feat".into());
+        volatile_only.children = 3;
+        volatile_only.peers = 2;
+        assert!(!super::urgent(Some(&base), &volatile_only));
+        let (set, unset) = hird_protocol::attach::summary_diff(&base, &volatile_only);
+        assert!(!set.keys().chain(unset.iter()).any(|k| !super::VOLATILE.contains(&k.as_str())));
+
+        let mut title_changed = base.clone();
+        title_changed.title = "Renamed".into();
+        assert!(super::urgent(Some(&base), &title_changed));
+        let (set, unset) = hird_protocol::attach::summary_diff(&base, &title_changed);
+        assert!(set.keys().chain(unset.iter()).any(|k| !super::VOLATILE.contains(&k.as_str())));
+
+        let mut state_changed = base.clone();
+        state_changed.state = hird_protocol::ThreadState::Running;
+        assert!(super::urgent(Some(&base), &state_changed));
     }
 
     #[test]

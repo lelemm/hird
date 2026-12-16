@@ -96,6 +96,27 @@ pub(super) fn decode_peer_request(_: &Dialect, method: &str, params: Value) -> R
     })
 }
 
+/// Fast path for `thread/event` notifications: decodes directly from raw JSON bytes without
+/// constructing an intermediate `serde_json::Value`. Returns `None` for any other message shape
+/// or malformed payload so the caller falls back to the general path.
+pub(super) fn decode_event_frame(payload: &[u8]) -> Option<ThreadEventParams> {
+    // Quick pre-filter: a `thread/event` notification must mention the method literal.
+    if !payload.windows(14).any(|w| w == b"\"thread/event\"") {
+        return None;
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Envelope<'a> {
+        #[serde(default)]
+        #[allow(dead_code)]
+        jsonrpc: Option<&'a str>,
+        method: &'a str,
+        params: ThreadEventParams,
+    }
+    let env: Envelope<'_> = serde_json::from_slice(payload).ok()?;
+    (env.method == names::THREAD_EVENT).then_some(env.params)
+}
+
 /// Current shapes are the wire shapes.
 pub(super) fn encode_peer_result(_: &Dialect, _method: &str, result: Value) -> Result<Value, DialectError> {
     Ok(result)

@@ -627,6 +627,10 @@ pub fn line2_of(state: &AppState, key: &ThreadKey) -> Option<Line2> {
 /// [`line2_of`] from the summary already in hand.
 fn line2_from(state: &AppState, key: &ThreadKey, s: &ThreadSummary) -> Line2 {
     let kind = state.target(&key.target).and_then(|t| t.provider(&s.instance)).map(|p| p.kind.to_string());
+    line2_with_kind(kind, s)
+}
+
+fn line2_with_kind(kind: Option<String>, s: &ThreadSummary) -> Line2 {
     match &s.git {
         Some(g) => Line2 {
             kind,
@@ -656,6 +660,42 @@ fn user_project_ref(s: &ThreadSummary) -> Option<(&str, &str)> {
     (!name.is_empty()).then_some((p.id.as_ref()?.as_str(), name))
 }
 
+/// Writes the section id a thread is listed under into `id`, avoiding intermediate allocations.
+fn write_group_id(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping, id: &mut String) {
+    id.clear();
+    id.push('g');
+    if g.project {
+        match state.project_of_summary(key, s) {
+            Some(p) => {
+                id.push_str("|p:");
+                id.push_str(&p.id);
+            }
+            None if let Some((wire, _)) = user_project_ref(s) => {
+                id.push_str("|p:");
+                id.push_str(key.target.as_str());
+                id.push('/');
+                id.push_str(wire);
+            }
+            None => {
+                id.push_str("|t:");
+                id.push_str(key.target.as_str());
+                id.push(':');
+                id.push_str(s.cwd.as_str());
+            }
+        }
+    }
+    if g.worktree
+        && let Some(b) = branch_of(state, key, s)
+    {
+        id.push_str("|b:");
+        id.push_str(&b);
+    }
+    if g.machine {
+        id.push_str("|m:");
+        id.push_str(key.target.as_str());
+    }
+}
+
 /// The section a thread is listed under, and its header.
 fn group_of(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping) -> (String, Option<Header>) {
     group_parts(state, key, s, g, true)
@@ -664,11 +704,17 @@ fn group_of(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping) -
 /// The section a thread is listed under, without building its header: most threads join a
 /// group that already has one.
 fn group_id(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping) -> String {
-    group_parts(state, key, s, g, false).0
+    let mut id = String::with_capacity(48);
+    write_group_id(state, key, s, g, &mut id);
+    id
 }
 
 fn group_parts(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping, with_header: bool) -> (String, Option<Header>) {
-    let mut id = String::from("g");
+    if !with_header {
+        return (group_id(state, key, s, g), None);
+    }
+    let mut id = String::with_capacity(48);
+    id.push('g');
     let mut left: Vec<String> = Vec::new();
     let mut temporary = false;
     let mut folder = None;
@@ -676,18 +722,25 @@ fn group_parts(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping
     if g.project {
         match state.project_of_summary(key, s) {
             Some(p) => {
-                id.push_str(&format!("|p:{}", p.id));
+                id.push_str("|p:");
+                id.push_str(&p.id);
                 left.push(p.name.clone());
                 project = Some(p.id.clone());
             }
             // A user project the target resolved but whose record is not here (its target
             // offline and never listed): its own name, under the project's id, never the folder.
             None if let Some((wire, name)) = user_project_ref(s) => {
-                id.push_str(&format!("|p:{}/{wire}", key.target));
+                id.push_str("|p:");
+                id.push_str(key.target.as_str());
+                id.push('/');
+                id.push_str(wire);
                 left.push(name.to_owned());
             }
             None => {
-                id.push_str(&format!("|t:{}:{}", key.target, s.cwd));
+                id.push_str("|t:");
+                id.push_str(key.target.as_str());
+                id.push(':');
+                id.push_str(s.cwd.as_str());
                 left.push(s.cwd.to_string());
                 temporary = true;
                 folder = Some((key.target.clone(), s.cwd.to_string()));
@@ -697,13 +750,15 @@ fn group_parts(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping
     if g.worktree
         && let Some(b) = branch_of(state, key, s)
     {
-        id.push_str(&format!("|b:{b}"));
+        id.push_str("|b:");
+        id.push_str(&b);
         left.push(b);
     }
     if g.machine {
-        id.push_str(&format!("|m:{}", key.target));
+        id.push_str("|m:");
+        id.push_str(key.target.as_str());
     }
-    if !(g.machine || g.project || g.worktree) || !with_header {
+    if !(g.machine || g.project || g.worktree) {
         return (id, None);
     }
     let name = state.target_name(&key.target);
@@ -733,8 +788,8 @@ pub fn unresolved_workers_id(target: Option<&TargetId>) -> String {
     })
 }
 
-/// A section's header and its threads.
-type Group = (Option<Header>, Vec<ThreadKey>);
+/// A section's header and its borrowed threads (avoiding cloning keys or re-looking up summaries).
+type BorrowedGroup<'a> = (Option<Header>, Vec<(&'a ThreadKey, &'a ThreadSummary)>);
 
 /// Whether a worker can be opened from its parent's agents panel.
 pub(crate) fn worker_has_parent(state: &AppState, summary: &ThreadSummary) -> bool {
@@ -753,8 +808,13 @@ struct RowSortKey<'a> {
     summary: Option<&'a ThreadSummary>,
 }
 
-fn row_sort_key<'a>(state: &'a AppState, map: &AttentionMap, ordering: Ordering, key: &ThreadKey) -> RowSortKey<'a> {
-    let summary = state.summary(key);
+fn row_sort_key_with<'a>(
+    state: &'a AppState,
+    map: &AttentionMap,
+    ordering: Ordering,
+    key: &ThreadKey,
+    summary: Option<&'a ThreadSummary>,
+) -> RowSortKey<'a> {
     let d = crate::attention::display_of(state, map, key, summary);
     let float = if ordering.needs_first && d.attention.is_some() {
         0
@@ -770,6 +830,10 @@ fn row_sort_key<'a>(state: &'a AppState, map: &AttentionMap, ordering: Ordering,
         display: d,
         summary,
     }
+}
+
+fn row_sort_key<'a>(state: &'a AppState, map: &AttentionMap, ordering: Ordering, key: &ThreadKey) -> RowSortKey<'a> {
+    row_sort_key_with(state, map, ordering, key, state.summary(key))
 }
 
 fn cmp_row_sort_keys(ordering: Ordering, (ka, a): (&RowSortKey<'_>, &ThreadKey), (kb, b): (&RowSortKey<'_>, &ThreadKey)) -> std::cmp::Ordering {
@@ -791,9 +855,18 @@ pub(crate) fn sort_by_row_order<T>(state: &AppState, map: &AttentionMap, orderin
     items.extend(keyed.into_iter().map(|(_, item)| item));
 }
 
-/// [`sort_by_row_order`] for bare keys, keeping each one's sort key for drawing its row.
-fn sorted_by_row_order<'a>(state: &'a AppState, map: &AttentionMap, ordering: Ordering, keys: Vec<ThreadKey>) -> Vec<(RowSortKey<'a>, ThreadKey)> {
-    let mut keyed: Vec<(RowSortKey<'_>, ThreadKey)> = keys.into_iter().map(|k| (row_sort_key(state, map, ordering, &k), k)).collect();
+/// [`sort_by_row_order`] for borrowed `(key, summary)` pairs: zero `BTreeMap` lookups and zero
+/// intermediate `ThreadKey` clones.
+fn sorted_refs_by_row_order<'a>(
+    state: &'a AppState,
+    map: &AttentionMap,
+    ordering: Ordering,
+    entries: Vec<(&'a ThreadKey, &'a ThreadSummary)>,
+) -> Vec<(RowSortKey<'a>, &'a ThreadKey)> {
+    let mut keyed: Vec<(RowSortKey<'a>, &'a ThreadKey)> = entries
+        .into_iter()
+        .map(|(k, s)| (row_sort_key_with(state, map, ordering, k, Some(s)), k))
+        .collect();
     keyed.sort_by(|(ka, a), (kb, b)| cmp_row_sort_keys(ordering, (ka, a), (kb, b)));
     keyed
 }
@@ -811,7 +884,24 @@ fn sort_newest_first(state: &AppState, keys: &mut Vec<ThreadKey>) {
 fn contains_lowercased(text: &str, needle: &str) -> bool {
     if text.is_ascii() && needle.is_ascii() {
         let (text, needle) = (text.as_bytes(), needle.as_bytes());
-        return needle.is_empty() || text.windows(needle.len()).any(|w| w.iter().zip(needle).all(|(a, b)| a.to_ascii_lowercase() == *b));
+        let Some(&first) = needle.first() else { return true };
+        if needle.len() > text.len() {
+            return false;
+        }
+        let first_upper = first.to_ascii_uppercase();
+        let rest = &needle[1..];
+        let end = text.len() - needle.len();
+        let mut i = 0;
+        while i <= end {
+            let b = text[i];
+            if (b == first || b == first_upper)
+                && text[i + 1..i + needle.len()].iter().zip(rest).all(|(a, n)| a.to_ascii_lowercase() == *n)
+            {
+                return true;
+            }
+            i += 1;
+        }
+        return false;
     }
     text.to_lowercase().contains(needle)
 }
@@ -823,6 +913,13 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     let needle = filter.trim().to_lowercase();
     let selected = state.selected_thread();
     let text_matches = |s: &ThreadSummary| needle.is_empty() || contains_lowercased(&s.title, &needle) || contains_lowercased(&s.preview, &needle);
+    // Precompute provider kind labels once (typically 1–4 providers) instead of scanning targets
+    // and formatting `p.kind.to_string()` on every thread row.
+    let provider_kinds: HashMap<(&TargetId, &hird_protocol::InstanceId), String> = state
+        .targets
+        .iter()
+        .flat_map(|t| t.providers.iter().map(move |p| ((&t.entry.id, &p.instance), p.kind.to_string())))
+        .collect();
     // A native archive may settle while a worker gains a request on another
     // target. Keep the path to that worker visible even if HIRD already saw
     // an archive update for an ancestor.
@@ -841,10 +938,18 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     let matches = |key: &ThreadKey, s: &ThreadSummary| !s.archived && (grouping.show_dismissed || !state.is_dismissed(key)) && text_matches(s);
     let age_at = |updated: Option<i64>| RowRight::Age(updated.map(|u| time::short_age(now - u)).unwrap_or_default());
     let age = |key: &ThreadKey| age_at(state.summary(key).and_then(|s| time::secs(&s.updated_at)));
+    let has_views = !state.view.is_empty();
     let row_with = |key: &ThreadKey, s: Option<&ThreadSummary>, shown: ThreadDisplay, right: RowRight, two_lines: bool| -> ThreadRow {
         // Every row outside Muted has a second line: the harness logo, then (in
         // git) the branch and the counts.
-        let line2 = if two_lines { s.map(|s| line2_from(state, key, s)) } else { None };
+        let line2 = if two_lines {
+            s.map(|s| {
+                let kind = provider_kinds.get(&(&key.target, &s.instance)).cloned();
+                line2_with_kind(kind, s)
+            })
+        } else {
+            None
+        };
         ThreadRow {
             key: key.clone(),
             title: s.map(|s| s.title.clone()).unwrap_or_default(),
@@ -852,18 +957,21 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             right,
             line2,
             selected: selected == Some(key),
-            muted: state.is_muted(key, now),
+            muted: has_views && state.is_muted(key, now),
             archived: s.is_some_and(|s| s.archived && (worker_family::is_worker(s) || !protected_root(key))),
-            dismissed: state.is_dismissed(key),
+            dismissed: has_views && state.is_dismissed(key),
         }
     };
     let row = |key: &ThreadKey, right: RowRight, two_lines: bool| {
         let s = state.summary(key);
         row_with(key, s, crate::attention::display_of(state, map, key, s), right, two_lines)
     };
-    // Sorted rows reuse the display and time their sort worked out.
-    let sorted_rows = |keys: Vec<ThreadKey>| -> Vec<ThreadRow> {
-        sorted_by_row_order(state, map, ordering, keys).into_iter().map(|(k, key)| row_with(&key, k.summary, k.display, age_at(k.updated), true)).collect()
+    // Sorted rows reuse the display and time their sort worked out, without cloning keys first.
+    let sorted_rows_from_refs = |entries: Vec<(&ThreadKey, &ThreadSummary)>| -> Vec<ThreadRow> {
+        sorted_refs_by_row_order(state, map, ordering, entries)
+            .into_iter()
+            .map(|(k, key)| row_with(key, k.summary, k.display, age_at(k.updated), true))
+            .collect()
     };
 
     let mut out = Vec::new();
@@ -871,15 +979,16 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     // Resource coordinators, then Pinned, groups, and muted. There is no Needs-you section (D116): a thread that
     // needs the user floats to the top of its own group, and the title row's button (D117)
     // goes to it.
-    let mut coordinators: Vec<ThreadKey> = Vec::new();
-    let mut pinned: Vec<ThreadKey> = Vec::new();
-    let mut groups: BTreeMap<String, Group> = BTreeMap::new();
+    let mut coordinators: Vec<(&ThreadKey, &ThreadSummary)> = Vec::new();
+    let mut pinned: Vec<(&ThreadKey, &ThreadSummary)> = Vec::new();
+    let mut groups: BTreeMap<String, BorrowedGroup<'_>> = BTreeMap::new();
     let mut muted: Vec<ThreadKey> = Vec::new();
     let mut archived: Vec<ThreadKey> = Vec::new();
     let mut settled: Vec<ThreadKey> = Vec::new();
     let mut unplaced_workers: BTreeMap<Option<TargetId>, Vec<ThreadKey>> = BTreeMap::new();
     let mut protected_workers = Vec::new();
     let mut ancestors = Ancestors::default();
+    let mut id_buf = String::with_capacity(48);
     for (key, rec) in &state.threads {
         let s = &rec.summary;
         if s.resource_incident.is_some() && !s.archived {
@@ -889,7 +998,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
                         settled.push(key.clone());
                     }
                 } else {
-                    coordinators.push(key.clone());
+                    coordinators.push((key, s));
                 }
             }
             continue;
@@ -927,8 +1036,9 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         }
         // Where it would be listed: muted wins over pinned (a muted pinned thread stays in
         // Muted), and a settled thread stays in the ordinary group until read.
-        let to_muted = !state.is_settled(key) && state.is_muted(key, now) && !retain && map.of(key).is_none();
-        let to_pinned = !to_muted && !state.is_settled(key) && state.is_pinned(key);
+        let is_settled = has_views && state.is_settled(key);
+        let to_muted = !is_settled && has_views && state.is_muted(key, now) && !retain && map.of(key).is_none();
+        let to_pinned = !to_muted && !is_settled && has_views && state.is_pinned(key);
         if ordering.running_only
             && !retain
             && !(ordering.pinned_visible && to_pinned)
@@ -939,7 +1049,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             continue;
         }
         // Keep completed, unread work visible until the user reads it.
-        if state.is_settled(key) && !state.is_unseen(key) && !s.archived {
+        if is_settled && !state.is_unseen(key) && !s.archived {
             settled.push(key.clone());
             continue;
         }
@@ -950,18 +1060,20 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             continue;
         }
         if to_pinned {
-            pinned.push(key.clone());
+            pinned.push((key, s));
             continue;
         }
-        match groups.entry(group_id(state, key, s, grouping)) {
-            std::collections::btree_map::Entry::Occupied(mut group) => group.get_mut().1.push(key.clone()),
-            std::collections::btree_map::Entry::Vacant(group) => {
-                group.insert((group_of(state, key, s, grouping).1, vec![key.clone()]));
-            }
+        write_group_id(state, key, s, grouping, &mut id_buf);
+        if let Some(group) = groups.get_mut(id_buf.as_str()) {
+            group.1.push((key, s));
+        } else {
+            let (id, header) = group_of(state, key, s, grouping);
+            groups.insert(id, (header, vec![(key, s)]));
         }
     }
     let newest_first = |v: &mut Vec<ThreadKey>| sort_newest_first(state, v);
-    let children = state.threads.keys().any(|k| state.is_unseen(k)).then(|| state.children_index());
+    let has_any_unseen = state.view.iter().any(|(k, v)| v.unseen && state.threads.contains_key(k));
+    let children = has_any_unseen.then(|| state.children_index());
     let unseen_of = |keys: &[ThreadKey]| -> Vec<ThreadKey> {
         match &children {
             Some(children) => unseen_with_descendants_index(state, children, keys),
@@ -970,13 +1082,16 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     };
     // The same, for rows already sorted: their keys in their order.
     let unseen_of_rows = |rows: &[ThreadRow]| -> Vec<ThreadKey> {
-        if children.is_none() {
+        let Some(children) = &children else {
             return Vec::new();
+        };
+        if children.is_empty() {
+            return rows.iter().filter(|r| state.is_unseen(&r.key)).map(|r| r.key.clone()).collect();
         }
         unseen_of(&rows.iter().map(|r| r.key.clone()).collect::<Vec<_>>())
     };
     if !coordinators.is_empty() {
-        let rows = sorted_rows(coordinators);
+        let rows = sorted_rows_from_refs(coordinators);
         let unseen_keys = unseen_of_rows(&rows);
         out.push(Section {
             id: RESOURCE_COORDINATORS_ID.into(),
@@ -991,7 +1106,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         });
     }
     if !pinned.is_empty() {
-        let rows = sorted_rows(pinned);
+        let rows = sorted_rows_from_refs(pinned);
         let unseen_keys = unseen_of_rows(&rows);
         out.push(Section {
             id: "pinned".into(),
@@ -1014,7 +1129,8 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             }
             let mut id = format!("g|p:{}", p.id);
             if grouping.machine {
-                id.push_str(&format!("|m:{}", p.target));
+                id.push_str("|m:");
+                id.push_str(p.target.as_str());
             }
             let (connection, older, retry) = if grouping.machine { connection(state, &p.target) } else { (None, false, false) };
             let header = Header {
@@ -1030,13 +1146,24 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             groups.insert(id, (Some(header), Vec::new()));
         }
     }
-    // Groups follow their most recent thread, whatever the order inside them. Each group's
-    // time is worked out once, not on every comparison.
-    let latest = |keys: &[ThreadKey]| keys.iter().map(|k| updated(state, k)).max().unwrap_or(0);
-    let mut groups: Vec<(i64, String, Group)> = groups.into_iter().map(|(id, group)| (latest(&group.1), id, group)).collect();
-    groups.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    for (_, id, (header, keys)) in groups {
-        let rows = sorted_rows(keys);
+    // Sort each group once (parsing `updated_at` ONCE per thread) and derive the group's latest
+    // timestamp from the same pass.
+    let mut built_groups: Vec<(i64, String, Option<Header>, Vec<ThreadRow>)> = Vec::with_capacity(groups.len());
+    for (id, (header, entries)) in groups {
+        let mut keyed: Vec<(RowSortKey<'_>, &ThreadKey)> = entries
+            .into_iter()
+            .map(|(k, s)| (row_sort_key_with(state, map, ordering, k, Some(s)), k))
+            .collect();
+        let latest = keyed.iter().filter_map(|(rk, _)| rk.updated).max().unwrap_or(0);
+        keyed.sort_by(|(ka, a), (kb, b)| cmp_row_sort_keys(ordering, (ka, a), (kb, b)));
+        let rows: Vec<ThreadRow> = keyed
+            .into_iter()
+            .map(|(k, key)| row_with(key, k.summary, k.display, age_at(k.updated), true))
+            .collect();
+        built_groups.push((latest, id, header, rows));
+    }
+    built_groups.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    for (_, id, header, rows) in built_groups {
         let unseen_keys = unseen_of_rows(&rows);
         out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len(), unseen_keys, discovery: None, rows, settled_rows: Vec::new() });
     }
@@ -1216,25 +1343,150 @@ pub fn hub_footer(state: &AppState) -> HubFooter {
     HubFooter { reachable: state.hub.attached, up, down: enabled - up }
 }
 
+/// Attempts an O(1) / O(log N) in-place update of a single thread's row in `sections` after
+/// an in-place [`AppState::upsert_summary`] with `structure_unchanged == true`. Returns
+/// `Some(((sec_idx, new_row_idx), layout_changed))` if `sections` now matches a fresh projection
+/// (where `layout_changed` is `false` when the key order and row height did not change), or
+/// `None` if a full projection is needed.
+pub fn try_update_single_summary(
+    state: &AppState,
+    map: &AttentionMap,
+    ordering: Ordering,
+    now: i64,
+    key: &ThreadKey,
+    sections: &mut [Section],
+    row_pos: Option<(usize, usize)>,
+) -> Option<((usize, usize), bool)> {
+    let s = state.summary(key)?;
+    if s.origin_kind != hird_protocol::OriginKind::Hird {
+        return None;
+    }
+    // Locate the section and row index for `key` (O(1) via hint, else scan).
+    let (sec_idx, row_idx) = match row_pos {
+        Some((si, ri)) if sections.get(si).and_then(|sec| sec.rows.get(ri)).is_some_and(|r| &r.key == key) => (si, ri),
+        _ => sections.iter().enumerate().find_map(|(si, sec)| {
+            sec.rows.iter().position(|r| &r.key == key).map(|ri| (si, ri))
+        })?,
+    };
+    let sec = &sections[sec_idx];
+    if sec.kind != SectionKind::Group {
+        return None;
+    }
+    let run_len = sec.discovery.as_ref().and_then(|d| d.caption_at).unwrap_or(sec.rows.len());
+    if row_idx >= run_len {
+        return None;
+    }
+    let updated_secs = time::secs(&s.updated_at);
+    // Check whether updating this thread's timestamp could reorder `Group` sections.
+    let new_ts = updated_secs.unwrap_or(0);
+    if sec_idx > 0
+        && let Some(prev_sec) = sections.get(sec_idx - 1)
+        && prev_sec.kind == SectionKind::Group
+    {
+        let prev_max = prev_sec.rows.first().map_or(0, |r| updated(state, &r.key));
+        if new_ts >= prev_max {
+            return None;
+        }
+    }
+    if let Some(next_sec) = sections.get(sec_idx + 1)
+        && next_sec.kind == SectionKind::Group
+        && row_idx == 0
+    {
+        let next_max = next_sec.rows.first().map_or(0, |r| updated(state, &r.key));
+        if new_ts <= next_max {
+            return None;
+        }
+    }
+
+    let sec = &mut sections[sec_idx];
+    let old_two_lines = sec.rows[row_idx].line2.is_some();
+    let rk = row_sort_key_with(state, map, ordering, key, Some(s));
+    let new_row = ThreadRow {
+        key: key.clone(),
+        title: s.title.clone(),
+        display: rk.display,
+        right: RowRight::Age(rk.updated.map(|u| time::short_age(now - u)).unwrap_or_default()),
+        line2: Some(line2_from(state, key, s)),
+        selected: state.selected_thread() == Some(key),
+        muted: state.is_muted(key, now),
+        archived: sec.rows[row_idx].archived,
+        dismissed: state.is_dismissed(key),
+    };
+    let height_changed = old_two_lines != new_row.line2.is_some();
+    sec.rows[row_idx] = new_row;
+
+    // Bubble the single updated row into sorted position within `sec.rows[..run_len]`.
+    let mut idx = row_idx;
+    while idx > 0 {
+        let prev_key = &sec.rows[idx - 1].key;
+        let prev_rk = row_sort_key(state, map, ordering, prev_key);
+        if cmp_row_sort_keys(ordering, (&rk, key), (&prev_rk, prev_key)) == std::cmp::Ordering::Less {
+            sec.rows.swap(idx - 1, idx);
+            idx -= 1;
+        } else {
+            break;
+        }
+    }
+    while idx + 1 < run_len {
+        let next_key = &sec.rows[idx + 1].key;
+        let next_rk = row_sort_key(state, map, ordering, next_key);
+        if cmp_row_sort_keys(ordering, (&rk, key), (&next_rk, next_key)) == std::cmp::Ordering::Greater {
+            sec.rows.swap(idx, idx + 1);
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    // If this section carries discovery metadata and the row moved, fall back to a full rebuild
+    // so `action_keys` stays in exact pre-disclosure order.
+    if sec.discovery.is_some() && idx != row_idx {
+        return None;
+    }
+    let layout_changed = height_changed || idx != row_idx;
+    Some(((sec_idx, idx), layout_changed))
+}
+
 /// Rows must not jump under the pointer (D116): while the user is pointing into the list (or
 /// has a row's menu open), a reorder is held back — each section keeps the order it was last
 /// shown in, threads new to it go at its end, threads gone from it go — and the chosen order
 /// returns once the pointer leaves the list.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Steady {
     shown: BTreeMap<String, Vec<ThreadKey>>,
+    /// Cached key → position maps matching `shown`, rebuilt only when a section's key list changes.
+    places: BTreeMap<String, HashMap<ThreadKey, usize>>,
+    /// O(1) fast-path memo for [`Steady::apply_shared_gen`] (stores pointer + generation, never
+    /// a strong `Rc`, so the cache keeps refcount 1 for in-place updates).
+    memo: Option<(usize, u64, bool)>,
 }
+
+impl PartialEq for Steady {
+    fn eq(&self, other: &Self) -> bool {
+        self.shown == other.shown
+    }
+}
+
+impl Eq for Steady {}
 
 impl Steady {
     /// The sections to draw: `fresh` as computed, or, while `hold`, in the order last shown.
     pub fn apply(&mut self, mut fresh: Vec<Section>, hold: bool) -> Vec<Section> {
+        self.memo = None;
         if hold {
             for s in &mut fresh {
-                let Some(places) = self.places(&s.id) else { continue };
+                let Some(before) = self.shown.get(&s.id) else { continue };
+                if before.len() == s.rows.len() + s.settled_rows.len()
+                    && before.iter().eq(s.rows.iter().chain(&s.settled_rows).map(|r| &r.key))
+                {
+                    continue;
+                }
+                let places = self.places_for(&s.id);
                 let rank = |k: &ThreadKey| places.get(k).copied().unwrap_or(usize::MAX);
                 // A stable sort: new threads keep their fresh order among themselves, at the end.
                 for rows in Self::held_runs(s) {
-                    rows.sort_by_cached_key(|r| rank(&r.key));
+                    if !rows.is_sorted_by_key(|r| rank(&r.key)) {
+                        rows.sort_by_cached_key(|r| rank(&r.key));
+                    }
                 }
             }
         }
@@ -1245,6 +1497,7 @@ impl Steady {
     /// [`Steady::apply`] on sections shared with a cache: the same result, copied only when
     /// holding actually moves a row.
     pub fn apply_shared(&mut self, fresh: std::rc::Rc<Vec<Section>>, hold: bool) -> std::rc::Rc<Vec<Section>> {
+        self.memo = None;
         if hold && fresh.iter().any(|s| self.would_move(s)) {
             return std::rc::Rc::new(self.apply(std::rc::Rc::unwrap_or_clone(fresh), true));
         }
@@ -1252,16 +1505,30 @@ impl Steady {
         fresh
     }
 
-    /// Each key's place in the order `id` was last shown, looked up once: searching the list on
-    /// every comparison made a held 5 000-row section take seconds a frame. A key listed twice
-    /// keeps its first place, as the search found it.
-    fn places(&self, id: &str) -> Option<HashMap<&ThreadKey, usize>> {
-        let before = self.shown.get(id)?;
-        let mut places: HashMap<&ThreadKey, usize> = HashMap::with_capacity(before.len());
-        for (at, key) in before.iter().enumerate() {
-            places.entry(key).or_insert(at);
+    /// [`Steady::apply_shared`] with a monotonically increasing cache version, returning
+    /// immediately in O(1) when the same cached sections are redrawn without change.
+    pub fn apply_shared_version(&mut self, fresh: std::rc::Rc<Vec<Section>>, version: u64, hold: bool) -> std::rc::Rc<Vec<Section>> {
+        let ptr = std::rc::Rc::as_ptr(&fresh) as usize;
+        if self.memo == Some((ptr, version, hold)) {
+            return fresh;
         }
-        Some(places)
+        let out = self.apply_shared(fresh, hold);
+        if std::rc::Rc::as_ptr(&out) as usize == ptr {
+            self.memo = Some((ptr, version, hold));
+        }
+        out
+    }
+
+    fn places_for(&mut self, id: &str) -> &HashMap<ThreadKey, usize> {
+        if !self.places.contains_key(id) {
+            let before = &self.shown[id];
+            let mut map = HashMap::with_capacity(before.len());
+            for (at, key) in before.iter().enumerate() {
+                map.entry(key.clone()).or_insert(at);
+            }
+            self.places.insert(id.to_owned(), map);
+        }
+        &self.places[id]
     }
 
     /// The runs of rows a hold sorts, each on its own: the ordinary rows, the discovered ones
@@ -1280,8 +1547,14 @@ impl Steady {
 
     /// Whether holding `s` would move a row: a stable sort leaves rows already in rank order
     /// where they are.
-    fn would_move(&self, s: &Section) -> bool {
-        let Some(places) = self.places(&s.id) else { return false };
+    fn would_move(&mut self, s: &Section) -> bool {
+        let Some(before) = self.shown.get(&s.id) else { return false };
+        if before.len() == s.rows.len() + s.settled_rows.len()
+            && before.iter().eq(s.rows.iter().chain(&s.settled_rows).map(|r| &r.key))
+        {
+            return false;
+        }
+        let places = self.places_for(&s.id);
         let rank = |r: &ThreadRow| places.get(&r.key).copied().unwrap_or(usize::MAX);
         let caption = s.discovery.as_ref().and_then(|d| d.caption_at);
         let (ordinary, discovered) = match caption {
@@ -1294,18 +1567,35 @@ impl Steady {
     /// Remember the order shown. A section shown as before keeps its list rather than cloning
     /// every key again on every frame.
     fn remember(&mut self, fresh: &[Section]) {
-        let mut shown = std::mem::take(&mut self.shown);
-        self.shown = fresh
-            .iter()
-            .map(|s| {
-                let keys = s.rows.iter().chain(&s.settled_rows).map(|r| &r.key);
-                let list = match shown.remove(&s.id) {
-                    Some(before) if before.iter().eq(keys.clone()) => before,
-                    _ => keys.cloned().collect(),
-                };
-                (s.id.clone(), list)
+        // Fast path: if every section id and key sequence already matches `self.shown`, nothing
+        // needs to be rebuilt or cloned.
+        if self.shown.len() == fresh.len()
+            && fresh.iter().all(|s| {
+                self.shown.get(&s.id).is_some_and(|before| {
+                    before.len() == s.rows.len() + s.settled_rows.len()
+                        && before.iter().eq(s.rows.iter().chain(&s.settled_rows).map(|r| &r.key))
+                })
             })
-            .collect();
+        {
+            return;
+        }
+        let mut shown = std::mem::take(&mut self.shown);
+        let mut old_places = std::mem::take(&mut self.places);
+        for s in fresh {
+            let keys = s.rows.iter().chain(&s.settled_rows).map(|r| &r.key);
+            let unchanged = shown.get(&s.id).is_some_and(|before| {
+                before.len() == s.rows.len() + s.settled_rows.len() && before.iter().eq(keys.clone())
+            });
+            let list = if unchanged {
+                if let Some(p) = old_places.remove(&s.id) {
+                    self.places.insert(s.id.clone(), p);
+                }
+                shown.remove(&s.id).unwrap_or_default()
+            } else {
+                keys.cloned().collect()
+            };
+            self.shown.insert(s.id.clone(), list);
+        }
     }
 }
 
@@ -1391,26 +1681,29 @@ pub(crate) fn unseen_with_descendants_index(
     children: &BTreeMap<hird_protocol::Address, Vec<ThreadKey>>,
     roots: &[ThreadKey],
 ) -> Vec<ThreadKey> {
+    if children.is_empty() {
+        return roots.iter().filter(|k| state.is_unseen(k)).cloned().collect();
+    }
     let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut stack: Vec<(ThreadKey, bool)> = roots.iter().cloned().map(|k| (k, true)).collect();
+    let mut seen: BTreeSet<&ThreadKey> = BTreeSet::new();
+    let mut stack: Vec<(&ThreadKey, bool)> = roots.iter().map(|k| (k, true)).collect();
     while let Some((key, is_root)) = stack.pop() {
         // A kept worker reached as a child belongs to its own section; skip it without
         // marking it seen, so its own root entry (it may be a root of this same section)
         // still walks it and its descendants.
-        if !is_root && worker_family::kept(state, &key) {
+        if !is_root && worker_family::kept(state, key) {
             continue;
         }
-        if !seen.insert(key.clone()) {
+        if !seen.insert(key) {
             continue;
         }
-        if state.is_unseen(&key) {
+        if state.is_unseen(key) {
             out.push(key.clone());
         }
         if let Some(kids) = children.get(&key.address()) {
             for kid in kids {
                 if !seen.contains(kid) {
-                    stack.push((kid.clone(), false));
+                    stack.push((kid, false));
                 }
             }
         }
@@ -1419,7 +1712,7 @@ pub(crate) fn unseen_with_descendants_index(
 }
 /// Convenience wrapper when no prebuilt `children_index` is in scope.
 pub(crate) fn unseen_with_descendants(state: &AppState, roots: &[ThreadKey]) -> Vec<ThreadKey> {
-    if roots.is_empty() || !state.threads.keys().any(|k| state.is_unseen(k)) {
+    if roots.is_empty() || !state.view.iter().any(|(k, v)| v.unseen && state.threads.contains_key(k)) {
         return Vec::new();
     }
     let children = state.children_index();

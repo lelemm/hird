@@ -993,7 +993,19 @@ pub fn root_of(state: &AppState, key: &ThreadKey) -> Option<Address> {
 
 /// The contextual panel exists for standalone threads as well as agent families.
 pub fn context_panel(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Option<AgentsPanel> {
-    agents_panel(state, map, key).or_else(|| {
+    let children = state.children_index();
+    context_panel_with_children(state, map, key, &children)
+}
+
+/// [`context_panel`] using a precomputed [`AppState::children_index`] to avoid scanning every
+/// thread on every frame.
+pub fn context_panel_with_children(
+    state: &AppState,
+    map: &AttentionMap,
+    key: &ThreadKey,
+    children: &std::collections::BTreeMap<Address, Vec<ThreadKey>>,
+) -> Option<AgentsPanel> {
+    agents_panel_with_children(state, map, key, children).or_else(|| {
         state.summary(key)?;
         Some(AgentsPanel {
             budget: None, root: None, spawned_by: SpawnedBy::You,
@@ -1005,9 +1017,19 @@ pub fn context_panel(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> O
 
 /// The related-agent projection, absent when no relationships exist.
 pub fn agents_panel(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Option<AgentsPanel> {
+    let children = state.children_index();
+    agents_panel_with_children(state, map, key, &children)
+}
+
+/// [`agents_panel`] using a precomputed [`AppState::children_index`].
+pub fn agents_panel_with_children(
+    state: &AppState,
+    map: &AttentionMap,
+    key: &ThreadKey,
+    children: &std::collections::BTreeMap<Address, Vec<ThreadKey>>,
+) -> Option<AgentsPanel> {
     let s = state.summary(key)?;
     let me = key.address();
-    let children = state.children_index();
 
     // Workers, depth-first.
     let mut workers = Vec::new();
@@ -1036,7 +1058,7 @@ pub fn agents_panel(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Op
         }
     }
     let mut seen = BTreeSet::from([key.clone()]);
-    walk(state, map, &children, &me, 0, &mut workers, &mut seen);
+    walk(state, map, children, &me, 0, &mut workers, &mut seen);
     let direct_workers = workers.iter().filter(|w| w.depth == 0).count();
 
     // Parent.

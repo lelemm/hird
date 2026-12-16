@@ -136,8 +136,11 @@ fn words(s: &str) -> Vec<String> {
     s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
 }
 
-/// Levenshtein distance, on characters (bytes when both words are ASCII).
-fn distance<T: PartialEq>(a: &[T], b: &[T]) -> usize {
+/// Bounded Levenshtein distance: returns `Some(d)` if the edit distance is `<= max`, else `None`.
+fn distance_bounded<T: PartialEq>(a: &[T], b: &[T], max: usize) -> Option<usize> {
+    if a.len().abs_diff(b.len()) > max {
+        return None;
+    }
     // Words are short: the two rows live on the stack unless one is very long.
     let mut stack = [0usize; 2 * 64];
     let mut heap = Vec::new();
@@ -153,13 +156,22 @@ fn distance<T: PartialEq>(a: &[T], b: &[T]) -> usize {
     }
     for (i, ca) in a.iter().enumerate() {
         cur[0] = i + 1;
+        let mut row_min = cur[0];
         for (j, cb) in b.iter().enumerate() {
             let cost = usize::from(ca != cb);
-            cur[j + 1] = (prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1);
+            let v = (prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1);
+            cur[j + 1] = v;
+            if v < row_min {
+                row_min = v;
+            }
+        }
+        if row_min > max {
+            return None;
         }
         std::mem::swap(&mut prev, &mut cur);
     }
-    prev[b.len()]
+    let d = prev[b.len()];
+    (d <= max).then_some(d)
 }
 
 /// The smaller of the distances from `q` to the whole of `t` and to its first `q.len()`
@@ -170,38 +182,61 @@ fn typo<T: PartialEq>(q: &[T], t: &[T], allowed: usize) -> Option<(usize, bool)>
     if t.len() <= q.len() && q.len() - t.len() > allowed {
         return None;
     }
-    let whole = distance(q, t);
-    let prefix = if t.len() > q.len() { distance(q, &t[..q.len()]) } else { whole };
-    let d = whole.min(prefix);
-    (d <= allowed).then_some((d, d == whole))
+    let whole = distance_bounded(q, t, allowed);
+    if t.len() <= q.len() {
+        return whole.map(|d| (d, true));
+    }
+    let prefix_bound = whole.map_or(allowed, |w| w.min(allowed));
+    let prefix = distance_bounded(q, &t[..q.len()], prefix_bound);
+    match (whole, prefix) {
+        (Some(w), Some(p)) if p < w => Some((p, false)),
+        (Some(w), _) => Some((w, true)),
+        (None, Some(p)) => Some((p, false)),
+        (None, None) => None,
+    }
 }
 
-/// How well one query word matches one title word, 0–1.
-fn word_score(q: &str, t: &str) -> f64 {
-    if q == t {
+struct QueryWord {
+    text: String,
+    char_len: usize,
+    allowed: usize,
+    is_ascii: bool,
+}
+
+impl QueryWord {
+    fn new(text: String) -> Self {
+        let is_ascii = text.is_ascii();
+        let char_len = if is_ascii { text.len() } else { text.chars().count() };
+        let allowed = match char_len {
+            0..=3 => 0,
+            4..=6 => 1,
+            _ => 2,
+        };
+        Self { text, char_len, allowed, is_ascii }
+    }
+}
+
+/// How well one pre-analyzed query word matches one lowercased title word, 0–1.
+fn word_score_pre(q: &QueryWord, t: &str) -> f64 {
+    if q.text == t {
         return 1.0;
     }
-    if t.starts_with(q) {
+    if t.starts_with(q.text.as_str()) {
         // A longer covered share of the word scores higher.
-        return 0.8 + 0.15 * (q.chars().count() as f64 / t.chars().count() as f64);
+        let t_len = if t.is_ascii() { t.len() } else { t.chars().count() };
+        return 0.8 + 0.15 * (q.char_len as f64 / t_len as f64);
     }
-    let q_len = q.chars().count();
-    if q_len >= 3 && t.contains(q) {
+    if q.char_len >= 3 && t.contains(q.text.as_str()) {
         return 0.7;
     }
-    let allowed = match q_len {
-        0..=3 => 0,
-        4..=6 => 1,
-        _ => 2,
-    };
-    if allowed == 0 {
+    if q.allowed == 0 {
         return 0.0;
     }
     // A typo in the whole word, or in the part of it the user has typed so far.
-    let found = if q.is_ascii() && t.is_ascii() {
-        typo(q.as_bytes(), t.as_bytes(), allowed)
+    let found = if q.is_ascii && t.is_ascii() {
+        typo(q.text.as_bytes(), t.as_bytes(), q.allowed)
     } else {
-        typo(&q.chars().collect::<Vec<_>>(), &t.chars().collect::<Vec<_>>(), allowed)
+        typo(&q.text.chars().collect::<Vec<_>>(), &t.chars().collect::<Vec<_>>(), q.allowed)
     };
     let Some((d, whole)) = found else { return 0.0 };
     let base = if whole { 0.65 } else { 0.55 };
@@ -213,27 +248,37 @@ pub fn title_score(query: &str, title: &str) -> f64 {
     TitleQuery::new(query).score(title)
 }
 
+#[cfg(test)]
+fn word_score(q: &str, t: &str) -> f64 {
+    word_score_pre(&QueryWord::new(q.to_owned()), t)
+}
+
 /// A query's words, split once for scoring many titles.
-struct TitleQuery(Vec<String>);
+pub(crate) struct TitleQuery(Vec<QueryWord>);
 
 impl TitleQuery {
-    fn new(query: &str) -> Self {
-        Self(words(query))
+    pub(crate) fn new(query: &str) -> Self {
+        Self(words(query).into_iter().map(QueryWord::new).collect())
     }
 
-    /// [`title_score`] of this query.
-    fn score(&self, title: &str) -> f64 {
+    fn score_slices(&self, t: &[&str]) -> f64 {
         let q = &self.0;
-        let t = words(title);
         if q.is_empty() || t.is_empty() {
             return 0.0;
         }
         let mut total = 0.0;
-        let mut used = vec![false; t.len()];
+        let mut stack_used = [false; 64];
+        let mut heap_used = Vec::new();
+        let used: &mut [bool] = if t.len() <= stack_used.len() {
+            &mut stack_used[..t.len()]
+        } else {
+            heap_used.resize(t.len(), false);
+            &mut heap_used
+        };
         for qw in q {
             let mut best = (0.0, None);
             for (i, tw) in t.iter().enumerate() {
-                let s = word_score(qw, tw) - if used[i] { 0.2 } else { 0.0 };
+                let s = word_score_pre(qw, tw) - if used[i] { 0.2 } else { 0.0 };
                 if s > best.0 {
                     best = (s, Some(i));
                 }
@@ -249,17 +294,67 @@ impl TitleQuery {
         }
         let mut score = total / q.len() as f64;
         // The query's words in the title's order, from its start, are a slightly better match.
-        if t.first().is_some_and(|w| word_score(&q[0], w) > 0.0) {
+        if t.first().is_some_and(|w| word_score_pre(&q[0], w) > 0.0) {
             score += 0.02;
         }
         score.min(1.0)
     }
+
+    /// [`title_score`] of this query.
+    pub(crate) fn score(&self, title: &str) -> f64 {
+        if self.0.is_empty() || title.is_empty() {
+            return 0.0;
+        }
+        if title.is_ascii() && title.len() <= 256 {
+            let mut buf = [0u8; 256];
+            let bytes = title.as_bytes();
+            for (dst, &src) in buf[..bytes.len()].iter_mut().zip(bytes) {
+                *dst = src.to_ascii_lowercase();
+            }
+            let lower = std::str::from_utf8(&buf[..bytes.len()]).unwrap_or("");
+            let mut slices = [""; 64];
+            let mut count = 0;
+            let mut overflow = false;
+            for w in lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()) {
+                if count < slices.len() {
+                    slices[count] = w;
+                    count += 1;
+                } else {
+                    overflow = true;
+                    break;
+                }
+            }
+            if !overflow {
+                return self.score_slices(&slices[..count]);
+            }
+        }
+        let owned = words(title);
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        self.score_slices(&refs)
+    }
+}
+
+/// Whether `"{target}/{id}"` starts with `prefix` without allocating.
+fn address_starts_with(target: &str, id: &str, prefix: &str) -> bool {
+    if prefix.len() <= target.len() {
+        return target.starts_with(prefix);
+    }
+    let Some(rest) = prefix.strip_prefix(target) else { return false };
+    let Some(rest) = rest.strip_prefix('/') else { return false };
+    id.starts_with(rest)
+}
+
+/// Whether `"{target}/{id}"` equals `query` without allocating.
+fn address_eq(target: &str, id: &str, query: &str) -> bool {
+    let Some(rest) = query.strip_prefix(target) else { return false };
+    rest.strip_prefix('/') == Some(id)
 }
 
 /// Which cached rows a search needs, decided from a row's id, conversation id, title and state
 /// before its whole summary is read (the hub reads thousands per search). A first page keeps
 /// every row [`rank`] could return — every id match and every title match, so `rank` over the
 /// kept rows answers exactly as over all of them; a cursor's page keeps the rows it shows.
+#[cfg(test)]
 pub(crate) struct Wanted {
     query: String,
     target: Option<TargetId>,
@@ -269,6 +364,7 @@ pub(crate) struct Wanted {
     keys: Option<std::collections::HashSet<(TargetId, ThreadId)>>,
 }
 
+#[cfg(test)]
 impl Wanted {
     /// For `params`; a cursor's rows are those `pager` will show for it at `now`.
     pub(crate) fn new(params: &FindParams, pager: &Pager, now: Instant) -> Self {
@@ -297,13 +393,259 @@ impl Wanted {
         }
         if self.id_like {
             let q = self.query.as_str();
-            let address = Address::new(target, &ThreadId::new(id));
-            if [id, native_id.unwrap_or_default(), address.as_str()].iter().any(|k| !k.is_empty() && k.starts_with(q)) {
+            if id.starts_with(q)
+                || native_id.is_some_and(|n| !n.is_empty() && n.starts_with(q))
+                || address_starts_with(target.as_str(), id, q)
+            {
                 return true;
             }
         }
         self.title.score(title) > 0.0
     }
+}
+
+/// One pre-ranked match before full `ThreadSummary` hydration (only the returned page is loaded).
+pub(crate) type RankedHit = (TargetId, ThreadId, MatchKind, bool, f64);
+
+/// Compact per-thread metadata kept in the hub's in-memory search index.
+#[derive(Debug)]
+struct IndexedRow {
+    id: ThreadId,
+    native_id: Option<String>,
+    state: String,
+    updated_at: String,
+    word_ids: Box<[u32]>,
+}
+
+/// Per-target inverted word index over cached thread titles, ids, and states.
+/// Gives exact parity with [`rank`] without scanning or deserializing SQLite JSON rows.
+#[derive(Debug, Default)]
+pub(crate) struct TargetSearchIndex {
+    rows: Vec<Option<IndexedRow>>,
+    by_id: HashMap<ThreadId, u32>,
+    vocab: Vec<String>,
+    vocab_map: HashMap<String, u32>,
+    postings: Vec<Vec<u32>>,
+}
+
+impl TargetSearchIndex {
+    pub(crate) fn upsert(&mut self, id: ThreadId, native_id: Option<String>, state: String, updated_at: String, title: &str) {
+        if let Some(&old_slot) = self.by_id.get(&id) {
+            self.rows[old_slot as usize] = None;
+        }
+        let slot = u32::try_from(self.rows.len()).expect("thread count fits u32");
+        let mut word_ids = Vec::new();
+        for w in words(title) {
+            let vid = match self.vocab_map.get(&w) {
+                Some(&vid) => vid,
+                None => {
+                    let vid = u32::try_from(self.vocab.len()).expect("vocab fits u32");
+                    self.vocab.push(w.clone());
+                    self.vocab_map.insert(w, vid);
+                    self.postings.push(Vec::new());
+                    vid
+                }
+            };
+            word_ids.push(vid);
+        }
+        // Add each distinct word in this title to its posting list once.
+        for (i, &vid) in word_ids.iter().enumerate() {
+            if !word_ids[..i].contains(&vid) {
+                self.postings[vid as usize].push(slot);
+            }
+        }
+        self.by_id.insert(id.clone(), slot);
+        self.rows.push(Some(IndexedRow {
+            id,
+            native_id,
+            state,
+            updated_at,
+            word_ids: word_ids.into_boxed_slice(),
+        }));
+    }
+
+    pub(crate) fn remove(&mut self, id: &ThreadId) {
+        if let Some(slot) = self.by_id.remove(id) {
+            self.rows[slot as usize] = None;
+        }
+    }
+}
+
+/// Searches one or more [`TargetSearchIndex`]es, returning every match in the exact order of
+/// [`rank`] (without loading full summaries).
+pub(crate) fn search_indexes(
+    indexes: &[(&TargetId, &TargetSearchIndex)],
+    params: &FindParams,
+) -> (Vec<RankedHit>, bool) {
+    let query = params.query.trim();
+    if query.is_empty() {
+        return (Vec::new(), false);
+    }
+    let state_filter = params.state.as_ref().map(ThreadState::as_str);
+
+    if looks_like_id(query) {
+        let mut exact: Vec<(RankedHit, &str)> = Vec::new();
+        let mut prefix: Vec<(RankedHit, &str)> = Vec::new();
+        for &(target, index) in indexes {
+            if params.target.as_ref().is_some_and(|t| t != target) {
+                continue;
+            }
+            let target_str = target.as_str();
+            for row in index.rows.iter().flatten() {
+                if state_filter.is_some_and(|st| row.state != st) {
+                    continue;
+                }
+                let id_str = row.id.as_str();
+                let native = row.native_id.as_deref().unwrap_or_default();
+                let exact_kind = if id_str == query {
+                    Some(MatchKind::Id)
+                } else if !native.is_empty() && native == query {
+                    Some(MatchKind::NativeId)
+                } else if address_eq(target_str, id_str, query) {
+                    Some(MatchKind::Address)
+                } else {
+                    None
+                };
+                if let Some(kind) = exact_kind {
+                    exact.push(((target.clone(), row.id.clone(), kind, true, 1.0), row.updated_at.as_str()));
+                } else if exact.is_empty() {
+                    let prefix_kind = if id_str.starts_with(query) {
+                        Some(MatchKind::Id)
+                    } else if !native.is_empty() && native.starts_with(query) {
+                        Some(MatchKind::NativeId)
+                    } else if address_starts_with(target_str, id_str, query) {
+                        Some(MatchKind::Address)
+                    } else {
+                        None
+                    };
+                    if let Some(kind) = prefix_kind {
+                        prefix.push(((target.clone(), row.id.clone(), kind, false, 1.0), row.updated_at.as_str()));
+                    }
+                }
+            }
+        }
+        let (mut hits, ambiguous) = if exact.is_empty() {
+            let n = prefix.len();
+            (prefix, n > 1)
+        } else {
+            let n = exact.len();
+            (exact, n > 1)
+        };
+        if !hits.is_empty() {
+            hits.sort_by(|a, b| b.1.cmp(a.1));
+            return (hits.into_iter().map(|(h, _)| h).collect(), ambiguous);
+        }
+    }
+
+    let tq = TitleQuery::new(query);
+    if tq.0.is_empty() {
+        return (Vec::new(), false);
+    }
+    let mut hits: Vec<(RankedHit, &str)> = Vec::new();
+    for &(target, index) in indexes {
+        if params.target.as_ref().is_some_and(|t| t != target) {
+            continue;
+        }
+        // Score each query word against this target's deduplicated vocabulary ONCE.
+        let mut qw_matches: Vec<HashMap<u32, f64>> = Vec::with_capacity(tq.0.len());
+        let mut seed_idx = 0usize;
+        let mut seed_count = usize::MAX;
+        let mut any_empty = false;
+        for (qi, qw) in tq.0.iter().enumerate() {
+            let mut matched = HashMap::new();
+            let mut postings_total = 0usize;
+            for (vid, w) in index.vocab.iter().enumerate() {
+                if qw.is_ascii && w.is_ascii() && w.len() + qw.allowed < qw.text.len() {
+                    continue;
+                }
+                let s = word_score_pre(qw, w);
+                if s > 0.0 {
+                    let vid_u32 = vid as u32;
+                    postings_total += index.postings[vid].len();
+                    matched.insert(vid_u32, s);
+                }
+            }
+            if matched.is_empty() {
+                any_empty = true;
+                break;
+            }
+            if postings_total < seed_count {
+                seed_count = postings_total;
+                seed_idx = qi;
+            }
+            qw_matches.push(matched);
+        }
+        if any_empty {
+            continue;
+        }
+
+        // Visit every candidate row from the smallest query-word posting union once.
+        let mut seen_slots = std::collections::HashSet::with_capacity(seed_count.min(index.rows.len()));
+        let mut stack_used = [false; 64];
+        let mut heap_used = Vec::new();
+        for &vid in qw_matches[seed_idx].keys() {
+            for &slot in &index.postings[vid as usize] {
+                if !seen_slots.insert(slot) {
+                    continue;
+                }
+                let Some(row) = index.rows[slot as usize].as_ref() else { continue };
+                if state_filter.is_some_and(|st| row.state != st) {
+                    continue;
+                }
+                let wlen = row.word_ids.len();
+                if wlen == 0 {
+                    continue;
+                }
+                let used: &mut [bool] = if wlen <= stack_used.len() {
+                    stack_used[..wlen].fill(false);
+                    &mut stack_used[..wlen]
+                } else {
+                    heap_used.clear();
+                    heap_used.resize(wlen, false);
+                    &mut heap_used
+                };
+                let mut total = 0.0;
+                let mut ok = true;
+                for matched in &qw_matches {
+                    let mut best = (0.0, None);
+                    for (i, &wvid) in row.word_ids.iter().enumerate() {
+                        let base = matched.get(&wvid).copied().unwrap_or(0.0);
+                        let s = base - if used[i] { 0.2 } else { 0.0 };
+                        if s > best.0 {
+                            best = (s, Some(i));
+                        }
+                    }
+                    let (s, at) = best;
+                    if s <= 0.0 {
+                        ok = false;
+                        break;
+                    }
+                    if let Some(i) = at {
+                        used[i] = true;
+                    }
+                    total += s;
+                }
+                if !ok {
+                    continue;
+                }
+                let mut score = total / tq.0.len() as f64;
+                if row.word_ids.first().is_some_and(|wvid| qw_matches[0].contains_key(wvid)) {
+                    score += 0.02;
+                }
+                let score = score.min(1.0);
+                if score > 0.0 {
+                    hits.push(((target.clone(), row.id.clone(), MatchKind::Title, false, score), row.updated_at.as_str()));
+                }
+            }
+        }
+    }
+    hits.sort_by(|a, b| {
+        b.0.4
+            .partial_cmp(&a.0.4)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.1.cmp(a.1))
+    });
+    (hits.into_iter().map(|(h, _)| h).collect(), false)
 }
 
 /// Every thread of `threads` (each with its target) that matches `params`, best first.
@@ -424,6 +766,69 @@ impl Pager {
         self.page_with_unanswered(threads, params, now, Vec::new())
     }
 
+    /// One page from pre-ranked hits and only the summaries needed for this page.
+    pub(crate) fn page_preranked(
+        &mut self,
+        hits: Vec<RankedHit>,
+        ambiguous: bool,
+        summaries: &HashMap<(TargetId, ThreadId), ThreadSummary>,
+        params: &FindParams,
+        now: Instant,
+        unanswered: Vec<TargetId>,
+    ) -> Result<FindResult, CursorExpired> {
+        self.snapshots.retain(|_, s| now.duration_since(s.created) < CURSOR_TTL);
+        let (mut snapshot, offset) = match &params.cursor {
+            Some(cursor) => {
+                let (id, offset) = cursor.split_once('.').ok_or(CursorExpired)?;
+                let offset: usize = offset.parse().map_err(|_| CursorExpired)?;
+                let snap = self.snapshots.remove(id).ok_or(CursorExpired)?;
+                (snap, offset)
+            }
+            None => {
+                let page = params.limit.map_or(PAGE_MAX, |l| (l as usize).clamp(1, PAGE_MAX));
+                (Snapshot { hits, unanswered: Vec::new(), ambiguous, page, created: now }, 0)
+            }
+        };
+        snapshot.unanswered.extend(unanswered);
+        snapshot.unanswered.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        snapshot.unanswered.dedup();
+        let unanswered = snapshot.unanswered.clone();
+        let end = (offset + snapshot.page).min(snapshot.hits.len());
+        let results = snapshot.hits[offset.min(end)..end]
+            .iter()
+            .filter_map(|(target, thread, matched, exact, score)| {
+                let summary = summaries.get(&(target.clone(), thread.clone()))?;
+                Some(FoundThread {
+                    target: target.clone(),
+                    address: Address::new(target, thread),
+                    matched: *matched,
+                    exact: *exact,
+                    score: *score,
+                    thread: summary.clone(),
+                })
+            })
+            .collect();
+        let total = u32::try_from(snapshot.hits.len()).unwrap_or(u32::MAX);
+        let ambiguous = snapshot.ambiguous;
+        let cursor = (end < snapshot.hits.len()).then(|| {
+            let id = params.cursor.as_ref().and_then(|c| c.split_once('.')).map_or_else(
+                || {
+                    self.next_id += 1;
+                    format!("f{}", self.next_id)
+                },
+                |(id, _)| id.to_owned(),
+            );
+            if self.snapshots.len() >= MAX_CURSORS
+                && let Some(oldest) = self.snapshots.iter().min_by_key(|(_, s)| s.created).map(|(k, _)| k.clone())
+            {
+                self.snapshots.remove(&oldest);
+            }
+            self.snapshots.insert(id.clone(), snapshot);
+            format!("{id}.{end}")
+        });
+        Ok(FindResult { results, total, ambiguous, cursor, unanswered })
+    }
+
     pub(crate) fn page_with_unanswered(
         &mut self, threads: &[(TargetId, ThreadSummary)], params: &FindParams, now: Instant, unanswered: Vec<TargetId>,
     ) -> Result<FindResult, CursorExpired> {
@@ -518,6 +923,40 @@ mod tests {
 
     fn ids(r: &Ranked) -> Vec<&str> {
         r.results.iter().map(|f| f.thread.id.as_str()).collect()
+    }
+
+    #[test]
+    fn search_index_matches_rank_for_ids_prefixes_addresses_titles_and_typos() {
+        let mut rows = fleet();
+        let mut by_target: HashMap<TargetId, TargetSearchIndex> = HashMap::new();
+        for (t, s) in &rows {
+            by_target.entry(t.clone()).or_default().upsert(
+                s.id.clone(),
+                s.native_id.clone(),
+                s.state.as_str().to_owned(),
+                s.updated_at.as_str().to_owned(),
+                &s.title,
+            );
+        }
+        // Update one row and verify stale postings are ignored.
+        rows[0].1.title = "Renamed CI integration pipeline".into();
+        by_target.get_mut(&rows[0].0).unwrap().upsert(
+            rows[0].1.id.clone(),
+            rows[0].1.native_id.clone(),
+            rows[0].1.state.as_str().to_owned(),
+            rows[0].1.updated_at.as_str().to_owned(),
+            &rows[0].1.title,
+        );
+        let refs: Vec<(&TargetId, &TargetSearchIndex)> = by_target.iter().collect();
+        for q in ["ci integ", "intgration", "handshak", "t_aaaa", "t_aaaa1111", "019a-77aa-bb", "tg_local/t_aaaa1111", "pipeline", "missing_xyz"] {
+            let params = FindParams { query: q.into(), ..Default::default() };
+            let expected = rank(&rows, &params);
+            let (got_hits, got_amb) = search_indexes(&refs, &params);
+            assert_eq!(got_amb, expected.ambiguous, "query={q}");
+            let exp_tuples: Vec<_> = expected.results.iter().map(|f| (f.target.clone(), f.thread.id.clone(), f.matched, f.exact, f.score.to_bits())).collect();
+            let got_tuples: Vec<_> = got_hits.iter().map(|(t, id, m, e, s)| (t.clone(), id.clone(), *m, *e, s.to_bits())).collect();
+            assert_eq!(got_tuples, exp_tuples, "query={q}");
+        }
     }
 
     #[test]
