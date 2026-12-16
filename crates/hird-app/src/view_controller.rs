@@ -418,7 +418,9 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
             if !changes.is_empty() || commander_reply.is_some() {
                 let mut frame = json!({ "views": changes });
                 if previous.is_empty() {
-                    frame["designMetrics"] = hird_core::design::metrics();
+                    let mut design = hird_core::design::metrics();
+                    design["logoPaints"] = crate::logos::paints_json();
+                    frame["designMetrics"] = design;
                 }
                 if let Some(reply) = commander_reply.take() {
                     frame["commanderReply"] = reply;

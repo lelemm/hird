@@ -133,10 +133,14 @@ fun DesignIcon(name: String, tint: Color, modifier: Modifier = Modifier, size: D
     }
 }
 
-/** A harness logo: an SVG path from the frame, fitted into a square and filled with [tint]. */
+/**
+ * A harness logo: an SVG path from the frame, fitted into a square and filled with [tint] — or,
+ * for a logo with its own multi-colour paint (AGY's gradient), with that paint at [tint]'s alpha.
+ */
 @Composable
 fun Logo(d: String, tint: Color, modifier: Modifier = Modifier, size: Dp = 16.dp) {
     val path = remember(d) { runCatching { svgPath(d) }.getOrNull() } ?: return
+    val paint = LocalMetrics.current.logoPaints[d]
     Canvas(modifier.size(size)) {
         val b = path.getBounds()
         if (b.width <= 0f || b.height <= 0f) return@Canvas
@@ -145,7 +149,10 @@ fun Logo(d: String, tint: Color, modifier: Modifier = Modifier, size: Dp = 16.dp
         val dy = (this.size.height - b.height * s) / 2f
         translate(dx, dy) {
             scale(s, s, pivot = Offset.Zero) {
-                translate(-b.left, -b.top) { drawPath(path, tint) }
+                translate(-b.left, -b.top) {
+                    if (paint == null) drawPath(path, tint)
+                    else paint.brushes.forEach { drawPath(path, it, alpha = tint.alpha) }
+                }
             }
         }
     }

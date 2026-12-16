@@ -99,6 +99,9 @@ class HirdMetrics(private val design: JsonElement?, val compact: Boolean) {
     }.toMap()
 
     fun glyph(name: String): String? = glyphs[name]
+
+    /** Multi-colour logo paints, keyed by the logo's path (`logoPaints`). */
+    val logoPaints: Map<String, LogoPaint> = LogoPaint.table(design["logoPaints"])
 }
 
 internal val LocalComposerChrome = staticCompositionLocalOf { false }
