@@ -2917,8 +2917,15 @@ export class Core {
     }
   }
 
-  /** Items of a thread: the harness's stored history overlaid with the journal. */
-  async ensureProjection(rt: ThreadRuntime): Promise<Projection> {
+  /**
+   * Items of a thread: the harness's stored history overlaid with the journal. A projection
+   * built here includes the provider events handed to the thread so far (`current`), as a
+   * reader that does not subscribe never sees what follows. Only an opening `thread/read`,
+   * which a subscription continues live, passes `current: false` (`open-thread-slow-disk`).
+   */
+  async ensureProjection(rt: ThreadRuntime, current = true): Promise<Projection> {
+    if (rt.projection) return rt.projection;
+    if (current) await this.providerTails.get(this.nativeKey(rt.record.instance, rt.record.native));
     if (rt.projection) return rt.projection;
     if (!rt.projectionLoading) {
       rt.projectionLoading = (async () => {
@@ -3111,7 +3118,7 @@ export class Core {
     const olderPrefix = "history:";
     const forward = p.around != null || cursor?.startsWith(newerPrefix);
     if (forward || cursor?.startsWith(olderPrefix) || (!cursor && maxItems !== Infinity)) {
-      const projection = await this.ensureProjection(rt);
+      const projection = await this.ensureProjection(rt, false);
       this.flushDeltas(rt);
       const journal = this.journalOf(rt);
       const position = { epoch: journal.epoch, seq: journal.headSeq };
@@ -3189,7 +3196,7 @@ export class Core {
       snap = found;
       offset = Number(off) || 0;
     } else {
-      const projection = await this.ensureProjection(rt);
+      const projection = await this.ensureProjection(rt, false);
       // Synchronous from here: the snapshot and its position belong together.
       this.flushDeltas(rt);
       const journal = this.journalOf(rt);

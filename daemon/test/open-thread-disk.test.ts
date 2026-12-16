@@ -223,3 +223,38 @@ test("on a slow disk, opening a thread whose turn is streaming does not wait for
   await reader.close();
   await writer.close();
 });
+
+test("a reader that does not subscribe still gets the provider events handed to the thread before it read", async (t) => {
+  const { startDaemon, client, startThread, until, fakeOf } = await import("./helpers.js");
+  const home = tmpHome("open-current-");
+  const daemon = await startDaemon(home);
+  const c = await client(daemon);
+  const syncBefore = Persistence.prototype.syncOpenFile;
+  t.after(async () => {
+    Persistence.prototype.syncOpenFile = syncBefore;
+    await c.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId, turnId } = await startThread(c, "/fake say ready");
+  const rt = daemon.core.thread(threadId)!;
+  await until(() => !rt.activeTurn);
+  const native = rt.record.native;
+  const tool = { id: "current-tool", kind: "toolCall", tool: "command", title: "fixture", turnId, status: "inProgress" } as const;
+  // A slow disk while a tool streams 40 000 bytes of output and the harness then reports it:
+  // each output write is synced before the event that carries it is journaled.
+  const syncSpool = Persistence.prototype.syncOpenFile;
+  Persistence.prototype.syncOpenFile = function (fd, kind, dir) {
+    if (kind !== "tool output spool") return syncSpool.call(this, fd, kind, dir);
+    return new Promise<void>((resolve) => setTimeout(resolve, 300)).then(() => syncSpool.call(this, fd, kind, dir));
+  };
+  rt.projection = null;
+  fakeOf(daemon).events.emit({ type: "itemStarted", thread: native, item: tool });
+  fakeOf(daemon).events.emit({ type: "itemDelta", thread: native, itemId: tool.id, field: "output", delta: "A".repeat(40000) });
+  fakeOf(daemon).events.emit({ type: "itemUpdated", thread: native, item: tool });
+  await until(() => rt.journal!.itemStateAt(tool.id, rt.journal!.headSeq)?.kind === "toolCall", "the tool to be journaled");
+  // Opening the tool's whole output, as a window does, without subscribing to the thread.
+  const read = await c.request("item/read", { threadId, itemId: tool.id, offset: 39998, maxBytes: 6 });
+  assert.equal(read.totalBytes, 40000);
+  assert.equal(read.data, "AA");
+});
