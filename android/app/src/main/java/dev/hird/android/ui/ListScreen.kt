@@ -159,12 +159,20 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
         },
         cancel = { dragAt = null },
     )
-    val toggle: (String) -> Unit = { id ->
+    // Grouped by tag a thread is listed under each of its tags: a range runs over the rows as
+    // shown, from the very row last tapped (section and thread), not from a thread's first copy.
+    val visibleRows = sections.flatMap { sec -> sec["rows"].objects.map { rowKey(sec["id"].str, it["id"].str) } }
+    var anchorRow by remember { mutableStateOf<String?>(null) }
+    val toggle: (String, String) -> Unit = { sid, id ->
+        val here = rowKey(sid, id)
         if (rangeMode && selection.isNotEmpty()) {
-            val a = visibleIds.indexOf(selection.last()); val b = visibleIds.indexOf(id)
-            if (a >= 0 && b >= 0) select(selection + visibleIds.subList(minOf(a, b), maxOf(a, b) + 1))
+            val a = anchorRow?.let { visibleRows.indexOf(it) }?.takeIf { it >= 0 }
+                ?: visibleRows.indexOfFirst { rowKeyId(it) == selection.last() }
+            val b = visibleRows.indexOf(here)
+            if (a >= 0 && b >= 0) select(selection + visibleRows.subList(minOf(a, b), maxOf(a, b) + 1).map(::rowKeyId))
             rangeMode = false
         } else select(if (id in selection) selection - id else selection + id)
+        anchorRow = here
     }
 
     // The controller refreshes pull requests for the rows on screen (`shell.prVisible`).
@@ -256,7 +264,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                         ThreadRow(row,
                             selected = rid in selection,
                             drag = dragHandler.takeUnless { startup.readOnly },
-                            onOpen = { if (!startup.readOnly && selection.isNotEmpty()) toggle(rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
+                            onOpen = { if (!startup.readOnly && selection.isNotEmpty()) toggle(sid, rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
                             onHold = if (startup.readOnly) null else { { rowMenu = row } },
                             prAction = { action, number -> send("pr.action", mapOf("id" to rid, "action" to action, "number" to number)) },
                             prOthers = { if (!startup.readOnly) prOthers = row }, prMenu = { if (!startup.readOnly) prMenu = row },
@@ -375,7 +383,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                             ThreadRow(row,
                                 selected = rid in selection,
                                 drag = dragHandler.takeUnless { startup.readOnly },
-                                onOpen = { if (!startup.readOnly && selection.isNotEmpty()) toggle(rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
+                                onOpen = { if (!startup.readOnly && selection.isNotEmpty()) toggle(sid, rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
                                 onHold = if (startup.readOnly) null else { { rowMenu = row } },
                                 prAction = { action, number -> send("pr.action", mapOf("id" to rid, "action" to action, "number" to number)) },
                                 prOthers = { if (!startup.readOnly) prOthers = row }, prMenu = { if (!startup.readOnly) prMenu = row },
@@ -478,7 +486,13 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             .takeIf { row["id"].str in visibleIds }
         ActionSheet(title, ActionItem.list(row["actions"]) + listOfNotNull(selectThread), { rowMenu = null }) { a ->
             when (a.id) {
-                "local.selectThread" -> toggle(row["id"].str)
+                "local.selectThread" -> {
+                    val id = row["id"].str
+                    // The row held: its section, else the thread's first.
+                    val sid = sections.firstOrNull { sec -> sec["rows"].objects.any { it === row } }?.get("id").text
+                        ?: sections.firstOrNull { sec -> sec["rows"].objects.any { it["id"].str == id } }?.get("id").text.orEmpty()
+                    toggle(sid, id)
+                }
                 "copyId" -> clipboard.setText(AnnotatedString(row["copyId"].text ?: row["id"].str))
                 else -> send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(row["id"].str)))
             }

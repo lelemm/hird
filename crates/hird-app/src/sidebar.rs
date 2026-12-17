@@ -741,10 +741,14 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
     let cache_version = if secs_ptr == fresh_ptr { layout_version } else { 0 };
     // The multi-selection (D138) keeps only rows still listed, in the order they are shown.
     if !crate::sidebar_cache::list_order_matches(app, secs_ptr, cache_version) {
-        // Each thread once: grouped by tag it is listed under each of its tags.
-        let order = hird_core::bulk::listed_once(secs.iter().flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| settled_visible(app, s, &app.ui.search))).map(|r| r.key.clone())));
+        // Every row as shown: grouped by tag a thread is listed under each of its tags, and a
+        // range runs over the rows between the two clicked, not from a thread's first copy.
+        let (order, sections): (Vec<hird_core::ThreadKey>, Vec<String>) = secs.iter()
+            .flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| settled_visible(app, s, &app.ui.search))).map(|r| (r.key.clone(), s.id.clone())))
+            .unzip();
         app.ui.list_sel.retain_listed(&order);
         app.ui.list_order = order;
+        app.ui.list_order_sections = sections;
         crate::sidebar_cache::remember_list_order(app, secs_ptr, cache_version);
     } else if !app.ui.list_sel.is_empty() {
         let order = std::mem::take(&mut app.ui.list_order);
@@ -2306,7 +2310,12 @@ pub(crate) fn thread_row(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, row:
             hird_core::bulk::Click::Plain
         };
         let order = std::mem::take(&mut app.ui.list_order);
-        let open = app.ui.list_sel.click(&order, &row.key, click, selected);
+        // This very row: grouped by tag the thread may be listed in other sections too.
+        let at = order.iter().zip(&app.ui.list_order_sections).position(|(k, sid)| *k == row.key && *sid == s.id);
+        let open = match at {
+            Some(at) => app.ui.list_sel.click_at(&order, at, click, selected),
+            None => app.ui.list_sel.click(&order, &row.key, click, selected),
+        };
         app.ui.list_order = order;
         app.ui.list_focus = true;
         if open {

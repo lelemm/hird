@@ -113,3 +113,18 @@ The owner put both proposals on hold on 2026-12-14 after the
   embedded gateway connection only if that test joins the session the owner already uses.
 
 The design and estimates are in the [decision log](decisions/README.md).
+
+## View preferences of threads deleted while the hub was away (found 2026-12-17)
+
+A thread deleted on its target while the hub was not connected never reaches the hub as
+`removed`, so its view entry stays: its pin, mute and — since [thread tags](05-threads.md#tags) —
+its tags. A deleted thread then still counts as kept (`thread/keep`) and is counted among its tags'
+threads in Settings → Tags. Pins and mutes already had this gap.
+
+**Not done yet, and why.** The obvious fix — on the first full listing after a connect, drop the
+view entries whose threads are not in it — could drop the preferences of threads that still
+exist: the full listing is paged and shaped by the discovery caps and older-session paging
+(docs/05-threads.md#discovery-is-capped-by-age-and-by-number), and a kept thread is only
+guaranteed to be listed once `thread/keep` has reached `hirdd`. A safe fix needs the target to
+say which of a given set of ids no longer exist (for example a `thread/exists` over the view
+entries' ids after the first full sync), and only those entries are cleared.

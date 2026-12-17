@@ -263,3 +263,31 @@ fn grouped_by_tag_a_thread_under_two_tags_is_selected_and_archived_once() {
     sel.extend(&order, 1, None);
     assert_eq!(sel.len(), 2.min(order.len()));
 }
+
+/// Grouped by tag, T is listed in section a = [T, X] and in section b = [Y, T, Z]. A range or a
+/// Shift+↓ from T's row in b runs over b's rows, never from T's first copy in a: Shift+click on
+/// Z selects T and Z only (an Archive must not reach X or Y), and Shift+↓ from T in b goes to Z.
+#[test]
+fn a_range_from_a_threads_second_copy_starts_at_that_row() {
+    let (t, x, y, z) = (threads::billing(), threads::fix(), threads::users(), threads::ci());
+    let rows = [t.clone(), x.clone(), y.clone(), t.clone(), z.clone()];
+    let t_in_b = 3;
+    let mut sel = ListSelection::default();
+    assert!(!sel.click_at(&rows, t_in_b, Click::Toggle, None));
+    sel.click_at(&rows, 4, Click::Range, None);
+    assert_eq!(sel.in_order(&rows), [t.clone(), z.clone()], "not X or Y");
+    // Shift+↓ from T in b: Z.
+    let mut sel = ListSelection::default();
+    sel.click_at(&rows, t_in_b, Click::Toggle, None);
+    sel.extend(&rows, 1, None);
+    assert_eq!(sel.in_order(&rows), [t.clone(), z.clone()]);
+    // Next thread from the row last clicked: the head is T's row in b.
+    let mut sel = ListSelection::default();
+    sel.click_at(&rows, t_in_b, Click::Plain, None);
+    assert_eq!(sel.head_row(&rows, &t), Some(t_in_b));
+    // A range across the two sections, from X (in a) to T's row in b: X, Y and T, each once.
+    let mut sel = ListSelection::default();
+    sel.click_at(&rows, 1, Click::Toggle, None);
+    sel.click_at(&rows, t_in_b, Click::Range, None);
+    assert_eq!(sel.in_order(&rows), [t, x, y], "in the order shown, each once");
+}

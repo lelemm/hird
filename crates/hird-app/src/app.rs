@@ -228,6 +228,9 @@ pub(crate) struct UiState {
     pub list_sel: hird_core::bulk::ListSelection,
     /// Every listed sidebar row in display order, as last drawn.
     pub list_order: Vec<ThreadKey>,
+    /// The section of each row of `list_order` (grouped by tag, a thread is listed under each
+    /// of its tags: the section tells which of its rows was clicked).
+    pub list_order_sections: Vec<String>,
     /// The sidebar rows drawn last frame and where (tests find rows by it).
     pub list_rows: Vec<(ThreadKey, egui::Rect)>,
     /// A header's menu was drawn this frame (a header can be drawn twice: in place and sticky).
@@ -486,6 +489,7 @@ impl UiState {
             list_heads: Vec::new(),
             list_sel: hird_core::bulk::ListSelection::default(),
             list_order: Vec::new(),
+            list_order_sections: Vec::new(),
             list_rows: Vec::new(),
             header_menu_drawn: false,
             list_focus: false,

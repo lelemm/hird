@@ -432,7 +432,27 @@ pub(crate) fn run(app: &mut HirdApp, ctx: &egui::Context, cmd: Cmd, card: Option
         }
         Cmd::NextThread | Cmd::PrevThread => {
             let delta = if cmd == Cmd::NextThread { 1 } else { -1 };
-            if let Some(k) = cmds::step_in_list(&sidebar_order(app), thread.as_ref(), delta) {
+            // From the very row last clicked or moved to: grouped by tag, the open thread may
+            // be listed under several tags, and the next row is the one after that row.
+            let from_row = (app.ui.list_sel.is_empty() && crate::view_controller::sidebar_view::search_order(app).is_none())
+                .then(|| thread.as_ref().and_then(|t| app.ui.list_sel.head_row(&app.ui.list_order, t)))
+                .flatten();
+            if let (Some(at), Some(current)) = (from_row, thread.as_ref()) {
+                let order = std::mem::take(&mut app.ui.list_order);
+                let mut i = at;
+                let next = loop {
+                    let Some(j) = i.checked_add_signed(delta).filter(|j| *j < order.len()) else { break None };
+                    if order[j] != *current { break Some(j) }
+                    i = j;
+                };
+                if let Some(j) = next {
+                    // A plain click on that row (nothing is selected): it becomes where the next
+                    // step starts.
+                    app.ui.list_sel.click_at(&order, j, hird_core::bulk::Click::Plain, None);
+                    actions.push(Action::Open(order[j].clone()));
+                }
+                app.ui.list_order = order;
+            } else if let Some(k) = cmds::step_in_list(&sidebar_order(app), thread.as_ref(), delta) {
                 actions.push(Action::Open(k));
             }
         }
