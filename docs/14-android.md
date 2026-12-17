@@ -193,6 +193,15 @@ the cards it has shown, so Previous finds a card read elsewhere meanwhile. When 
 Desktop and Android share the sidebar projection: resource coordinators appear in
 **Resource coordination** above Pinned until Done and read, then move to **Settled**.
 
+## Projects across machines in the thread list
+
+The thread list follows `hird-core`'s grouping, **Project › Machine › Worktree**
+(cross-machine-projects): one section per machine of a project, a project's sections together,
+each named by the project with its machine beside it. Every row names its machine on its second
+line. The new-thread sentence reads "Create a thread for ‹project› on ‹machine› in the worktree
+‹worktree›"; its machine selector opens as a sheet listing the machines the project is on, a
+disconnected one disabled with its reason.
+
 ## Project icons in the thread list
 
 **Confirmed (owner, 2026-12-03), P476.** Android shows project icons in its thread list

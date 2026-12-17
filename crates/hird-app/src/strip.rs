@@ -131,7 +131,9 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now
     }
     let list = Rect::from_min_max(pos2(side.left(), y), pos2(side.right(), foot));
     crate::anchors::region(ui.ctx(), "strip-list", list);
-    let secs = crate::sidebar::sections_for_query(app, map, now, "");
+    // One label per project, whichever machines it is on (cross-machine-projects).
+    let secs = hird_core::sidebar::strip_sections(&app.client.state, map, app.ui.grouping, app.ui.ordering,
+        crate::sidebar::sections_for_query(app, map, now, ""), &app.ui.collapsed_groups);
     app.ui.header_menu_drawn = false;
     let mut hovered: Option<(hird_core::ThreadKey, Rect)> = None;
     let saved = app.startup_stale();
@@ -244,7 +246,7 @@ fn label(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, width: f32, actions:
     let toggles = crate::sidebar::can_toggle_section(app, s)
         && (s.count > 0 || !s.visible_rows().is_empty());
     let sense = if aggregate { Sense::hover() } else { Sense::click() };
-    let project = h.project.as_deref().and_then(|id| app.client.state.project(id));
+    let project = h.icon.as_deref().or(h.project.as_deref()).and_then(|id| app.client.state.project(id));
     let (outer, resp) = if s.kind == SectionKind::Pinned || project.is_some() {
         ui.allocate_exact_size(vec2(width, CELL), sense)
     } else {
@@ -280,6 +282,9 @@ fn label(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, width: f32, actions:
     ux_side::record_visible(ui, anchor, ux::Painted { visual: hit, hit, text: None });
     let full_name = if aggregate {
         hird_core::sidebar_discovery::projects_label(s.count, !s.collapsed)
+    } else if let SectionKind::Project(key) = &s.kind {
+        // The machines it is on (cross-machine-projects).
+        format!("{} · {}", h.left, hird_core::sidebar::project_machines(&app.client.state, key))
     } else if let Some(project) = project {
         let target = app.client.state.target_name(&project.target);
         format!("{} · {} · {}", h.left, target, project.folder)

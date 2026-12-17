@@ -2291,12 +2291,13 @@ fn sentence_selector(ui: &mut egui::Ui, p: &Palette, value: &str, open: bool, en
     resp
 }
 
-/// The new thread's empty state (P608): "Create a thread for ‹project› in the worktree
-/// ‹worktree›", centred, on one line or two when narrow, with the machine and the folder the
-/// thread starts in under it. Returns the target of a chosen "New project…".
+/// The new thread's empty state (P608): "Create a thread for ‹project› on ‹machine› in the
+/// worktree ‹worktree›" (cross-machine-projects), centred, on as many lines as it needs when
+/// narrow, with the machine and the folder the thread starts in under it. Returns the target
+/// of a chosen "New project…".
 fn draft_sentence(ui: &mut egui::Ui, app: &mut HirdApp, d: &hird_core::state::NewThreadDraft, actions: &mut Vec<Action>) -> Option<hird_protocol::TargetId> {
     use hird_core::design::{control, space, text as tx};
-    use hird_core::worktrees::{JOIN, LEAD};
+    use hird_core::worktrees::{JOIN, LEAD, ON};
     let p = app.p;
     if let Some(project) = &d.project {
         app.client.want_worktrees(project);
@@ -2306,44 +2307,64 @@ fn draft_sentence(ui: &mut egui::Ui, app: &mut HirdApp, d: &hird_core::state::Ne
     let font = theme::ui(tx::SECTION.size);
     let width = |ui: &egui::Ui, t: &str| ui.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), p.text2).size().x);
     let gap = space::S;
-    let first = width(ui, lead) + gap + width(ui, &s.project) + control::PAD_X * 2.0;
-    let second = s.worktree.as_ref().map(|w| width(ui, JOIN) + gap + width(ui, w) + control::PAD_X * 2.0);
+    // The parts: 0 lead + project, 1 "on" + machine, 2 "in the worktree" + worktree.
+    let mut parts: Vec<(usize, f32)> = vec![(0, width(ui, lead) + gap + width(ui, &s.project) + control::PAD_X * 2.0 + if d.project.is_some() { 16.0 + gap } else { 0.0 })];
+    if let Some(m) = &s.machine {
+        parts.push((1, width(ui, ON) + gap + width(ui, m) + control::PAD_X * 2.0));
+    }
+    if let Some(w) = &s.worktree {
+        parts.push((2, width(ui, JOIN) + gap + width(ui, w) + control::PAD_X * 2.0));
+    }
     let room = ui.max_rect().shrink2(egui::vec2(space::M, 0.0));
-    let one_line = second.is_none_or(|w| first + gap + w <= room.width());
-    let rows: Vec<f32> = if one_line { vec![first + second.map_or(0.0, |w| gap + w)] } else { vec![first, second.unwrap_or(0.0)] };
+    // Pack the parts into lines, as many on one as fit.
+    let mut rows: Vec<(Vec<usize>, f32)> = Vec::new();
+    for (part, w) in parts {
+        match rows.last_mut() {
+            Some((ps, lw)) if *lw + gap + w <= room.width() => {
+                ps.push(part);
+                *lw += gap + w;
+            }
+            _ => rows.push((vec![part], w)),
+        }
+    }
     let line = control::HEIGHT + space::XS;
     let detail_h = if s.detail.is_some() { tx::CAPTION.line + space::S } else { 0.0 };
-    #[allow(clippy::cast_precision_loss, reason = "one or two rows")]
+    #[allow(clippy::cast_precision_loss, reason = "one to three rows")]
     let height = line * rows.len() as f32 + detail_h;
     let mut top = room.center().y - height / 2.0;
     let mut new_project = None;
     let words = |ui: &mut egui::Ui, t: &str| {
         ui.label(egui::RichText::new(t).font(font.clone()).color(p.text2));
     };
-    let mut part = 0;
-    for (i, w) in rows.iter().enumerate() {
+    for (ps, w) in &rows {
         let left = room.center().x - w.min(room.width()) / 2.0;
         let rect = egui::Rect::from_min_size(egui::pos2(left.max(room.left()), top), egui::vec2(w.min(room.width()), control::HEIGHT));
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            let last = if one_line { 2 } else { i + 1 };
-            while part < last {
-                if part == 0 {
-                    words(ui, lead);
-                    if let Some(project) = d.project.as_deref().and_then(|id| app.client.state.project(id)) {
-                        let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
-                        crate::project_icons::paint_project(ui, app, r, &project.id, &project.name);
+            for part in ps {
+                match part {
+                    0 => {
+                        words(ui, lead);
+                        if let Some(project) = d.project.as_deref().and_then(|id| app.client.state.project(id)) {
+                            let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+                            crate::project_icons::paint_project(ui, app, r, &project.id, &project.name);
+                        }
+                        let r = sentence_selector(ui, &p, &s.project, app.ui.menu == Some(Menu::Project), true, "project");
+                        if let Some(t) = project_menu(ui, app, &r, d, actions) {
+                            new_project = Some(t);
+                        }
                     }
-                    let r = sentence_selector(ui, &p, &s.project, app.ui.menu == Some(Menu::Project), true, "project");
-                    if let Some(t) = project_menu(ui, app, &r, d, actions) {
-                        new_project = Some(t);
-                    }
-                } else if let Some(label) = &s.worktree {
-                    words(ui, JOIN);
-                    let r = sentence_selector(ui, &p, label, app.ui.menu == Some(Menu::DraftWorktree), s.worktrees.len() > 1 || s.can_create || label == hird_core::worktrees::CHOOSE_WORKTREE, "worktree");
-                    worktree_menu(ui, app, &r, d.id, &s, actions);
+                    1 => if let Some(label) = &s.machine {
+                        words(ui, ON);
+                        let r = sentence_selector(ui, &p, label, app.ui.menu == Some(Menu::DraftMachine), s.machines.len() > 1, "machine");
+                        machine_menu(ui, app, &r, d.id, &s, actions);
+                    },
+                    _ => if let Some(label) = &s.worktree {
+                        words(ui, JOIN);
+                        let r = sentence_selector(ui, &p, label, app.ui.menu == Some(Menu::DraftWorktree), s.worktrees.len() > 1 || s.can_create || label == hird_core::worktrees::CHOOSE_WORKTREE, "worktree");
+                        worktree_menu(ui, app, &r, d.id, &s, actions);
+                    },
                 }
-                part += 1;
             }
         });
         top += line;
@@ -2358,9 +2379,37 @@ fn draft_sentence(ui: &mut egui::Ui, app: &mut HirdApp, d: &hird_core::state::Ne
     new_project
 }
 
-/// The sentence's project menu: the projects by machine, then New project…
+/// The sentence's machine menu (cross-machine-projects): the machines the project is on, the
+/// draft's checked; a disconnected one is listed, disabled, with its reason.
+fn machine_menu(ui: &mut egui::Ui, app: &mut HirdApp, r: &egui::Response, id: u64, s: &hird_core::worktrees::Sentence, actions: &mut Vec<Action>) {
+    let p = app.p;
+    if r.clicked() && s.machines.len() > 1 {
+        app.ui.toggle_menu(Menu::DraftMachine);
+    }
+    let mut open = app.ui.menu == Some(Menu::DraftMachine);
+    if let Some(shown) = crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(r), &p).frame(crate::ux_side::surface_frame(&p, hird_core::design::menu::PAD)), r.rect)
+        .kind(egui::PopupKind::Menu).open_bool(&mut open)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClick).show_surface("composer", |ui| {
+            let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
+            ui.set_width(MENU_INNER);
+            let rows: Vec<_> = s.machines.iter().map(|m| (
+                m.name.clone(), m.selected, m.disabled.as_ref().map(|_| "offline".to_owned()), m.disabled.is_none(), format!("machine:{}", m.target),
+            )).collect();
+            if let Some(i) = menu_rows(ui, &p, &rows, &mut scope) && !s.machines[i].selected {
+                actions.push(Action::DraftMachine(id, s.machines[i].target.clone()));
+            }
+            scope.finish(ui);
+        }) {
+        crate::anchors::record(ui.ctx(), "menu.surface.composer.machine", crate::anchors::Anchor { visual: shown.response.rect, hit: None, text: None });
+    }
+    if !open && app.ui.menu == Some(Menu::DraftMachine) {
+        app.ui.menu = None;
+    }
+}
+
+/// The sentence's project menu: the projects (one row each, whichever machines they are on —
+/// cross-machine-projects), then New project…
 fn project_menu(ui: &mut egui::Ui, app: &mut HirdApp, r: &egui::Response, d: &hird_core::state::NewThreadDraft, actions: &mut Vec<Action>) -> Option<hird_protocol::TargetId> {
-    use hird_core::design::text as tx;
     let p = app.p;
     if r.clicked() {
         app.ui.toggle_menu(Menu::Project);
@@ -2368,25 +2417,16 @@ fn project_menu(ui: &mut egui::Ui, app: &mut HirdApp, r: &egui::Response, d: &hi
     let id = d.id;
     let mut open = app.ui.menu == Some(Menu::Project);
     let mut new_project = None;
-    let groups = hird_core::first_run::project_picker(&app.client.state, d.project.as_deref());
+    let projects = hird_core::worktrees::projects(&app.client.state, d.project.as_deref(), d.target.as_ref());
     if let Some(shown) = crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(r), &p).frame(crate::ux_side::surface_frame(&p, hird_core::design::menu::PAD)), r.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_surface("composer", |ui| {
         let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
         ui.set_width(MENU_INNER);
-        for g in &groups {
-            let header = match &g.note {
-                Some(n) => format!("{} · {n}", g.name),
-                None => g.name.clone(),
-            };
-            let (hr, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), hird_core::design::menu::HEADER), egui::Sense::hover());
-            let hg = ui.fonts_mut(|f| f.layout_no_wrap(header, theme::ui(tx::CAPTION.size), p.text2));
-            let hpos = egui::pos2(hr.left() + hird_core::design::row::PAD_X, hr.center().y - hg.size().y / 2.0);
-            crate::anchors::record(ui.ctx(), format!("menu.header.composer.project.{}", g.target), crate::anchors::Anchor { visual: hr, hit: None, text: Some(egui::Rect::from_min_size(hpos, hg.size())) });
-            ui.painter().galley(hpos, hg, p.text2);
-            let rows: Vec<_> = g.projects.iter().map(|x| (x.name.clone(), x.selected, None, true, format!("project:{}", x.id))).collect();
-            if let Some(i) = menu_rows_with_projects(ui, &p, &rows, &mut scope, Some(app)) {
-                actions.push(Action::DraftProject(id, g.projects[i].id.clone()));
-                ui.close();
+        let rows: Vec<_> = projects.iter().map(|x| (x.name.clone(), x.selected, Some(x.machines.clone()), true, format!("project:{}", x.id))).collect();
+        if let Some(i) = menu_rows_with_projects(ui, &p, &rows, &mut scope, Some(app)) {
+            if !projects[i].selected {
+                actions.push(Action::DraftProject(id, projects[i].id.clone()));
             }
+            ui.close();
         }
         // New project…: on the draft's target, or one row per target (no submenus).
         let targets: Vec<(hird_protocol::TargetId, String)> = match &d.target {

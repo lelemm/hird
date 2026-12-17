@@ -51,7 +51,8 @@ fn an_agent_waiting_on_the_user_says_so_in_a_sentence_and_its_state_takes_its_to
             _ => None,
         })
         .collect();
-    assert!(drops.contains(&("target".into(), Some(0))) && drops.contains(&("model".into(), Some(1))), "{drops:?}");
+    // Every worker row names its machine (cross-machine-projects): the target never leaves.
+    assert!(drops.contains(&("target".into(), None)) && drops.contains(&("model".into(), Some(1))), "{drops:?}");
     let pr = v.meta.iter().position(|m| matches!(m.kind, MetaKind::Pr(_))).expect("search-service's pull request");
     assert_eq!(v.meta[pr].drop, None, "the number stays");
     assert!(matches!(&v.meta[pr + 1].kind, MetaKind::PrState { text } if text == "merged") && v.meta[pr + 1].drop == Some(3));

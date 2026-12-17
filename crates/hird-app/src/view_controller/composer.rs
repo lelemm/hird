@@ -525,28 +525,15 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
             let sentence = hird_core::worktrees::sentence(state, d);
             v["sentence"] = json!({
                 "lead": hird_core::worktrees::LEAD,
+                "on": hird_core::worktrees::ON,
                 "join": hird_core::worktrees::JOIN,
                 "detail": sentence.detail,
             });
             let label = sentence.project.as_str();
-            let mut options = hird_core::first_run::project_picker(state, d.project.as_deref())
+            // One entry per project, whichever machines it is on (cross-machine-projects).
+            let mut options = hird_core::worktrees::projects(state, d.project.as_deref(), d.target.as_ref())
                 .into_iter()
-                .map(|machine| {
-                    let children = machine
-                        .projects
-                        .iter()
-                        .map(|p| {
-                            option(
-                                &format!("project:{}", p.id),
-                                &p.name,
-                                true,
-                                p.selected,
-                                Some(&p.folder),
-                            )
-                        })
-                        .collect();
-                    menu(machine.target.as_str(), &machine.name, true, children)
-                })
+                .map(|p| option(&format!("project:{}", p.id), &p.name, true, p.selected, Some(&p.machines)))
                 .collect::<Vec<_>>();
             if d.target.is_some() {
                 options.push(action("createProject", "New project…", true));
@@ -557,6 +544,12 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
                 options.push(menu("createProject", "New project…", !state.targets.is_empty(), targets));
             }
             v["project"] = menu("project", label, true, options);
+            if let Some(label) = &sentence.machine {
+                let options: Vec<Value> = sentence.machines.iter().map(|m| {
+                    option(&format!("machine:{}", m.target), &m.name, m.disabled.is_none(), m.selected, m.disabled.as_deref())
+                }).collect();
+                v["machine"] = menu("machine", label, options.len() > 1, options);
+            }
             if let Some(label) = &sentence.worktree {
                 let mut options: Vec<Value> = sentence.worktrees.iter().map(|(w, selected)| {
                     option(&format!("worktree:{}", w.root), &w.label, true, *selected, Some(&w.root))
@@ -1028,6 +1021,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
                     }
                     "openRequest" => key(app, value).map(Action::OpenRequest),
                     "project" => new.map(|id| Action::DraftProject(id, value.to_owned())),
+                    "machine" => new.map(|id| Action::DraftMachine(id, hird_protocol::TargetId::new(value))),
                     "worktree" => new.map(|id| Action::DraftWorktree(id, value.to_owned())),
                     "effort" => thread
                         .map(|k| Action::SetEffort(k, EffortId::new(value)))

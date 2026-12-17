@@ -121,9 +121,9 @@ pub(crate) fn window_sections(app: &HirdApp, map: &AttentionMap, now: i64) -> Ve
     hird_core::sidebar::offline_sections(&app.client.state, app.ui.grouping, sections, folded)
 }
 
-pub(crate) fn machine_child(app: &HirdApp, section: &Section) -> bool {
-    let grouping = app.ui.grouping;
-    section.kind == SectionKind::Group && grouping.machine && (grouping.project || grouping.worktree)
+/// How many sticky headings stand above `section` (Project › Machine › Worktree).
+pub(crate) fn head_depth(app: &HirdApp, section: &Section) -> usize {
+    hird_core::sidebar::heading_depth(app.ui.grouping, section)
 }
 
 pub(crate) fn header_retry_target<'a>(state: &'a hird_core::state::AppState, section: &'a Section) -> Option<&'a hird_protocol::TargetId> {
@@ -131,21 +131,57 @@ pub(crate) fn header_retry_target<'a>(state: &'a hird_core::state::AppState, sec
         return Some(target);
     }
     let header = section.header.as_ref()?;
+    if header.retry && let Some(target) = &header.target {
+        return Some(target);
+    }
     let name = header.machine.as_deref().unwrap_or(&header.left);
     state.targets.iter().find(|t| t.entry.name.as_str() == name).map(|t| &t.entry.id)
 }
 
 pub(crate) fn new_thread_in_section(app: &HirdApp, section: &Section) -> Option<Action> {
-    if section.kind != SectionKind::Group {
-        return None;
-    }
-    let header = section.header.as_ref()?;
-    let keys = section.action_keys();
-    let first = keys.first()?;
-    if keys.iter().any(|key| key.target != first.target) {
-        return None;
-    }
     let state = &app.client.state;
+    let header = section.header.as_ref()?;
+    // A project heading starts the draft on the project's default machine; a machine
+    // sub-heading on that machine (cross-machine-projects).
+    let at = |target: &hird_protocol::TargetId, project: Option<String>| Action::NewAt {
+        target: target.clone(),
+        project,
+        worktree: None,
+        folder: header.folder.as_ref().filter(|(t, _)| t == target).map(|(_, folder)| folder.clone()),
+    };
+    match &section.kind {
+        SectionKind::Project(key) => {
+            if let Some((target, _)) = &header.folder {
+                return Some(at(target, None));
+            }
+            let p = hird_core::worktrees::default_registration(state, key, None)?;
+            return Some(at(&p.target, Some(p.id.clone())));
+        }
+        SectionKind::Machine(target) => {
+            let project = header.project.clone().or_else(|| {
+                let key = header.identity.as_deref()?;
+                state.registrations_of_key(key).into_iter().find(|p| &p.target == target).map(|p| p.id.clone())
+            });
+            if header.identity.is_some() && project.is_none() && header.folder.is_none() {
+                return None;
+            }
+            return Some(at(target, project));
+        }
+        SectionKind::Group => {}
+        _ => return None,
+    }
+    let keys = section.action_keys();
+    let Some(first) = keys.first() else {
+        // An empty group of a user project (discovery off, P428).
+        let p = header.project.as_deref().and_then(|id| state.project(id))?;
+        return Some(at(&p.target, Some(p.id.clone())));
+    };
+    if keys.iter().any(|key| key.target != first.target) {
+        // One project on several machines (no machine level): its default machine.
+        let p = header.identity.as_deref().filter(|_| app.ui.grouping.project)
+            .and_then(|key| hird_core::worktrees::default_registration(state, key, None))?;
+        return Some(at(&p.target, Some(p.id.clone())));
+    }
     let project = state.project_of(first).filter(|p| {
         (app.ui.grouping.project || app.ui.grouping.worktree)
             && keys.iter().all(|key| state.project_of(key) == Some(*p))
@@ -197,7 +233,7 @@ pub(crate) fn toggle_settled(app: &mut HirdApp, section: &Section) {
 }
 
 fn is_collapsible_group(section: &Section) -> bool {
-    section.header.is_some() && matches!(section.kind, SectionKind::Machine(_) | SectionKind::Group | SectionKind::Pinned | SectionKind::UnplacedWorkers | SectionKind::Offline)
+    section.header.is_some() && matches!(section.kind, SectionKind::Project(_) | SectionKind::Machine(_) | SectionKind::Group | SectionKind::Pinned | SectionKind::UnplacedWorkers | SectionKind::Offline)
 }
 
 pub(crate) fn can_toggle_section(app: &HirdApp, section: &Section) -> bool {
@@ -216,10 +252,7 @@ pub(crate) fn toggle_section(app: &mut HirdApp, section: &Section) {
             app.ui.sidebar_discovery.toggle_sessions(sidebar_discovery::SESSIONS);
         }
         _ if is_collapsible_group(section) => {
-            let key = match &section.kind {
-                SectionKind::Machine(target) => hird_core::sidebar::machine_fold_key(target),
-                _ => section.id.clone(),
-            };
+            let key = hird_core::sidebar::fold_key(section);
             if !app.ui.collapsed_groups.remove(&key) {
                 app.ui.collapsed_groups.insert(key);
             }
@@ -829,31 +862,34 @@ fn pane(ui: &mut egui::Ui, app: &mut HirdApp, now: i64, secs: &[Section], layout
             {
                 ui.scroll_to_rect(Rect::from_min_size(pos2(left, origin + top), vec2(width, *height)), Some(egui::Align::Center));
             }
-            // The active project pins below its machine. The next project pushes just
-            // that lower header away; the next top-level section pushes the whole stack.
+            // The sticky stack (cross-machine-projects): the active project heading, under it
+            // its machine, under that its worktree. The next section of a level pushes that
+            // level (and those under it) away; the next top-level section pushes the whole stack.
             let heads = &layout.heads;
             let at = view.top();
-            let root = heads.iter().rposition(|(y, si)| *y <= at && !machine_child(app, &secs[*si]));
-            let mut sticky = [None, None];
-            if let Some(root) = root {
-                let (y, si) = heads[root];
-                let section = &secs[si];
-                let end = heads[root + 1..].iter().position(|(_, si)| !machine_child(app, &secs[*si]))
-                    .map_or(heads.len(), |i| root + 1 + i);
-                let children = &heads[root + 1..end];
-                let child = if matches!(section.kind, SectionKind::Machine(_)) {
-                    children.iter().rposition(|(y, _)| *y <= at + HEAD)
-                } else { None };
-                let boundary = heads.get(end).map_or(f32::INFINITY, |(y, _)| *y - HEAD_GAP);
-                let top = at.min(boundary - if child.is_some() { HEAD * 2.0 } else { HEAD });
-                let rect_at = |y| Rect::from_min_size(pos2(left, origin + y), vec2(width, HEAD));
-                if y <= at {
-                    sticky[0] = Some((section, rect_at(top)));
-                }
-                if let Some(child) = child {
-                    let next = children.get(child + 1).map_or(boundary, |(y, _)| *y - HEAD_GAP);
-                    sticky[1] = Some((&secs[children[child].1], rect_at((top + HEAD).min(next - HEAD))));
-                }
+            let depth = |si: usize| head_depth(app, &secs[si]);
+            let mut chain: Vec<(usize, usize)> = Vec::new();
+            let (mut lo, mut hi) = (0, heads.len());
+            for d in 0..3 {
+                #[allow(clippy::cast_precision_loss, reason = "at most three levels")]
+                let reach = at + HEAD * d as f32;
+                let Some(i) = heads[lo..hi].iter().rposition(|(y, si)| depth(*si) == d && *y <= reach).map(|i| lo + i) else { break };
+                let end = heads[i + 1..hi].iter().position(|(_, si)| depth(*si) <= d).map_or(hi, |j| i + 1 + j);
+                chain.push((i, end));
+                lo = i + 1;
+                hi = end;
+            }
+            let rect_at = |y| Rect::from_min_size(pos2(left, origin + y), vec2(width, HEAD));
+            let boundary = |end: usize| heads.get(end).map_or(f32::INFINITY, |(y, _)| *y - HEAD_GAP);
+            let mut sticky: Vec<Option<(&Section, Rect)>> = Vec::with_capacity(chain.len());
+            let mut prev: Option<f32> = None;
+            for (d, (i, end)) in chain.iter().enumerate() {
+                // This heading and those under it leave together at its boundary.
+                #[allow(clippy::cast_precision_loss, reason = "at most three levels")]
+                let under = (chain.len() - d) as f32 * HEAD;
+                let top = prev.map_or(at, |t| t + HEAD).min(boundary(*end) - under);
+                prev = Some(top);
+                sticky.push(Some((&secs[heads[*i].1], rect_at(top))));
             }
             let clip = ui.clip_rect();
             let covered = sticky.iter().flatten().map(|(_, rect)| rect.bottom()).fold(clip.top(), f32::max);
@@ -902,8 +938,8 @@ fn pane(ui: &mut egui::Ui, app: &mut HirdApp, now: i64, secs: &[Section], layout
                 }
             }
             for (i, (s, rect)) in sticky.iter().enumerate().filter_map(|(i, s)| s.map(|s| (i, s))) {
-                let anchor_clip = if i == 1 {
-                    clip.with_min_y(sticky[0].map_or(clip.top(), |(_, r)| r.bottom().max(clip.top())))
+                let anchor_clip = if i > 0 {
+                    clip.with_min_y(sticky[i - 1].map_or(clip.top(), |(_, r)| r.bottom().max(clip.top())))
                 } else { clip };
                 let visible = rect.intersect(anchor_clip);
                 if !visible.is_positive() { continue; }
@@ -1639,15 +1675,19 @@ fn header(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, rect: Rect, actions
     let discovery = app.client.state.header_discovery(h);
     let has_disclosure = s.discovery.as_ref().is_some_and(|d| d.count > 0);
     let has_menu = h.temporary || h.project.is_some() || discovery.is_some() || orphan_section_actions(app, s)
+        || matches!(s.kind, SectionKind::Project(_)) || matches!(s.kind, SectionKind::Machine(_)) && h.identity.is_some()
         || !s.unseen_keys.is_empty()
         || (matches!(s.kind, SectionKind::Group | SectionKind::Pinned)
             && (has_rows || has_disclosure || !s.action_keys().is_empty()));
     let anchor = format!("sidebar.group.{}", s.id);
     let Some(view) = hird_core::row_view::header(s, can_toggle) else { return };
     let name = view.name.as_str();
+    // The project's icon leads its own heading; a machine or worktree under it does not repeat it.
+    let under_project = app.ui.grouping.project && head_depth(app, s) > 0;
+    let icon_project = if under_project || matches!(s.kind, SectionKind::Machine(_)) { None } else { h.icon.as_deref().or(h.project.as_deref()) };
     let g = ux_side::GroupHead {
         name,
-        project_icon: h.project.is_some(),
+        project_icon: icon_project.is_some(),
         count: view.count,
         toggles: view.toggles,
         expanded: !view.folded,
@@ -1670,11 +1710,11 @@ fn header(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, rect: Rect, actions
     let more_hit = ux_side::group_more_hit(ui, rect, &g);
     let more_hot = ui.rect_contains_pointer(rect) || ui.memory(|m| m.has_focus(more_id));
     let painted = ux_side::group_head(ui, &p, rect, st, &g, more_hot);
-    if matches!(s.kind, SectionKind::Machine(_)) {
+    if matches!(s.kind, SectionKind::Project(_)) || matches!(s.kind, SectionKind::Machine(_)) && head_depth(app, s) == 0 {
         let line = hird_core::design::line::HAIRLINE;
         ui.painter().hline(rect.x_range(), rect.bottom() - line / 2.0, egui::Stroke::new(line, p.border));
     }
-    if let Some(project) = h.project.as_deref().and_then(|id| app.client.state.project(id)) {
+    if let Some(project) = icon_project.and_then(|id| app.client.state.project(id)) {
         let a = ux::anatomy(rect, false, 0);
         let icon = Rect::from_min_size(egui::pos2(a.text_x, rect.center().y - 8.0), egui::Vec2::splat(16.0));
         crate::project_icons::paint_project(ui, app, icon, &project.id, &project.name);
@@ -1778,6 +1818,7 @@ pub(crate) fn header_menu(app: &mut HirdApp, s: &Section, h: &hird_core::sidebar
         DiscoveredSessions,
         Older,
         OlderResult(ThreadKey),
+        Registration(String, bool),
     }
     let mut entries = Vec::new();
     let mut does = Vec::new();
@@ -1813,7 +1854,8 @@ pub(crate) fn header_menu(app: &mut HirdApp, s: &Section, h: &hird_core::sidebar
             push(Entry::Item(MenuRow::new(label).id("section.discovered")), Some(Do::DiscoveredSessions));
         }
     }
-    let older = app.ui.grouping.show_older.then(|| OlderScope::from_header(&app.client.state, h)).flatten();
+    let older = (app.ui.grouping.show_older && !matches!(s.kind, SectionKind::Project(_)))
+        .then(|| OlderScope::from_header(&app.client.state, h)).flatten();
     if let Some(scope) = &older {
         let page = app.client.state.sidebar_older.get(scope);
         let unsupported = sidebar_discovery::older_unsupported(&app.client.state, scope);
@@ -1853,6 +1895,25 @@ pub(crate) fn header_menu(app: &mut HirdApp, s: &Section, h: &hird_core::sidebar
                 item.reason = Some(reason.into());
             }
             push(Entry::Item(item), Some(Do::Older));
+        }
+    }
+    // One registration's own items, on its machine (cross-machine-projects): Change folder…,
+    // Defaults… (P628). They open Settings → Projects' editor for that registration.
+    let grouping = app.ui.grouping;
+    let registration_items = !compact && (matches!(s.kind, SectionKind::Machine(_))
+        || s.kind == SectionKind::Group && grouping.machine && !grouping.worktree);
+    if registration_items && let Some(project) = h.project.as_deref().and_then(|id| app.client.state.project(id)) {
+        let id = project.id.clone();
+        let folder = project.change_folder_supported;
+        let defaults = hird_core::project_defaults::plate(project).is_some();
+        if folder || defaults {
+            push(Entry::Gap, None);
+        }
+        if folder {
+            push(Entry::Item(MenuRow::new("Change folder…").id("section.changeFolder")), Some(Do::Registration(id.clone(), false)));
+        }
+        if defaults {
+            push(Entry::Item(MenuRow::new(hird_core::project_defaults::MENU_ITEM).id("section.defaults")), Some(Do::Registration(id, true)));
         }
     }
     // A user project's thread discovery (P428), last.
@@ -1907,6 +1968,11 @@ pub(crate) fn header_menu(app: &mut HirdApp, s: &Section, h: &hird_core::sidebar
         Some(Do::OlderResult(key)) => {
             if let Some(scope) = older && app.client.admit_sidebar_older(&scope, key) {
                 actions.push(Action::Open(key.clone()));
+            }
+        }
+        Some(Do::Registration(id, defaults)) => {
+            if crate::settings::projects::edit_registration(app, id, *defaults) {
+                actions.push(Action::SettingsPage(hird_core::settings::Page::Projects));
             }
         }
         Some(Do::Discovery) => {

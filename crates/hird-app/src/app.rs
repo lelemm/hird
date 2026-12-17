@@ -51,6 +51,8 @@ pub(crate) enum Menu {
     /// project's also has Create project… and Dismiss all.
     Header(String),
     Project,
+    /// The new-thread sentence's machine menu (cross-machine-projects).
+    DraftMachine,
     DraftWorktree,
     Model,
     Effort,
@@ -977,6 +979,8 @@ pub(crate) enum Action {
     /// Clone the repository of the open Create project dialog (it stays open while it runs).
     CloneProject,
     DraftProject(u64, String),
+    /// Move a draft to its project's registration on that machine.
+    DraftMachine(u64, hird_protocol::TargetId),
     DraftWorktree(u64, String),
     /// Open the New worktree dialog for a draft's project (P609).
     NewWorktree(u64),
@@ -2932,6 +2936,7 @@ impl HirdApp {
                 }
                 Action::CloneProject => self.clone_project(),
                 Action::DraftProject(d, p) => self.client.set_draft_project(d, &p),
+                Action::DraftMachine(d, t) => self.client.set_draft_machine(d, &t),
                 Action::DraftWorktree(d, root) => self.client.set_draft_worktree(d, &root),
                 Action::NewWorktree(d) => {
                     self.ui.menu = None;
@@ -7949,7 +7954,19 @@ pub(crate) mod tests {
             ctx.enable_accesskit();
             let mut app = demo_app(&ctx);
             reveal_dialog_rows(&mut app);
-            app.apply(vec![Action::Open(threads::fix()), Action::OpenDelete(threads::users())]);
+            app.apply(vec![Action::Open(threads::fix())]);
+            keys(&ctx, &mut app, vec![]);
+            // parser's folder is listed last: scroll its row into the window first.
+            for step in 0..100 {
+                let list = app.ui.list_rect;
+                if app.ui.list_rows.iter().any(|(k, r)| *k == threads::parser() && list.is_some_and(|l| l.shrink(80.0).contains(r.center()))) {
+                    break;
+                }
+                crate::ux_side::request_scroll(&ctx, "sidebar.scroll", step as f32 * 40.0);
+                keys(&ctx, &mut app, vec![]);
+                keys(&ctx, &mut app, vec![]);
+            }
+            app.apply(vec![Action::OpenDelete(threads::users())]);
             keys(&ctx, &mut app, vec![]);
             keys(&ctx, &mut app, vec![]);
             let parser = threads::parser();
@@ -8748,7 +8765,7 @@ pub(crate) mod tests {
         let draft = app.client.state.new_threads[0].id;
         let project = Project {
             id: format!("{}/{name}", key.target), wire_id: name.into(), name: "Move fixture".into(),
-            target: key.target.clone(), folder: target_folder.into(), discovery: None, change_folder_supported: false, folder_missing:None, default_tier: None,
+            target: key.target.clone(), folder: target_folder.into(), discovery: None, change_folder_supported: false, folder_missing:None, default_tier: None, identity: None, created_at: 0,
             repo: Some(RepoLocation { repo: repo.clone(), relative: "services".into(), checkout: Some("main".into()), root: initial.into() }),
         };
         app.client.state.projects.push(project.clone());
@@ -10826,13 +10843,26 @@ pub(crate) mod tests {
             .and_then(|anchor| anchor.hit).unwrap_or_else(|| panic!("{id} has no hit"))
     }
 
+    /// Scrolls the sidebar until `id` is drawn: with a heading per project and per machine
+    /// (cross-machine-projects), later groups sit below a short test window.
+    fn sidebar_reveal(ctx: &egui::Context, app: &mut HirdApp, id: &str) {
+        for step in 0..100 {
+            if crate::anchors::snapshot(ctx).get(id).is_some_and(|a| a.hit.is_some()) {
+                return;
+            }
+            crate::ux_side::request_scroll(ctx, "sidebar.scroll", step as f32 * 40.0);
+            keys(ctx, app, vec![]);
+            keys(ctx, app, vec![]);
+        }
+    }
+
     fn discovery_click(ctx: &egui::Context, app: &mut HirdApp, id: &str, button: egui::PointerButton) {
         click_at(ctx, app, discovery_hit(ctx, id).center(), button, Modifiers::NONE);
         keys(ctx, app, vec![]);
     }
 
     #[test]
-    fn sidebar_project_stays_sticky_below_its_machine() {
+    fn sidebar_machine_stays_sticky_below_its_project() {
         let ctx = egui::Context::default();
         let mut app = discovery_scene(&ctx);
         app.ui.sidebar_discovery.toggle_sessions("g|p:devbox/portal-api");
@@ -10841,7 +10871,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         window_frame(&ctx, &mut app, frame());
-        let heading = "machine:devbox";
+        let heading = "project:devbox/portal-api";
         let find_heading = |app: &HirdApp| app.ui.list_heads.iter()
             .find(|(id, _)| id == heading).unwrap().1.top();
         let project = "sidebar.group.g|p:devbox/portal-api|m:devbox";
@@ -10980,6 +11010,7 @@ pub(crate) mod tests {
         let status = format!("{group}.older.status");
         hub.queue_older_page(Err(ErrorObject::new(ErrorCode::MethodNotFound, "thread/older")));
         assert_eq!(calls(), 0);
+        sidebar_reveal(&ctx, &mut app, &fetch);
         discovery_click(&ctx, &mut app, &fetch, Primary);
         app.pump_demo();
         keys(&ctx, &mut app, vec![]);
@@ -11130,6 +11161,7 @@ pub(crate) mod tests {
         keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
         assert!(app.ui.grouping.show_older);
         assert!(rpc().is_empty(), "revealing the controls does not fetch pages");
+        sidebar_reveal(&ctx, &mut app, &fetch);
         click(&mut app, &fetch);
         assert_eq!(rpc(), vec![("devbox".into(), serde_json::json!({"folder":"/work/data/warehouse"}))]);
         assert_eq!(app.client.state.sidebar_older[&scope].error.as_ref().map(|error| error.reason.as_str()), Some("The session index is temporarily busy."));
@@ -11342,7 +11374,8 @@ pub(crate) mod tests {
         let requests = || hub.requests().into_iter()
             .filter(|(_, method, _)| method == "project/setDiscovery").collect::<Vec<_>>();
         let project = "devbox/p1";
-        let group = "sidebar.group.g|p:devbox/p1|m:devbox";
+        let group_id = hird_core::sidebar::section_of(&app.client.state, app.ui.grouping, &threads::fix()).unwrap();
+        let group = &format!("sidebar.group.{group_id}");
         assert_eq!(app.client.state.project(project).unwrap().discovery, Some(true));
         assert!(requests().is_empty());
         for (index, enabled) in [false, true].into_iter().enumerate() {

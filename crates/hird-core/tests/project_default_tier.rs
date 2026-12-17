@@ -187,6 +187,8 @@ fn project(tier: Option<ProjectDefaultTier>) -> Project {
         change_folder_supported: true,
         folder_missing: Some(false),
         default_tier: tier,
+        identity: None,
+        created_at: 0,
     }
 }
 

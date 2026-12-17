@@ -1,8 +1,9 @@
 //! The sidebar (docs/design/screens.md, revision 5): **one flat list** of one-line thread rows
 //! under quiet sticky section headers. No tree. "Needs you · N" comes first, "Muted · N" last
-//! (collapsed). Grouping is any combination of Machine, Project, and Worktree; whatever is
-//! ticked composes the header text, and with nothing ticked there are no headers, newest
-//! first (docs/05-threads.md#sidebar-grouping, flattened).
+//! (collapsed). Grouping is any combination of Project, Machine, and Worktree, always in that
+//! order (cross-machine-projects): a project is every registration sharing a P481 repository
+//! identity, on whichever machines; whatever is ticked composes the header text, and with
+//! nothing ticked there are no headers, newest first (docs/05-threads.md#sidebar-grouping).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -242,7 +243,11 @@ pub enum SectionKind {
     ResourceCoordinators,
     /// "Pinned · N".
     Pinned,
-    /// A desktop heading for the project/worktree sections of a target.
+    /// A desktop heading for a project's sections (by its key, `projects::Project::key`):
+    /// its machines, or its worktrees (cross-machine-projects).
+    Project(String),
+    /// A desktop heading for a machine's sections: under a project heading, that project's
+    /// worktrees on it; without the project level, everything on it.
     Machine(TargetId),
     /// A group of the chosen grouping.
     Group,
@@ -265,7 +270,7 @@ pub enum SectionKind {
 }
 
 /// A sticky section header: project · worktree on the left, the machine on the right.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Header {
     /// "hird", "hird · feature/protocol", "Needs you · 2", "Muted · 4", or a folder path.
     pub left: String,
@@ -285,6 +290,13 @@ pub struct Header {
     pub older_daemon: bool,
     /// Offer Retry.
     pub retry: bool,
+    /// The project's key while grouping by project (`projects::Project::key`; for a temporary
+    /// folder `t:<target>:<folder>`): every section of one project shares it.
+    pub identity: Option<String>,
+    /// The one machine the section is on, when it is on one.
+    pub target: Option<TargetId>,
+    /// A registration of the project, whose icon the header draws.
+    pub icon: Option<String>,
 }
 
 /// A section of the list.
@@ -413,163 +425,385 @@ fn connection(state: &AppState, target: &TargetId) -> (Option<(Mark, String)>, b
 }
 
 fn simple_header(left: String) -> Header {
-    Header {
-        left,
-        machine: None,
-        connection: None,
-        older_daemon: false,
-        retry: false,
-        temporary: false,
-        folder: None,
-        project: None,
-    }
+    Header { left, ..Header::default() }
 }
 
 pub fn machine_fold_key(target: &TargetId) -> String {
     format!("machine:{target}")
 }
 
-/// Arrange the desktop list, preserving visible groups' IDs and action scopes.
-/// Search passes no machine folds so matching rows remain visible.
+/// The fold key of a project heading (cross-machine-projects).
+pub fn project_fold_key(project: &str) -> String {
+    format!("project:{project}")
+}
+
+/// The fold key of a machine sub-heading under a project heading.
+pub fn project_machine_fold_key(project: &str, target: &TargetId) -> String {
+    format!("project:{project}|machine:{target}")
+}
+
+/// The key a heading (project, machine) remembers its fold under: its id without the
+/// discovered-projects scope. Other sections fold by their id.
+pub fn fold_key(section: &Section) -> String {
+    match section.kind {
+        SectionKind::Project(_) | SectionKind::Machine(_) => {
+            section.id.strip_prefix(DISCOVERED_SCOPE).unwrap_or(&section.id).to_owned()
+        }
+        _ => section.id.clone(),
+    }
+}
+
+const DISCOVERED_SCOPE: &str = "discovered:";
+
+/// How many sticky headings stand above `section` on the desktop: a project heading over its
+/// machines, a machine sub-heading over its worktrees (Project › Machine › Worktree,
+/// cross-machine-projects). 0 for a top-level section.
+pub fn heading_depth(grouping: Grouping, section: &Section) -> usize {
+    let project_heads = grouping.project && (grouping.machine || grouping.worktree);
+    let machine_heads = grouping.machine && grouping.worktree;
+    match section.kind {
+        SectionKind::Machine(_) => usize::from(grouping.project && project_heads),
+        SectionKind::Group if section.header.is_some() => usize::from(project_heads) + usize::from(machine_heads),
+        _ => 0,
+    }
+}
+
+/// The project key and the machine of a group (the machine only while grouping by machine).
+fn group_keys(state: &AppState, grouping: Grouping, s: &Section) -> Option<(Option<String>, Option<TargetId>)> {
+    let h = s.header.as_ref()?;
+    let target = || {
+        h.target.clone()
+            .or_else(|| h.folder.as_ref().map(|(target, _)| target.clone()))
+            .or_else(|| h.project.as_deref().and_then(|id| state.project(id)).map(|p| p.target.clone()))
+            .or_else(|| s.rows.first().or_else(|| s.settled_rows.first()).map(|r| r.key.target.clone()))
+            .or_else(|| s.discovery.as_ref()?.action_keys.first().map(|k| k.target.clone()))
+    };
+    let project = if grouping.project { Some(h.identity.clone()?) } else { None };
+    let machine = if grouping.machine { Some(target()?) } else { None };
+    Some((project, machine))
+}
+
+/// The heading of a machine: its name and connection (offline, older daemon, Retry).
+fn machine_header(state: &AppState, target: &TargetId) -> Header {
+    let (connection, older_daemon, retry) = connection(state, target);
+    Header { left: state.target_name(target), connection, older_daemon, retry, target: Some(target.clone()), ..Header::default() }
+}
+
+fn heading(id: String, kind: SectionKind, header: Header, collapsed: bool, children: &[Section]) -> Section {
+    Section {
+        id,
+        kind,
+        header: Some(header),
+        collapsed,
+        count: children.iter().filter(|c| c.kind == SectionKind::Group).map(|c| c.count).sum(),
+        unseen_keys: children.iter().flat_map(|c| c.unseen_keys.iter().cloned()).collect(),
+        rows: Vec::new(),
+        settled_rows: Vec::new(),
+        discovery: None,
+    }
+}
+
+/// Arrange the desktop list as **Project › Machine › Worktree** (cross-machine-projects): with
+/// two or more levels ticked, each level but the last becomes a heading above the sections it
+/// holds — a project heading (icon, the project's name) over its machines' or worktrees'
+/// sections, a machine sub-heading (its connection) over its worktrees. Groups keep their ids
+/// and action scopes; headings follow their sections' first appearance. Search passes no folds
+/// so matching rows remain visible.
 pub fn desktop_sections(
     state: &AppState,
     grouping: Grouping,
-    mut sections: Vec<Section>,
+    sections: Vec<Section>,
     folded: Option<&std::collections::BTreeSet<String>>,
 ) -> Vec<Section> {
-    let target_of = |s: &Section| {
-        let h = s.header.as_ref()?;
-        h.folder.as_ref().map(|(target, _)| target)
-            .or_else(|| h.project.as_deref().and_then(|id| state.project(id)).map(|p| &p.target))
-            .or_else(|| s.rows.first().or_else(|| s.settled_rows.first()).map(|r| &r.key.target))
-            .or_else(|| s.discovery.as_ref()?.action_keys.first().map(|k| &k.target))
-            .cloned()
-    };
-    if !grouping.machine {
-        if grouping.project {
-            for s in &mut sections {
-                if s.kind != SectionKind::Group { continue; }
-                if let Some(target) = target_of(s) && let Some(h) = &mut s.header {
-                    let name = state.target_name(&target);
-                    let count = format!(" · {}", s.count);
-                    if s.collapsed && let Some(title) = h.left.strip_suffix(&count) {
-                        h.left = format!("{title} · {name}{count}");
+    let levels = usize::from(grouping.project) + usize::from(grouping.machine) + usize::from(grouping.worktree);
+    if levels < 2 {
+        return sections;
+    }
+    let project_heads = grouping.project;
+    let machine_heads = grouping.machine && grouping.worktree;
+    let is_folded = |key: &str| folded.is_some_and(|f| f.contains(key));
+
+    // A run of groups, in first-appearance order: project → machine → groups.
+    type Run = Vec<(Option<String>, Vec<(Option<TargetId>, Vec<Section>)>)>;
+    let mut out = Vec::new();
+    let mut run: Run = Vec::new();
+    let mut scope = "";
+    let flush = |run: &mut Run, out: &mut Vec<Section>, scope: &str| {
+        for (project, machines) in run.drain(..) {
+            let mut block = Vec::new();
+            for (machine, mut groups) in machines {
+                for g in &mut groups {
+                    let Some(h) = g.header.as_mut() else { continue };
+                    // The group is named by the last level only: its worktree, or (Project ›
+                    // Machine) its machine.
+                    let count = format!(" · {}", g.count);
+                    let folded_count = g.collapsed && g.count > 0 && h.left.ends_with(&count);
+                    let bare = if folded_count { &h.left[..h.left.len() - count.len()] } else { h.left.as_str() };
+                    let name = if grouping.worktree {
+                        // Its branch is the last part of `project · branch`.
+                        g.id.find("|b:").map_or_else(|| "No worktree".to_owned(), |_| bare.rsplit(" · ").next().unwrap_or(bare).to_owned())
+                    } else if let Some(target) = &machine {
+                        state.target_name(target)
                     } else {
-                        h.left.push_str(&format!(" · {name}"));
+                        bare.to_owned()
+                    };
+                    h.left = if g.collapsed && g.count > 0 { format!("{name}{count}") } else { name };
+                    if machine_heads || !grouping.worktree {
+                        h.machine = None;
+                    }
+                    if machine_heads {
+                        h.connection = None;
+                        h.older_daemon = false;
+                        h.retry = false;
                     }
                 }
+                match (&machine, &project) {
+                    (Some(target), _) if machine_heads => {
+                        let key = match &project {
+                            Some(p) => project_machine_fold_key(p, target),
+                            None => machine_fold_key(target),
+                        };
+                        let mut header = machine_header(state, target);
+                        header.identity.clone_from(&project);
+                        // The registration on this machine, for its items (P428, P628).
+                        header.project = groups.iter().find_map(|g| g.header.as_ref()?.project.clone());
+                        header.folder = groups.iter().find_map(|g| g.header.as_ref()?.folder.clone());
+                        let collapsed = is_folded(&key);
+                        block.push(heading(format!("{scope}{key}"), SectionKind::Machine(target.clone()), header, collapsed, &groups));
+                        if !collapsed {
+                            block.extend(groups);
+                        }
+                    }
+                    _ => block.extend(groups),
+                }
             }
-        }
-        return sections;
-    }
-    if !(grouping.project || grouping.worktree) {
-        return sections;
-    }
-
-    // Keep special sections (including the discovered-projects disclosure) in place.
-    // Within each run of groups, machines and their children follow first appearance.
-    let mut out = Vec::new();
-    let mut pending = Vec::<(TargetId, Vec<Section>)>::new();
-    let mut indices = BTreeMap::new();
-    let mut scope = "";
-    let flush = |pending: &mut Vec<(TargetId, Vec<Section>)>, out: &mut Vec<Section>, scope: &str| {
-        for (target, children) in pending.drain(..) {
-            let (connection, older_daemon, retry) = connection(state, &target);
-            let mut header = simple_header(state.target_name(&target));
-            header.connection = connection;
-            header.older_daemon = older_daemon;
-            header.retry = retry;
-            let key = machine_fold_key(&target);
-            let collapsed = folded.is_some_and(|folded| folded.contains(&key));
-            let unseen_keys = children.iter().flat_map(|c| c.unseen_keys.iter().cloned()).collect();
-            out.push(Section {
-                id: format!("{scope}{key}"),
-                kind: SectionKind::Machine(target),
-                header: Some(header),
-                collapsed,
-                count: children.len(),
-                unseen_keys,
-                rows: Vec::new(),
-                settled_rows: Vec::new(),
-                discovery: None,
-            });
-            if !collapsed { out.extend(children); }
+            match project.filter(|_| project_heads) {
+                Some(key) => {
+                    let first = block.iter().find_map(|s| s.header.as_ref().filter(|_| s.kind == SectionKind::Group));
+                    let regs = state.registrations_of_key(&key);
+                    let left = regs.first().map(|p| state.project_name(p).to_owned())
+                        .or_else(|| first.map(|h| h.left.clone()))
+                        .unwrap_or_default();
+                    let left = first.filter(|h| h.temporary).and_then(|h| h.folder.as_ref()).map_or(left, |(_, f)| f.clone());
+                    let temporary = first.is_some_and(|h| h.temporary);
+                    let header = Header {
+                        left,
+                        temporary,
+                        folder: first.filter(|h| h.temporary).and_then(|h| h.folder.clone()),
+                        identity: Some(key.clone()),
+                        icon: regs.first().map(|p| p.id.clone()),
+                        // A registration's own items (P428, P628, Show older) are on its
+                        // machine's section under this heading, never here.
+                        project: None,
+                        target: (regs.len() == 1).then(|| regs[0].target.clone())
+                            .or_else(|| first.and_then(|h| h.folder.as_ref().map(|(t, _)| t.clone()))),
+                        ..Header::default()
+                    };
+                    let fold = project_fold_key(&key);
+                    let collapsed = is_folded(&fold);
+                    out.push(heading(format!("{scope}{fold}"), SectionKind::Project(key), header, collapsed, &block));
+                    if !collapsed {
+                        out.extend(block);
+                    }
+                }
+                None => out.extend(block),
+            }
         }
     };
-    for mut s in sections {
-        if s.kind == SectionKind::Group && let Some(target) = target_of(&s) {
-            if let Some(h) = &mut s.header {
-                if h.machine.take().is_none() {
-                    // With only the worktree level enabled a branchless group was named
-                    // after its machine. It now sits under that machine's own heading.
-                    h.left = if s.collapsed && s.count > 0 {
-                        format!("No worktree · {}", s.count)
-                    } else {
-                        "No worktree".into()
-                    };
+    for s in sections {
+        if s.kind == SectionKind::Group && let Some((project, machine)) = group_keys(state, grouping, &s) {
+            let at = match run.iter().position(|(p, _)| *p == project) {
+                Some(at) => at,
+                None => {
+                    run.push((project, Vec::new()));
+                    run.len() - 1
                 }
-                h.connection = None;
-                h.older_daemon = false;
-                h.retry = false;
+            };
+            let machines = &mut run[at].1;
+            match machines.iter_mut().find(|(m, _)| *m == machine) {
+                Some((_, groups)) => groups.push(s),
+                None => machines.push((machine, vec![s])),
             }
-            let index = *indices.entry(target.clone()).or_insert_with(|| {
-                pending.push((target, Vec::new()));
-                pending.len() - 1
-            });
-            pending[index].1.push(s);
         } else {
-            flush(&mut pending, &mut out, scope);
-            indices.clear();
+            flush(&mut run, &mut out, scope);
             if s.kind == SectionKind::DiscoveredProjects {
-                scope = "discovered:";
+                scope = DISCOVERED_SCOPE;
             }
             out.push(s);
         }
     }
-    flush(&mut pending, &mut out, scope);
+    flush(&mut run, &mut out, scope);
     out
+}
+
+/// The collapsed strip's sections (cross-machine-projects): one per project, whichever machines
+/// its groups are on — a project's several groups are folded into one section of kind
+/// [`SectionKind::Project`], under the project heading's id and fold key, its rows in the chosen
+/// order. Other sections are as they are.
+pub fn strip_sections(
+    state: &AppState,
+    map: &AttentionMap,
+    grouping: Grouping,
+    ordering: Ordering,
+    sections: Vec<Section>,
+    folded: &std::collections::BTreeSet<String>,
+) -> Vec<Section> {
+    if !grouping.project || !(grouping.machine || grouping.worktree) {
+        return sections;
+    }
+    // A project with one group keeps it as it is (its id, fold and discovery); only a project
+    // whose groups are on several machines (or worktrees) is folded into one.
+    let key_of = |s: &Section| (s.kind == SectionKind::Group).then(|| s.header.as_ref()?.identity.clone()).flatten();
+    let mut groups: HashMap<String, usize> = HashMap::new();
+    for s in &sections {
+        if let Some(key) = key_of(s) {
+            *groups.entry(key).or_default() += 1;
+        }
+    }
+    let mut out: Vec<Section> = Vec::with_capacity(sections.len());
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for mut s in sections {
+        let key = key_of(&s).filter(|k| groups.get(k).is_some_and(|n| *n > 1));
+        let Some(key) = key else {
+            out.push(s);
+            continue;
+        };
+        if let Some(&i) = at.get(&key) {
+            let base = &mut out[i];
+            base.count += s.count;
+            base.unseen_keys.append(&mut s.unseen_keys);
+            base.rows.append(&mut s.rows);
+            base.settled_rows.append(&mut s.settled_rows);
+            base.discovery = None;
+            continue;
+        }
+        let fold = project_fold_key(&key);
+        if let Some(h) = s.header.as_mut() {
+            let regs = state.registrations_of_key(&key);
+            if let Some(first) = regs.first() {
+                h.left = state.project_name(first).to_owned();
+                h.icon = Some(first.id.clone());
+            } else {
+                h.left = h.left.split(" · ").next().unwrap_or(&h.left).to_owned();
+            }
+            h.machine = None;
+            h.connection = None;
+            h.retry = false;
+            h.older_daemon = false;
+            // Its registrations' own items stay with their machines.
+            h.project = None;
+            h.target = None;
+        }
+        s.collapsed = folded.contains(&fold);
+        s.id = fold;
+        s.kind = SectionKind::Project(key.clone());
+        at.insert(key, out.len());
+        out.push(s);
+    }
+    for s in &mut out {
+        if matches!(s.kind, SectionKind::Project(_)) {
+            sort_by_row_order(state, map, ordering, &mut s.rows, |r| &r.key);
+            if s.collapsed {
+                s.rows.clear();
+            }
+        }
+    }
+    out
+}
+
+/// The machines a project is on, by name, for the strip's tooltip: `devbox, local`.
+pub fn project_machines(state: &AppState, key: &str) -> String {
+    let mut names: Vec<String> = state.registrations_of_key(key).into_iter().map(|p| state.target_name(&p.target)).collect();
+    names.dedup();
+    names.join(", ")
 }
 
 /// The id of the Offline heading, also its fold key.
 pub const OFFLINE_ID: &str = "offline";
 
-/// The one target every thread of a group is on, if it has one.
-fn group_target(state: &AppState, s: &Section) -> Option<TargetId> {
-    let h = s.header.as_ref()?;
-    let mut keys = s.rows.iter().chain(&s.settled_rows).map(|r| &r.key.target)
-        .chain(s.discovery.iter().flat_map(|d| d.action_keys.iter().map(|k| &k.target)));
-    let target = h.folder.as_ref().map(|(target, _)| target)
-        .or_else(|| h.project.as_deref().and_then(|id| state.project(id)).map(|p| &p.target))
-        .or_else(|| keys.clone().next())?;
-    keys.all(|t| t == target).then(|| target.clone())
+/// The machines a block of sections is on: its threads' and, for a project, every machine
+/// it has a registration on.
+fn block_machines<'a>(state: &'a AppState, block: &'a [Section]) -> BTreeSet<&'a TargetId> {
+    let mut machines = BTreeSet::new();
+    for s in block {
+        machines.extend(s.rows.iter().chain(&s.settled_rows).map(|r| &r.key.target));
+        if let Some(d) = &s.discovery {
+            machines.extend(d.action_keys.iter().map(|k| &k.target));
+        }
+        if let Some(h) = &s.header {
+            machines.extend(h.target.iter());
+            machines.extend(h.folder.iter().map(|(t, _)| t));
+            if let Some(key) = h.identity.as_deref() {
+                machines.extend(state.registrations_of_key(key).into_iter().map(|p| &p.target));
+            }
+        }
+    }
+    machines
 }
 
-/// P621: without machine headings, the groups whose target is not connected move under one
-/// **Offline** heading after the other groups (before Discovered projects and the trailing
-/// Muted, Settled and Archived), in their order. `collapsed` folds the heading to itself.
-/// With machine headings, each machine's own heading already says it is offline.
+/// P621: a project moves under one **Offline** heading, after the other groups (before
+/// Discovered projects and the trailing Muted, Settled and Archived), only when **every**
+/// machine it is on is disconnected (cross-machine-projects); otherwise its machine's own
+/// sub-heading says so. Without the project level, a machine heading already says it is
+/// offline; with neither, a group moves when all of its threads' machines are disconnected.
+/// `collapsed` folds the heading to itself.
 pub fn offline_sections(state: &AppState, grouping: Grouping, sections: Vec<Section>, collapsed: bool) -> Vec<Section> {
-    if grouping.machine || !(grouping.project || grouping.worktree) {
+    if !grouping.project && (grouping.machine || !grouping.worktree) {
         return sections;
     }
-    let offline = |s: &Section| {
-        s.kind == SectionKind::Group
-            && group_target(state, s).and_then(|t| state.target(&t)).is_some_and(|t| !t.connected())
+    let offline = |block: &[Section]| {
+        let machines = block_machines(state, block);
+        !machines.is_empty() && machines.iter().all(|t| state.target(t).is_some_and(|t| !t.connected()))
+    };
+    // The identity a section belongs to, when it is part of a project's block.
+    let identity = |s: &Section| -> Option<String> {
+        match &s.kind {
+            SectionKind::Project(key) => Some(key.clone()),
+            SectionKind::Machine(_) | SectionKind::Group => s.header.as_ref()?.identity.clone(),
+            _ => None,
+        }
     };
     let mut before = Vec::with_capacity(sections.len());
     let mut moved = Vec::new();
     let mut after = Vec::new();
+    let mut block: Vec<Section> = Vec::new();
+    let mut block_key: Option<String> = None;
+    let mut blocks = 0;
+    let mut close = |block: &mut Vec<Section>, before: &mut Vec<Section>, moved: &mut Vec<Section>| {
+        if block.is_empty() {
+            return;
+        }
+        if offline(block) {
+            blocks += 1;
+            moved.append(block);
+        } else {
+            before.append(block);
+        }
+    };
     for s in sections {
         // Discovered projects' folders and everything after them stay where they are.
         if !after.is_empty() || matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions
             | SectionKind::Muted | SectionKind::Settled | SectionKind::Archived) {
+            close(&mut block, &mut before, &mut moved);
             after.push(s);
-        } else if offline(&s) {
-            moved.push(s);
+            continue;
+        }
+        let key = if grouping.project { identity(&s) } else { None };
+        let groupish = matches!(s.kind, SectionKind::Group | SectionKind::Project(_) | SectionKind::Machine(_));
+        if groupish && key.is_some() && key == block_key && !matches!(s.kind, SectionKind::Project(_)) {
+            block.push(s);
+            continue;
+        }
+        close(&mut block, &mut before, &mut moved);
+        if groupish && (key.is_some() || s.kind == SectionKind::Group) {
+            block_key = key;
+            block.push(s);
         } else {
+            block_key = None;
             before.push(s);
         }
     }
+    close(&mut block, &mut before, &mut moved);
     if !moved.is_empty() {
         let unseen_keys = moved.iter().flat_map(|c| c.unseen_keys.iter().cloned()).collect();
         before.push(Section {
@@ -577,7 +811,7 @@ pub fn offline_sections(state: &AppState, grouping: Grouping, sections: Vec<Sect
             kind: SectionKind::Offline,
             header: Some(simple_header("Offline".into())),
             collapsed,
-            count: moved.len(),
+            count: blocks,
             unseen_keys,
             rows: Vec::new(),
             settled_rows: Vec::new(),
@@ -660,7 +894,9 @@ fn user_project_ref(s: &ThreadSummary) -> Option<(&str, &str)> {
     (!name.is_empty()).then_some((p.id.as_ref()?.as_str(), name))
 }
 
-/// Writes the section id a thread is listed under into `id`, avoiding intermediate allocations.
+/// Writes the section id a thread is listed under into `id`, avoiding intermediate allocations:
+/// `g|p:<project key>|m:<machine>|b:<worktree>`, each part while its level is ticked, in that
+/// order (cross-machine-projects).
 fn write_group_id(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping, id: &mut String) {
     id.clear();
     id.push('g');
@@ -668,7 +904,13 @@ fn write_group_id(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Group
         match state.project_of_summary(key, s) {
             Some(p) => {
                 id.push_str("|p:");
-                id.push_str(&p.id);
+                match &p.identity {
+                    Some(identity) => {
+                        id.push('@');
+                        id.push_str(identity);
+                    }
+                    None => id.push_str(&p.id),
+                }
             }
             None if let Some((wire, _)) = user_project_ref(s) => {
                 id.push_str("|p:");
@@ -684,15 +926,15 @@ fn write_group_id(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Group
             }
         }
     }
+    if g.machine {
+        id.push_str("|m:");
+        id.push_str(key.target.as_str());
+    }
     if g.worktree
         && let Some(b) = branch_of(state, key, s)
     {
         id.push_str("|b:");
         id.push_str(&b);
-    }
-    if g.machine {
-        id.push_str("|m:");
-        id.push_str(key.target.as_str());
     }
 }
 
@@ -709,65 +951,62 @@ fn group_id(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping) -
     id
 }
 
-fn group_parts(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping, with_header: bool) -> (String, Option<Header>) {
-    if !with_header {
-        return (group_id(state, key, s, g), None);
+/// The header of a user project's group on `target` (its registration `p` there).
+fn project_header(state: &AppState, p: &crate::projects::Project, g: Grouping) -> Header {
+    let one_machine = g.machine || p.identity.is_none() || state.registrations(p).len() < 2;
+    Header {
+        left: state.project_name(p).to_owned(),
+        identity: Some(p.key()),
+        icon: Some(p.id.clone()),
+        // A group on one machine is one registration: its items apply (P428, P628).
+        project: one_machine.then(|| p.id.clone()),
+        target: one_machine.then(|| p.target.clone()),
+        ..Header::default()
     }
-    let mut id = String::with_capacity(48);
-    id.push('g');
+}
+
+fn group_parts(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping, with_header: bool) -> (String, Option<Header>) {
+    let id = group_id(state, key, s, g);
+    if !with_header || !(g.machine || g.project || g.worktree) {
+        return (id, None);
+    }
+    let mut header = Header { target: Some(key.target.clone()), ..Header::default() };
     let mut left: Vec<String> = Vec::new();
-    let mut temporary = false;
-    let mut folder = None;
-    let mut project = None;
     if g.project {
         match state.project_of_summary(key, s) {
             Some(p) => {
-                id.push_str("|p:");
-                id.push_str(&p.id);
-                left.push(p.name.clone());
-                project = Some(p.id.clone());
+                header = project_header(state, p, g);
+                left.push(header.left.clone());
             }
             // A user project the target resolved but whose record is not here (its target
             // offline and never listed): its own name, under the project's id, never the folder.
             None if let Some((wire, name)) = user_project_ref(s) => {
-                id.push_str("|p:");
-                id.push_str(key.target.as_str());
-                id.push('/');
-                id.push_str(wire);
+                header.identity = Some(format!("{}/{wire}", key.target));
                 left.push(name.to_owned());
             }
             None => {
-                id.push_str("|t:");
-                id.push_str(key.target.as_str());
-                id.push(':');
-                id.push_str(s.cwd.as_str());
+                header.identity = Some(format!("t:{}:{}", key.target, s.cwd));
                 left.push(s.cwd.to_string());
-                temporary = true;
-                folder = Some((key.target.clone(), s.cwd.to_string()));
+                header.temporary = true;
+                header.folder = Some((key.target.clone(), s.cwd.to_string()));
             }
         }
     }
     if g.worktree
         && let Some(b) = branch_of(state, key, s)
     {
-        id.push_str("|b:");
-        id.push_str(&b);
         left.push(b);
     }
-    if g.machine {
-        id.push_str("|m:");
-        id.push_str(key.target.as_str());
-    }
-    if !(g.machine || g.project || g.worktree) {
-        return (id, None);
-    }
     let name = state.target_name(&key.target);
-    let (connection, older, retry) = if g.machine { connection(state, &key.target) } else { (None, false, false) };
-    let header = if left.is_empty() {
-        Header { left: name, machine: None, connection, older_daemon: older, retry, temporary, folder, project }
+    if g.machine {
+        (header.connection, header.older_daemon, header.retry) = connection(state, &key.target);
+    }
+    if left.is_empty() {
+        header.left = name;
     } else {
-        Header { left: left.join(" · "), machine: g.machine.then_some(name), connection, older_daemon: older, retry, temporary, folder, project }
-    };
+        header.left = left.join(" · ");
+        header.machine = g.machine.then_some(name);
+    }
     (id, Some(header))
 }
 
@@ -1124,25 +1363,20 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     // so that it can be turned on again there (P428).
     if grouping.project && needle.is_empty() && !ordering.running_only {
         for p in state.projects.iter().filter(|p| p.discovery == Some(false)) {
-            if groups.values().any(|(h, _)| h.as_ref().and_then(|h| h.project.as_ref()) == Some(&p.id)) {
-                continue;
-            }
-            let mut id = format!("g|p:{}", p.id);
+            let mut id = format!("g|p:{}", p.key());
             if grouping.machine {
                 id.push_str("|m:");
                 id.push_str(p.target.as_str());
             }
-            let (connection, older, retry) = if grouping.machine { connection(state, &p.target) } else { (None, false, false) };
-            let header = Header {
-                left: p.name.clone(),
-                machine: grouping.machine.then(|| state.target_name(&p.target)),
-                connection,
-                older_daemon: older,
-                retry,
-                temporary: false,
-                folder: None,
-                project: Some(p.id.clone()),
-            };
+            let prefix = format!("{id}|");
+            if groups.contains_key(&id) || groups.keys().any(|k| k.starts_with(&prefix)) {
+                continue;
+            }
+            let mut header = project_header(state, p, grouping);
+            if grouping.machine {
+                header.machine = Some(state.target_name(&p.target));
+                (header.connection, header.older_daemon, header.retry) = connection(state, &p.target);
+            }
             groups.insert(id, (Some(header), Vec::new()));
         }
     }
@@ -1162,8 +1396,32 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             .collect();
         built_groups.push((latest, id, header, rows));
     }
-    built_groups.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    for (_, id, header, rows) in built_groups {
+    // A project's sections stay together, and within it each machine's (cross-machine-projects):
+    // projects by their latest activity, then machines, then groups.
+    let cluster = |h: &Option<Header>| -> (String, Option<TargetId>) {
+        let h = h.as_ref();
+        (
+            h.filter(|_| grouping.project).and_then(|h| h.identity.clone()).unwrap_or_default(),
+            h.filter(|_| grouping.machine).and_then(|h| h.target.clone()),
+        )
+    };
+    let mut project_latest: HashMap<String, i64> = HashMap::new();
+    let mut machine_latest: HashMap<(String, Option<TargetId>), i64> = HashMap::new();
+    for (latest, _, header, _) in &built_groups {
+        let (project, machine) = cluster(header);
+        let p = project_latest.entry(project.clone()).or_insert(i64::MIN);
+        *p = (*p).max(*latest);
+        let m = machine_latest.entry((project, machine)).or_insert(i64::MIN);
+        *m = (*m).max(*latest);
+    }
+    let mut keyed: Vec<_> = built_groups.into_iter().map(|g| {
+        let (project, machine) = cluster(&g.2);
+        let pl = project_latest[&project];
+        let ml = machine_latest[&(project.clone(), machine.clone())];
+        ((std::cmp::Reverse(pl), project, std::cmp::Reverse(ml), machine), g)
+    }).collect();
+    keyed.sort_by(|(ka, a), (kb, b)| ka.cmp(kb).then_with(|| b.0.cmp(&a.0)).then_with(|| a.1.cmp(&b.1)));
+    for (_, (_, id, header, rows)) in keyed {
         let unseen_keys = unseen_of_rows(&rows);
         out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len(), unseen_keys, discovery: None, rows, settled_rows: Vec::new() });
     }

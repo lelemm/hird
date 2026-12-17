@@ -1261,6 +1261,39 @@ impl AppState {
         self.projects.iter().find(|p| p.id == id)
     }
 
+    /// Every registration of `p`'s project (the same P481 identity, cross-machine-projects),
+    /// itself included, earliest first.
+    pub fn registrations(&self, p: &crate::projects::Project) -> Vec<&crate::projects::Project> {
+        let mut all: Vec<_> = self.projects.iter().filter(|q| p.same_project(q)).collect();
+        all.sort_by(|a, b| a.registration_order(b));
+        all
+    }
+
+    /// The registrations of the project keyed `key` ([`crate::projects::Project::key`]),
+    /// earliest first.
+    pub fn registrations_of_key(&self, key: &str) -> Vec<&crate::projects::Project> {
+        let mut all: Vec<_> = match key.strip_prefix('@') {
+            Some(identity) => self.projects.iter().filter(|p| p.identity.as_deref() == Some(identity)).collect(),
+            None => self.projects.iter().filter(|p| p.id == key && p.identity.is_none()).collect(),
+        };
+        all.sort_by(|a, b| a.registration_order(b));
+        all
+    }
+
+    /// The registration of `p`'s project on `target`, if it has one there.
+    pub fn registration_on(&self, p: &crate::projects::Project, target: &TargetId) -> Option<&crate::projects::Project> {
+        self.registrations(p).into_iter().find(|q| &q.target == target)
+    }
+
+    /// The name the project of `p` is shown by: its registrations' name, kept equal on every
+    /// target; while they still differ, the earliest registration's.
+    pub fn project_name<'a>(&'a self, p: &'a crate::projects::Project) -> &'a str {
+        if p.identity.is_none() {
+            return &p.name;
+        }
+        self.registrations(p).first().map_or(p.name.as_str(), |first| first.name.as_str())
+    }
+
     /// The discovery item of a section header's project (P428): label, the value it sets,
     /// and the project's window id. `None` for a header that is no user project, or whose
     /// `hirdd` cannot change it.

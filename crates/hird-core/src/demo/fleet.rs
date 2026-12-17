@@ -1013,7 +1013,12 @@ impl Fleet {
             folder: TargetPath::new(folder.trim_end_matches('/')),
             repo: None,
             cross_target_key: None,
-            icon_repo_identity: None,
+            // The fleet's repositories have an origin, so one checked out on two machines is
+            // one project there (cross-machine-projects); a scratch folder has none.
+            icon_repo_identity: (name != "spike").then(|| hird_protocol::ProjectIconRepoIdentity::Known {
+                origin: format!("github.com/acme/{name}"),
+                relative_folder: ".".into(),
+            }),
             folder_missing: None,
             created_at,
             renamed_at: None,

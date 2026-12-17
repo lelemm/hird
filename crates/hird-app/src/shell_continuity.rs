@@ -2996,10 +2996,10 @@ fn shell_mark_all_read_top_bar_and_header_context_menu() {
     assert!(!app.client.state.is_unseen(&fix), "group header cleared its own unread thread");
     assert!(app.client.state.is_unseen(&notes), "other group stays unread");
 
-    // Re-mark `fix`, then right-click its machine header to clear the whole machine.
+    // Re-mark `fix`, then right-click its project heading to clear the whole project.
     app.client.state.view.entry(fix.clone()).or_default().unseen = true;
     settle(&ctx, &mut app);
-    let machine_id = hird_core::sidebar::machine_fold_key(&fix.target);
+    let machine_id = hird_core::sidebar::project_fold_key(&app.client.state.project_of(&fix).unwrap().key());
     click(&ctx, &mut app, hit(&ctx, &format!("sidebar.group.{machine_id}")).center(), PointerButton::Secondary);
     click(&ctx, &mut app, hit(&ctx, "menu.item.section.markAllRead").center(), PointerButton::Primary);
     settle(&ctx, &mut app);

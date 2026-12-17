@@ -55,7 +55,12 @@ fn shift_click_selects_the_range_from_the_anchor_across_groups_in_display_order(
     let mut s = ListSelection::default();
     s.click(&o, &threads::fix(), Click::Toggle, None);
     s.click(&o, &threads::users(), Click::Range, None);
-    assert_eq!(s.in_order(&o), [threads::fix(), threads::handshake(), threads::users()]);
+    // users-service (api, local) is listed above fix (hird, devbox) since a project's machines
+    // stay together (cross-machine-projects): the range runs up to it.
+    let (from, to) = (o.iter().position(|k| *k == threads::users()).unwrap(), o.iter().position(|k| *k == threads::fix()).unwrap());
+    assert!(from < to);
+    assert_eq!(s.in_order(&o), o[from..=to]);
+    assert_eq!(s.in_order(&o).first(), Some(&threads::users()));
 }
 
 #[test]

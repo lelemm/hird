@@ -954,27 +954,62 @@ turns are indexed live and stay within that slack.
 
 ## Sidebar grouping
 
-Three levels — machine (origin), project, worktree — each independently switchable at any
-time. The desktop list is flat, not a tree: when the machine level is on, its sticky
-header sits above its project/worktree groups. The current group header sticks below it,
-and clicking the machine heading collapses or expands its groups.
+Three levels — project, machine (origin), worktree — each independently switchable at any
+time, always in that order: **Project › Machine › Worktree** (cross-machine-projects; the
+order is fixed). A project is every registration that shares a P481 repository identity
+(normalised effective fetch `origin` plus the folder relative to the checkout root), on
+whichever machines; a registration without a known identity is a project of its own, and
+`crossTargetKey` is never used to merge. The desktop list is flat, not a tree: with two or
+more levels ticked, every level but the last is a sticky heading above the sections it holds,
+the headings stacking at the top of the list as it scrolls. Clicking a heading folds or opens
+everything under it.
 
 ```
-devbox                                 ← sticky machine header
-hird · feature/protocol
-  ▶ Fix frame decoder                            2m
-  ○ Explain the handshake                        2h
-local
-api · main
-  ▶ Migrate auth module — orchestrator          3 👥
+hird                                   ← sticky project heading (icon, name)
+  devbox                               ← sticky machine sub-heading (connection state)
+  feature/protocol                     ← worktree group (when ticked)
+    ▶ Fix frame decoder                         2m
+      ⎇ devbox · feature/protocol +3
+  local · offline · Retry
+    ○ Explain the handshake                     2h
+      ⎇ local · main
+api
+  devbox
+    ▶ Migrate auth module — orchestrator       3 👥
+      ⎇ devbox · main
 ```
 
-| Origin | Project | Worktree | Desktop result |
+| Project | Machine | Worktree | Desktop result |
 | --- | --- | --- | --- |
-| on | on | on | Collapsible sticky machine heading above the sticky `project · worktree` heading |
-| off | on | on | Sticky `project · worktree · machine` sections without separate machine headings |
-| on | off | off | One sticky section per machine |
+| on | on | on | Sticky project heading › sticky machine sub-heading › sticky worktree groups |
+| on | on | off | Sticky project heading › one sticky group per machine (the default) |
+| on | off | on | Sticky project heading › one sticky group per worktree, the project's machines together |
+| on | off | off | One sticky section per project, its machines together |
+| off | on | on | Sticky machine heading › sticky worktree groups |
+| off | on | off | One sticky section per machine |
+| off | off | on | One sticky section per worktree |
 | off | off | off | No group headers: one list, newest first |
+
+- The **project heading** carries the project's icon and name and holds what applies to the
+  whole project: fold, **Mark all as read**, and **New Thread** (a draft with a machine
+  choice, starting on the project's default machine — see
+  [07](07-ui.md#new-thread)). The name is the registrations' name, kept equal on every
+  target; while two still differ, the earliest registration's.
+- A **machine sub-heading** per machine that has threads of the project is quiet and sticky
+  under the project heading. It carries the connection state (offline, older daemon, Retry)
+  and that registration's own items: thread discovery (P428), **Defaults…** (P628),
+  **Show older**, **Change folder…** and **New Thread** on that machine.
+- **Every thread row and every worker row names its machine** on line 2, after the harness
+  logo, so where it runs is always visible.
+- **Offline (P621):** a project moves under **Offline** only when every machine it is on is
+  disconnected; otherwise only that machine's sub-heading says so.
+- A project's sections stay together, ordered by the project's latest activity; under it,
+  machines by their latest activity.
+- Section ids are `g|p:<project key>|m:<machine>|b:<worktree>` (each part while its level is
+  ticked); a project's key is `@<identity>` or, without one, its registration's window id.
+  Remembered folds from the old order are not migrated.
+- Android, Schedules and the Commander use the same groups (`hird-core`); Android lists them
+  without the headings, a project's sections together. Desktops stay grouped by machine.
 
 Within any group, threads sort by last activity, which is also the age shown on the row. Last
 activity is a turn starting or ending, a rename, and — so a long turn does not show the age of
