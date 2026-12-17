@@ -575,7 +575,9 @@ confirmed.
   MCP tool: the watch is a view preference set by an attached window (`hub/view/set`), and
   `hub/notifications/finished` goes only to windows on the request feed. No agent can turn it
   on or make it ring: the hub rings only for the thread the user chose, through the agent-call
-  gates (Calls from agents, Do not disturb, desktop activity, one phone, one ring per 45 s),
+  gates (Calls from agents, Do not disturb, desktop activity, one phone, one invitation at a
+  time that rings for at most the user's **Agent calls ring for** setting of 1–60 min, one new
+  ring per 45 s),
   and the briefing is the hub's own text, not the agent's.
 - **Resume at a limit (P630).** Off by default, per instance, set only through
   `providerInstance/update` by an attached client, and refused for an instance without

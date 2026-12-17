@@ -1,7 +1,7 @@
 //! Android's ongoing notification (P711). Sample the store only after changes and
 //! share the projection across phones. P620 still delivers attention immediately.
 
-use super::{Core, CoreEvent, Hello, log, to_value};
+use super::{ClientKey, Core, CoreEvent, Hello, log, to_value};
 use hird_core::{ThreadKey, attention::AttentionMap, sidebar, state::AppState};
 use hird_protocol::{
     Address, MeshBudgetResult, TargetId,
@@ -11,7 +11,10 @@ use hird_protocol::{
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-const INTERVAL: Duration = Duration::from_secs(30);
+/// Above Tailscale's 45 s `sessionActiveTimeout` so background activity updates let
+/// Tailscale's 3 s disco heartbeat settle between summaries instead of pinning the radio
+/// permanently active.
+const INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Default)]
 pub(super) struct Subscription {
@@ -29,24 +32,31 @@ pub(super) struct Feed {
     pub(super) dirty: bool,
     pending: bool,
     sampled: Option<Instant>,
+    last: Option<ActivityCounts>,
     // Only exhausted roots can affect the sidebar mark. Retain them across phone attaches.
     pub(super) budgets: BTreeMap<Address, MeshBudgetResult>,
 }
 
 impl Feed {
     /// Observe the same status replies and changes as the window, without extra requests.
-    pub(super) fn budget(&mut self, target: &TargetId, value: &serde_json::Value) {
+    /// Returns `Some((root, exhausted))` when a root enters or leaves the exhausted set.
+    pub(super) fn budget(&mut self, target: &TargetId, value: &serde_json::Value) -> Option<(Address, bool)> {
         let Ok(budget) = serde_json::from_value::<MeshBudgetResult>(value.clone()) else {
-            return;
+            return None;
         };
         if budget.root.target().as_ref() != Some(target) {
-            return;
+            return None;
         }
+        let root = budget.root.clone();
         if budget.exhausted {
-            self.dirty |= self.budgets.get(&budget.root) != Some(&budget);
-            self.budgets.insert(budget.root.clone(), budget);
+            let was_exhausted = self.budgets.contains_key(&root);
+            self.dirty |= self.budgets.get(&root) != Some(&budget);
+            self.budgets.insert(root.clone(), budget);
+            (!was_exhausted).then_some((root, true))
         } else {
-            self.dirty |= self.budgets.remove(&budget.root).is_some();
+            let removed = self.budgets.remove(&root).is_some();
+            self.dirty |= removed;
+            removed.then_some((root, false))
         }
     }
 
@@ -75,13 +85,22 @@ impl Core {
         if !self.activity.dirty || self.activity.pending {
             return;
         }
-        if !self
+        let has_subscriber = self
             .clients
             .values()
-            .any(|c| c.hello == Hello::Attached && c.activity.is_some())
-        {
+            .any(|c| c.hello == Hello::Attached && c.activity.is_some());
+        if !has_subscriber {
             self.activity.dirty = false;
             self.activity.sampled = None;
+            return;
+        }
+        // Only the initial capability-establishing snapshot goes to foreground clients; after
+        // that, foreground clients project activity from their own live sidebar.
+        let needed = self.clients.values().any(|c| {
+            c.hello == Hello::Attached
+                && c.activity.as_ref().is_some_and(|a| a.sent.is_none() || c.background)
+        });
+        if !needed {
             return;
         }
         if !self.activity.start(now) {
@@ -146,13 +165,36 @@ impl Core {
         }
     }
 
+    /// When a subscribed phone enters the background, piggyback the latest activity snapshot
+    /// on the visibility burst (zero extra radio wake) or schedule a fresh sample if dirty.
+    pub(super) fn activity_on_background(&mut self, client: ClientKey) {
+        let Some(c) = self.clients.get_mut(&client) else { return };
+        if c.hello != Hello::Attached {
+            return;
+        }
+        let Some(sub) = c.activity.as_mut() else { return };
+        if !self.activity.dirty
+            && let Some(counts) = self.activity.last
+            && sub.changed(counts)
+        {
+            let _ = c.tx.send(Message::notification(
+                attach::names::NOTIFICATIONS_ACTIVITY,
+                to_value(&counts),
+            ));
+        }
+    }
+
     fn send_activity(&mut self, counts: ActivityCounts) {
+        self.activity.last = Some(counts);
         for c in self
             .clients
             .values_mut()
             .filter(|c| c.hello == Hello::Attached)
         {
-            if c.activity.as_mut().is_some_and(|a| a.changed(counts)) {
+            if c.activity
+                .as_mut()
+                .is_some_and(|a| (a.sent.is_none() || c.background) && a.changed(counts))
+            {
                 let _ = c.tx.send(Message::notification(
                     attach::names::NOTIFICATIONS_ACTIVITY,
                     to_value(&counts),
@@ -224,5 +266,31 @@ mod tests {
         feed.dirty = true;
         assert!(feed.start(now + INTERVAL * 2));
         assert!(phone.changed(ActivityCounts { workers: 1, ..idle }));
+    }
+
+    #[test]
+    fn budget_flips_report_entering_and_leaving_exhausted() {
+        use serde_json::json;
+        let mut feed = Feed::default();
+        let target = TargetId::new("here");
+        let root = hird_protocol::Address::new(&target, &hird_protocol::ThreadId::new("root"));
+        let mut budget = MeshBudgetResult {
+            root: root.clone(),
+            allowance: Default::default(),
+            used: Default::default(),
+            exhausted: false,
+            held: None,
+            acted_at: None,
+        };
+        assert_eq!(feed.budget(&target, &json!(budget)), None);
+        budget.exhausted = true;
+        budget.held = Some(1);
+        assert_eq!(feed.budget(&target, &json!(budget)), Some((root.clone(), true)));
+        budget.held = Some(2);
+        assert_eq!(feed.budget(&target, &json!(budget)), None, "already exhausted");
+        budget.exhausted = false;
+        budget.held = None;
+        assert_eq!(feed.budget(&target, &json!(budget)), Some((root, false)));
+        assert_eq!(feed.budget(&target, &json!(budget)), None, "already clear");
     }
 }

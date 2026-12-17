@@ -548,7 +548,7 @@ impl Desktops {
         })
     }
 
-    fn entry(&self, desktop: &DesktopRef) -> Option<DesktopEntry> {
+    pub(super) fn entry(&self, desktop: &DesktopRef) -> Option<DesktopEntry> {
         let d = self.desks.get(desktop)?;
         let (width, height, resizable, touch) = match d.live.as_ref().map(|l| &l.last) {
             Some(hird_rdp::Status::Connected { width, height, resizable, touch, .. }) => (Some(*width), Some(*height), *resizable, *touch),
@@ -577,6 +577,14 @@ impl Desktops {
             viewers: u32::try_from(self.viewers.values().filter(|v| &v.desktop == desktop).count()).unwrap_or(u32::MAX),
         })
     }
+
+    pub(super) fn needs_you_refs(&self) -> std::collections::HashSet<DesktopRef> {
+        self.desks
+            .iter()
+            .filter(|(_, d)| hird_core::desktops::mark(&d.state) == hird_core::attention::Mark::NeedsYou)
+            .map(|(r, _)| r.clone())
+            .collect()
+    }
 }
 
 impl Core {
@@ -586,9 +594,11 @@ impl Core {
         &mut self.desktops
     }
 
-    fn desktop_changed(&self, desktop: &DesktopRef) {
-        let params = DesktopChangedParams { desktop: self.desktops.entry(desktop), removed: None };
-        self.broadcast(&Message::notification(attach::names::DESKTOP_CHANGED, to_value(&params)));
+    fn desktop_changed(&mut self, desktop: &DesktopRef) {
+        let entry = self.desktops.entry(desktop);
+        let needs_you = entry.as_ref().is_some_and(|e| hird_core::desktops::mark(&e.state) == hird_core::attention::Mark::NeedsYou);
+        let params = DesktopChangedParams { desktop: entry, removed: None };
+        self.notify_desktop_changed(desktop, needs_you, Message::notification(attach::names::DESKTOP_CHANGED, to_value(&params)));
     }
 
     fn desktop_set(&mut self, desktop: &DesktopRef, state: DesktopState, failure: Option<DesktopFailure>) {
@@ -673,7 +683,7 @@ impl Core {
         } else {
             self.desktops.desks.remove(desktop);
             let params = DesktopChangedParams { desktop: None, removed: Some(desktop.clone()) };
-            self.broadcast(&Message::notification(attach::names::DESKTOP_CHANGED, to_value(&params)));
+            self.notify_desktop_changed(desktop, false, Message::notification(attach::names::DESKTOP_CHANGED, to_value(&params)));
         }
         self.desktops.save();
         Ok(Value::Object(serde_json::Map::new()))

@@ -98,13 +98,27 @@ const FIND_PAGE = 10;
 
 // Stable ids let older targets relay these as ordinary mesh notices.
 const REPORT_REMINDER = "m_report_reminder_";
+/** The outcome of a call that rang in the background; it starts a turn like a reminder. */
+const CALL_OUTCOME = "m_call_outcome_";
+const CALL_POLL_MS = 2_000;
+/** Matches the hub's bounded connect window after the user answers. */
+const CALL_CONNECT_SECS = 45;
+const CALL_LOOKUP_MARGIN_SECS = 15;
+/** An older hub does not report its wait; it rang for 45 s. */
+const CALL_RING_FALLBACK_SECS = 45;
+const CALL_UNKNOWN = { status: "outcomeUnknown", note: "HIRD could not confirm whether the call connected. Do not claim the user answered or that a conversation started. Do not call again automatically." };
+
+function formatMinutes(secs: number): string {
+  const m = Math.round(secs / 60);
+  return secs < 90 ? `${secs} seconds` : `${m} minutes`;
+}
 
 function reportNotice(m: MeshMessage): boolean {
   return m.kind === "notice" && (m.id.startsWith(TURN_REPORT) || m.id.startsWith(REPORT_REMINDER) || m.id.startsWith(RESOURCE_NOTICE_PREFIX));
 }
 
 function wakes(m: MeshMessage): boolean {
-  return m.kind !== "notice" || m.id.startsWith(REPORT_REMINDER);
+  return m.kind !== "notice" || m.id.startsWith(REPORT_REMINDER) || m.id.startsWith(CALL_OUTCOME);
 }
 
 export interface MeshOptions {
@@ -922,7 +936,6 @@ export class Mesh implements CoreMeshHooks {
     if (!hub || hub.isClosed || signal?.aborted) throw new ToolError("The HIRD hub is unavailable.");
     const opId = randomUUID(), requestId = `mq-${opId}`;
     const statusParams: AgentCallStatusParams = { threadId: rt.id, opId };
-    const unknown = { status: "outcomeUnknown", note: "HIRD could not confirm whether the call connected. Do not claim the user answered or that a conversation started. Do not call again automatically." };
     const submit = async (confirm: boolean) => {
       const params: AgentCallParams = {
         ...statusParams, reason, title: clip(rt.record.titleOverride || rt.record.generatedTitle || rt.record.title || rt.id, 120),
@@ -953,46 +966,77 @@ export class Mesh implements CoreMeshHooks {
       if (!allowed || signal?.aborted || this.hub !== hub || hub.isClosed) throw new ToolError("Call authorization cancelled.");
       result = await submit(true);
     }
-    // Poll only this operation over the original link. Never replay a submission.
-    // The phone can claim at 45 s, then take 45 s to connect. Leave a final
-    // lookup margin. An unacknowledged submission may also have an outcome.
-    const deadline = performance.now() + 93_000;
+    // The tool never waits for the user: the phone may ring for up to the hub's configured
+    // wait (1 min to 1 h). A ringing call is followed in the background and its outcome
+    // reaches this thread as a notice that starts a turn.
+    if (result && result.status !== "ringing") return JSON.stringify(this.callOutcome(result));
+    const ringSecs = result?.ringTimeoutSecs ?? CALL_RING_FALLBACK_SECS;
+    this.background(this.followCall(rt, hub, statusParams, ringSecs), "following a call");
+    return JSON.stringify({
+      status: "ringing", ringTimeoutSecs: ringSecs,
+      note: `The phone is ringing in the background for up to ${formatMinutes(ringSecs)}. This is not an answer. Continue with other work or end your turn; HIRD will send this thread a notice with the call's outcome. Do not call again meanwhile.`,
+    });
+  }
+
+  /** The words an agent reads for a terminal call outcome. */
+  private callOutcome(result: AgentCallResult): Record<string, unknown> {
+    const { ringTimeoutSecs: _ring, ...rest } = result;
+    if (result.status === "outcomeUnknown") return CALL_UNKNOWN;
+    const minutes = result.status === "callBackIn15Minutes" ? 15
+      : result.status === "callBackIn30Minutes" ? 30
+      : result.status === "callBackIn60Minutes" ? 60 : null;
+    if (minutes !== null) {
+      return {
+        ...rest, callbackInMinutes: minutes,
+        userInstruction: `Call me back in ${minutes} minutes.`,
+        note: `Use wake_me_in with duration ${minutes * 60} seconds, then make one new call_user attempt when you wake. Do not call now. No callback has been scheduled yet.`,
+      };
+    }
+    if (result.status === "userWillCallBackLater") {
+      return { ...rest, userInstruction: "I will call back later. Do not call me again for this request." };
+    }
+    return { ...rest, note: result.status === "answered"
+      ? "HIRD reported the call answered. This does not confirm that audio was heard or that the call is still active. Do not repeat the call automatically."
+      : "HIRD did not confirm a connected call. Do not repeat it automatically." };
+  }
+
+  /**
+   * Follows one ringing call until the hub reports its outcome, then tells the thread with a
+   * notice that starts a turn. Reads only this operation over the original link; never
+   * replays the submission. Ends quietly when hirdd stops or the thread is deleted.
+   */
+  private async followCall(rt: ThreadRuntime, hub: ClientSession, statusParams: AgentCallStatusParams, ringSecs: number): Promise<void> {
+    const stopping = this.stopping.signal;
+    // Ringing, then one bounded window to connect once answered, then a final lookup margin.
+    const deadline = performance.now() + (ringSecs + CALL_CONNECT_SECS + CALL_LOOKUP_MARGIN_SECS) * 1000;
     let lookupTimeout = 2_000;
+    let result: AgentCallResult | null = null;
     while (!result || result.status === "ringing") {
-      if (signal?.aborted || rt.deleted || hub.isClosed || this.hub !== hub || performance.now() >= deadline) {
-        return JSON.stringify(unknown);
-      }
+      if (stopping.aborted || rt.deleted) return;
+      if (hub.isClosed || this.hub !== hub || performance.now() >= deadline) break;
       try {
-        await delay(500, undefined, { signal });
+        await delay(CALL_POLL_MS, undefined, { signal: stopping });
         const remaining = Math.floor(deadline - performance.now());
-        if (remaining <= 0 || signal?.aborted || rt.deleted || hub.isClosed || this.hub !== hub) return JSON.stringify(unknown);
+        if (remaining <= 0 || rt.deleted || hub.isClosed || this.hub !== hub) continue;
         result = await hub.requestHost("mesh/agentCallStatus", statusParams, Math.min(lookupTimeout, remaining)) as AgentCallResult;
       } catch (e) {
+        if (stopping.aborted) return;
         if (e instanceof RpcError && e.code === "timeout") {
           // A slow link may need as long as the original submission for every read.
           lookupTimeout = 10_000;
           continue;
         }
-        return JSON.stringify(unknown);
+        result = null;
+        break;
       }
     }
-    if (result.status === "outcomeUnknown") return JSON.stringify(unknown);
-    const minutes = result.status === "callBackIn15Minutes" ? 15
-      : result.status === "callBackIn30Minutes" ? 30
-      : result.status === "callBackIn60Minutes" ? 60 : null;
-    if (minutes !== null) {
-      return JSON.stringify({
-        ...result, callbackInMinutes: minutes,
-        userInstruction: `Call me back in ${minutes} minutes.`,
-        note: `Use wake_me_in with duration ${minutes * 60} seconds, then make one new call_user attempt when you wake. Do not call now. No callback has been scheduled yet.`,
-      });
-    }
-    if (result.status === "userWillCallBackLater") {
-      return JSON.stringify({ ...result, userInstruction: "I will call back later. Do not call me again for this request." });
-    }
-    return JSON.stringify({ ...result, note: result.status === "answered"
-      ? "HIRD reported the call answered. This does not confirm that audio was heard or that the call is still active. Do not repeat the call automatically."
-      : "HIRD did not confirm a connected call. Do not repeat it automatically." });
+    if (stopping.aborted || rt.deleted || this.closed) return;
+    const outcome = result && result.status !== "ringing" ? this.callOutcome(result) : CALL_UNKNOWN;
+    const self = this.addressOf(rt.id);
+    await this.send({
+      id: CALL_OUTCOME + statusParams.opId, from: self, fromRt: null, to: self, kind: "notice",
+      text: `Outcome of your call_user request: ${JSON.stringify(outcome)}`, root: null, sentItem: false,
+    });
   }
 
   async callTool(rt: ThreadRuntime, call: MeshToolCall): Promise<MeshToolResult> {

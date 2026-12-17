@@ -113,6 +113,10 @@ export interface AgentCallPolicyResult {
  * Admission or terminal outcome of an agent-originated call.
  */
 export interface AgentCallResult {
+  /**
+   * Configured wait/ring timeout in seconds when `status` is `Ringing`.
+   */
+  ringTimeoutSecs?: number | null;
   status: AgentCallStatus;
 }
 

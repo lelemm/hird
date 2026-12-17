@@ -1990,6 +1990,7 @@ impl Client {
                 self.state.hub.effective_time_zone = result["effectiveTimeZone"].as_str().map(str::to_owned);
                 self.state.hub.agent_call_quiet_periods = result.pointer("/settings/agentCallQuietPeriods").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
                 self.state.hub.agent_call_policy = result.pointer("/settings/agentCallPolicy").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+                self.state.hub.agent_call_ring_secs = result.pointer("/settings/agentCallRingSecs").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
                 self.state.hub.diagnostic_telemetry = result.pointer("/settings/diagnosticTelemetry").and_then(Value::as_bool);
                 self.state.hub.auto_settle_on_pr_merge = result.pointer("/settings/autoSettleOnPrMerge").and_then(Value::as_bool).unwrap_or(false);
                 self.state.hub.always = result.get("settings").and_then(|s| s.get("always")).and_then(Value::as_bool);
@@ -3391,6 +3392,9 @@ impl Client {
             "hub/agentCall/quietPeriods" => { self.state.hub.agent_call_quiet_periods = serde_json::from_value(params).unwrap_or_default(); }
             "hub/agentCall/policy" => {
                 self.state.hub.agent_call_policy = serde_json::from_value(params).unwrap_or_default();
+            }
+            "hub/agentCall/ringSecs" => {
+                self.state.hub.agent_call_ring_secs = params.as_u64().and_then(|v| u32::try_from(v).ok());
             }
             attach::names::VOICE_CALL_RESUMABLE => {
                 if let Ok(calls) = serde_json::from_value::<Vec<attach::ResumableVoiceCall>>(params) {
@@ -5807,6 +5811,11 @@ impl Client {
 
     pub fn set_agent_call_policy(&mut self, policy: hird_protocol::AgentCallPolicy) {
         self.request(hub_names::SETTINGS_UPDATE, json!({"agentCallPolicy": policy}), Call::AgentCallSettings);
+    }
+
+    /// How long an agent call may ring, 60 to 3600 seconds (the hub rejects anything else).
+    pub fn set_agent_call_ring_secs(&mut self, secs: u32) {
+        self.request(hub_names::SETTINGS_UPDATE, json!({"agentCallRingSecs": secs}), Call::AgentCallSettings);
     }
 
     pub fn answer_agent_call(&mut self, id: &str) {

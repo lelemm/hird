@@ -449,3 +449,147 @@ fn a_packed_full_listing_comes_from_the_cache_in_pages_and_lean_rows_can_be_fetc
     assert_eq!(r["changed"].as_array().map(Vec::len), Some(30));
     hub.shutdown();
 }
+
+#[test]
+fn ordinary_root_turns_stay_quiet_in_background_until_budget_exhausted() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("t");
+    setup(&fake, &home);
+    let hub = home.start();
+    let bg = hub.client_with(json!({ "indexPatches": true, "background": true }));
+    let target = bg.add_target("t").id;
+    bg.wait_status(&target, ConnectionStatus::Connected);
+    wait_until("the hub's own sync", || home.cache().threads(&target).is_ok_and(|t| !t.is_empty()));
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = bg.drain();
+    let index = |msgs: &[Message]| msgs.iter().filter(|m| patch(m).is_some() || routed(m, names::THREAD_UPDATED).is_some()).count();
+
+    // Ordinary root thread (no spawned_by, no exhausted budget): turn flips stay quiet.
+    let mut row = summary("t1");
+    row.state = ThreadState::Running;
+    row.control = hird_protocol::Control::Mine;
+    fake.originate_notification_thread_updated(&row);
+    row.state = ThreadState::Done;
+    row.control = hird_protocol::Control::Free;
+    fake.originate_notification_thread_updated(&row);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(index(&bg.drain()), 0, "ordinary root turn flips do not wake a background client");
+
+    // Exhausting the root's budget forwards the budget event and flushes its latest summary.
+    let budget = hird_protocol::MeshBudgetResult {
+        root: hird_protocol::Address::new(&target, &"t1".into()),
+        allowance: Default::default(),
+        used: Default::default(),
+        exhausted: true,
+        held: Some(1),
+        acted_at: None,
+    };
+    fake.originate_notification(
+        names::MESH_BUDGET_CHANGED,
+        serde_json::to_value(&budget).unwrap(),
+    );
+    let mut got = Vec::new();
+    wait_until("exhausted budget flush", || {
+        got.extend(bg.drain());
+        got.iter().any(|m| routed(m, names::MESH_BUDGET_CHANGED).is_some()) && index(&got) >= 1
+    });
+    let _ = bg.drain();
+
+    // While exhausted, root busy flips reach the background client immediately.
+    row.state = ThreadState::Running;
+    fake.originate_notification_thread_updated(&row);
+    wait_until("exhausted root running", || index(&bg.drain()) >= 1);
+    row.state = ThreadState::Done;
+    fake.originate_notification_thread_updated(&row);
+    wait_until("exhausted root done", || index(&bg.drain()) >= 1);
+    hub.shutdown();
+}
+
+#[test]
+fn non_urgent_hub_broadcasts_and_non_attention_removals_wait_until_foreground() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("t");
+    setup(&fake, &home);
+    let hub = home.start();
+    let bg = hub.client_with(json!({ "indexPatches": true, "background": true }));
+    let fg = hub.client();
+    let target = bg.add_target("t").id;
+    bg.wait_status(&target, ConnectionStatus::Connected);
+    wait_until("the hub's own sync", || home.cache().threads(&target).is_ok_and(|t| !t.is_empty()));
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = (bg.drain(), fg.drain());
+
+    // View change on an idle (non-attention) thread is deferred while in the background.
+    fg.call("hub/view/set", json!({ "target": target, "threadId": "t1", "pinned": true })).unwrap();
+    // Removal of a non-attention, non-exhausted thread is also skipped in the background.
+    fake.originate_notification(names::THREAD_REMOVED, json!({ "threadId": "t1", "token": "fake:99" }));
+    std::thread::sleep(Duration::from_millis(400));
+    let during_bg = bg.drain();
+    assert!(
+        during_bg.iter().all(|m| !matches!(m, Message::Notification { method, .. } if method == "hub/view/changed")),
+        "non-attention view change must wait for foreground",
+    );
+    assert!(
+        during_bg.iter().all(|m| routed(m, names::THREAD_REMOVED).is_none()),
+        "non-attention thread removal must wait for foreground sync",
+    );
+
+    // Returning to foreground replays the deferred view change coalesced.
+    bg.call(attach::names::CLIENT_VISIBILITY, json!({ "background": false })).unwrap();
+    let mut after_fg = Vec::new();
+    wait_until("replayed view change", || {
+        after_fg.extend(bg.drain());
+        after_fg.iter().any(|m| matches!(m, Message::Notification { method, .. } if method == "hub/view/changed"))
+    });
+    hub.shutdown();
+}
+
+#[test]
+fn deferred_schedule_and_pr_changes_preserve_distinct_entries_in_order() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("t");
+    setup(&fake, &home);
+    let hub = home.start();
+    let bg = hub.client_with(json!({ "indexPatches": true, "background": true }));
+    let target = bg.add_target("t").id;
+    bg.wait_status(&target, ConnectionStatus::Connected);
+    wait_until("the hub's own sync", || home.cache().threads(&target).is_ok_and(|t| !t.is_empty()));
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = bg.drain();
+
+    // Two distinct schedules and two branches on the same repo root must not collide.
+    fake.originate_notification(names::SCHEDULE_CHANGED, json!({ "schedule": { "id": "s1", "name": "A1" } }));
+    fake.originate_notification(names::SCHEDULE_CHANGED, json!({ "schedule": { "id": "s2", "name": "B" } }));
+    fake.originate_notification(names::SCHEDULE_CHANGED, json!({ "schedule": { "id": "s1", "name": "A2" } }));
+    fake.originate_notification(names::FORGE_PRS_CHANGED, json!({ "root": "/repo", "branch": "main", "prs": [] }));
+    fake.originate_notification(names::FORGE_PRS_CHANGED, json!({ "root": "/repo", "branch": "feat", "prs": [] }));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        bg.drain().iter().all(|m| routed(m, names::SCHEDULE_CHANGED).is_none() && routed(m, names::FORGE_PRS_CHANGED).is_none()),
+        "deferred notifications wait while in background",
+    );
+
+    bg.call(attach::names::CLIENT_VISIBILITY, json!({ "background": false })).unwrap();
+    let mut got = Vec::new();
+    wait_until("replayed schedules and prs", || {
+        got.extend(bg.drain());
+        got.iter().filter(|m| routed(m, names::SCHEDULE_CHANGED).is_some()).count() >= 2
+            && got.iter().filter(|m| routed(m, names::FORGE_PRS_CHANGED).is_some()).count() >= 2
+    });
+    let schedules: Vec<(String, String)> = got
+        .iter()
+        .filter_map(|m| routed(m, names::SCHEDULE_CHANGED))
+        .map(|p| (
+            p["schedule"]["id"].as_str().unwrap().to_owned(),
+            p["schedule"]["name"].as_str().unwrap().to_owned(),
+        ))
+        .collect();
+    assert_eq!(schedules, vec![("s2".into(), "B".into()), ("s1".into(), "A2".into())], "distinct schedules kept and coalesced in arrival order");
+    let branches: Vec<String> = got
+        .iter()
+        .filter_map(|m| routed(m, names::FORGE_PRS_CHANGED))
+        .map(|p| p["branch"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(branches, vec!["main".to_owned(), "feat".to_owned()], "distinct PR branches kept in order");
+    hub.shutdown();
+}

@@ -1033,4 +1033,33 @@ pub(crate) mod tests {
         wait(&mut app, "hub/moved did not arrive", |a| a.client.state.hub.moved.is_some());
         assert_eq!(attached_to(&app).as_deref(), Some(address.as_str()), "the phone's controller does not move itself");
     }
+
+    #[test]
+    fn background_offline_pauses_reattach_until_network_returns() {
+        let dir = tempfile::tempdir().unwrap();
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = closed.local_addr().unwrap().to_string();
+        drop(closed);
+        let mut app = window(AttachConfig::remote(address, hird_hub::HubPaths::under(dir.path())));
+        app.shell.hidden = true;
+        app.hub.as_mut().unwrap().network_offline = true;
+        wait(&mut app, "background offline did not pause reattach", |a| {
+            a.hub.as_ref().is_some_and(|h| {
+                h.offline_paused
+                    && h.next_reattach.is_some_and(|at| at.saturating_duration_since(Instant::now()) > Duration::from_secs(1200))
+            })
+        });
+        // Screen-on while still offline must not turn off the offline pause.
+        app.screen_woke();
+        let h = app.hub.as_ref().unwrap();
+        assert!(h.network_offline);
+        assert!(h.offline_paused);
+        // Network coming back (shell.networkState online: true + shell.network) resumes immediately.
+        app.hub.as_mut().unwrap().network_offline = false;
+        app.check_hub_link(true);
+        let h = app.hub.as_ref().unwrap();
+        assert!(!h.network_offline);
+        assert!(!h.offline_paused);
+        assert!(h.next_reattach.is_some_and(|at| at <= Instant::now() + Duration::from_secs(1)));
+    }
 }

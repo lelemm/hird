@@ -16,6 +16,7 @@ import dev.hird.android.BuildConfig
  * screen, as every saved hub stays attached while the service is running. */
 internal object PhoneState {
     private var network = LinkEvent(0, "network", 0)
+    private var hasNetwork = false
     private var power: LinkEvent? = null
     private var service = false
     private var watching = false
@@ -37,8 +38,13 @@ internal object PhoneState {
 
     private val wake = ScreenWake()
     private var powerManager: PowerManager? = null
+    private var appContext: Context? = null
 
     private fun screenOn() {
+        if (!online) {
+            val cm = appContext?.getSystemService(android.net.ConnectivityManager::class.java)
+            if (cm?.activeNetwork != null) networkAvailable()
+        }
         if (wake.consume(SystemClock.elapsedRealtime())) {
             // Keep the hub in notification mode until onStart actually shows it.
             HirdRuntime.controller?.send("shell.wake")
@@ -57,6 +63,7 @@ internal object PhoneState {
     }
 
     fun watchPower(context: Context) {
+        appContext = context.applicationContext
         if (watching) return
         val manager = context.getSystemService(PowerManager::class.java) ?: return
         powerManager = manager
@@ -115,14 +122,29 @@ internal object PhoneState {
         (BuildConfig.DEBUG && Log.isLoggable("hird-mobile-vpn", Log.DEBUG)) ||
             (network.value and LinkEvent.CELLULAR != 0L && network.value and LinkEvent.VPN != 0L)
 
+    /** True until Android explicitly reports that the default network was lost (`onLost`). */
+    private val online: Boolean get() = !hasNetwork || network.value != 0L
+
+    private fun networkPayload(): Map<String, Any> = mapOf("mobileVpn" to mobileVpn, "online" to online)
+
     fun sendNetworkState(controller: Controller) =
-        controller.send("shell.networkState", mapOf("mobileVpn" to mobileVpn))
+        controller.send("shell.networkState", networkPayload())
+
+    fun networkAvailable() {
+        if (online) return
+        hasNetwork = false
+        HirdRuntime.broadcast("shell.networkState", networkPayload())
+    }
 
     fun networkChanged(event: LinkEvent, replacement: Boolean = false) {
-        if (!replacement && event.value == network.value && event.detail == network.detail) return
-        val before = mobileVpn
+        if (!replacement && hasNetwork && event.value == network.value && event.detail == network.detail) return
+        val beforeVpn = mobileVpn
+        val beforeOnline = online
+        hasNetwork = true
         network = event
-        if (mobileVpn != before) HirdRuntime.broadcast("shell.networkState", mapOf("mobileVpn" to mobileVpn))
+        if (mobileVpn != beforeVpn || online != beforeOnline) {
+            HirdRuntime.broadcast("shell.networkState", networkPayload())
+        }
         emit(event)
     }
 }

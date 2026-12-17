@@ -337,22 +337,35 @@ wakes the radio for seconds. So it gets only what changes something it shows out
 | What | When it arrives in the background |
 | --- | --- |
 | A request that needs the user, one answered elsewhere (its notification goes), a change of a request's text | At once, as a patch of the request list (`hub/notifications/requestsPatch`): the entries that changed, with the location, kind, short title, worker and the allow/deny ids the notification's buttons need |
-| The "N need you" count | At once: the index changes that can move it — a thread starts or stops needing the user, its writer changes, a new thread already needs the user — as patches |
-| Running threads, running workers and finished unread threads (P711) | A changed `hub/notifications/activity` snapshot at most once every 30 s, with no extra index rows |
+| The "N need you" count | At once: the index changes that can move it — a thread starts or stops needing the user, its writer changes, a new thread already needs the user, or a turn/writer change of an orchestration root whose budget is exhausted — as patches |
+| Running threads, running workers and finished unread threads (P711) | A changed `hub/notifications/activity` snapshot at most once every 60 s (only projected while a subscriber is in the background; foreground computes from its sidebar), with no extra index rows |
 | An agent calling the user (`call_user`), the phone's own voice call | At once |
 | A thread the user asked about finished (P629, **Tell me when it finishes**): `hub/notifications/finished`, or its ring | At once; nothing about other finished threads |
 | A hub moving, the answer to a notification's Allow once / Deny | At once |
-| Everything else of the index (running, done, titles, previews, git), target telemetry, live events of open conversations, `hub/index/changed` | Not sent; the phone syncs from its token when it comes back |
+| Everything else of the index (running, done, titles, previews, git, non-exhausted root turns, non-attention removals), non-urgent hub broadcasts (rate limits, non-attention view updates, desktop updates not crossing `NeedsYou`, icons, skills, Tailscale status, discovery/PR/schedule/browser updates), target telemetry, live events of open conversations, `hub/index/changed` | Not sent; deferred hub broadcasts replay in arrival order (and active upload progress sends a fresh snapshot) while the phone syncs from its token when it comes back |
 | The phone's own saved-page refreshes | Not made; they resume in front |
 
 The controller does not rebuild its views for a message that changes none of the above: in
-the background it builds a frame only when the request list, the counts, an incoming call, the
-voice call or the hub's own entry (name, connection, a move) changed, or when the app sent a
-command. The attach's TCP keepalive waits 5 minutes on the phone's end (10 on the hub's)
-instead of 30 s ([02](02-architecture.md#attaching-over-tailscale)): with Tailscale each probe
-also restarted 45 s of its own 3-second heartbeat, so the 30 s probes kept the radio awake.
-A request still arrives at once on a live link; a hub machine that died silently is noticed
-within about 5 minutes, and a network change at once (P618).
+the background it builds only the `shell` view (skipping `sidebar`, `transcript`, `composer`,
+`agents`, `settings`, browser/files/terminal JSON, and background startup-cache writes — so a
+cold kill in the background reopens the last foreground snapshot) and only when the request
+list, the counts, an incoming call, the voice call or the hub's own entry (name, connection,
+a move) changed, or when the app sent a command. The Android transport blocks indefinitely on
+`NativeController.waitFrame(handle, -1)` instead of polling on a 500 ms timer, eliminating
+idle JNI wakeups. Notification observers watch only the `shell` request/summary slices (plus
+notification permission state) and deduplicate `NotificationManager.notify` Binder IPC calls,
+and open WebViews in `BrowserHost` call `onPause()` and `pauseTimers()` when the app is
+backgrounded without an active agent browser call (resuming both on return or an agent call).
+
+The attach's TCP keepalive waits 15 minutes on the phone's end (20 on the hub's) in the
+background and 90 s in the foreground ([02](02-architecture.md#attaching-over-tailscale)):
+with Tailscale each probe restarts 45 s of its own 3-second heartbeat, so shorter intervals
+kept the radio awake. A request still arrives at once on a live link; a hub machine that died
+silently is noticed within about 15 minutes, a network change probes immediately (P618), and
+unlocking the screen wakes the link (P703). While Android is hidden and disconnected, reattach
+backoff caps at 5 minutes instead of 30 s and pauses to a 30-minute safety fallback while
+Android reports no default network (`onLost`), rechecking `activeNetwork` on screen-on and
+resuming immediately when connectivity returns or the app comes back to the foreground.
 
 On `onStart` the controller syncs each target's index from the token it had and
 requests the selected conversation's missing events in the same round trip.
@@ -395,10 +408,11 @@ root transitions in both runs. The first idle minute went from zero to one trail
 timer repeats it. A 60 s interval would halve the upper bound on activity sends from
 120 to 60 per hour at the cost of another 30 s of lag.
 
-Not in those numbers (below the application): the TCP keepalive. Before, both ends probed every
+Not in those numbers (below the application): the TCP keepalive. Before P620, both ends probed every
 30 s, and each probe kept Tailscale's 3-second heartbeat going for 45 s, so the radio of an
-idle phone never rested; after, at most one probe every 5 minutes from the phone and every
-10 from the hub, each followed by at most 45 s of heartbeat.
+idle phone never rested; P620 raised that to 5 minutes from the phone and 10 from the hub, and
+the battery follow-up raised background keepalive further to 15 minutes from the phone and 20
+from the hub (90 s in the foreground), each followed by at most 45 s of heartbeat.
 
 A fresh phone's first index is packed by the hub (P619,
 [02](02-architecture.md#index-forwarding-and-background-windows-p619)): on a live hub of 833

@@ -87,6 +87,9 @@ pub struct AgentCallParams {
 #[serde(rename_all = "camelCase")]
 pub struct AgentCallResult {
     pub status: AgentCallStatus,
+    /// Configured wait/ring timeout in seconds when `status` is `Ringing`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring_timeout_secs: Option<u32>,
 }
 
 /// Read-only lookup using the operation issued by this thread on this connection.

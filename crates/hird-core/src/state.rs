@@ -337,6 +337,9 @@ pub struct HubState {
     pub diagnostic_telemetry: Option<bool>,
     pub diagnostic_request: Option<u32>,
     pub agent_call_policy: hird_protocol::AgentCallPolicy,
+    /// How long an agent call rings before it counts as unanswered (seconds); `None` from a hub
+    /// that does not offer the setting.
+    pub agent_call_ring_secs: Option<u32>,
     pub agent_call_quiet_periods: Vec<hird_protocol::AgentCallQuietPeriod>,
     pub time_zone: Option<String>,
     pub effective_time_zone: Option<String>,

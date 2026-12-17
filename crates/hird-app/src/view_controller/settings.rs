@@ -1422,7 +1422,12 @@ fn advanced(app: &HirdApp) -> Value {
             json!({"id":"agentCallPolicy", "detail":"Let agents ring a connected HIRD Android phone. You must still answer before the microphone opens.",
                 "fields":[{"id":"agentCallPolicy", "label":"Calls from agents", "type":"choice", "action":"advanced.agentCallPolicy",
                     "value":state.hub.agent_call_policy, "options":[action("disabled","Disabled (hide tool)",true),action("ask","Require prior authorization",true),action("always","Allow when needed",true)]}]}),
-        ].into_iter().chain(call_schedule_rows(&state.hub)).chain([
+        ].into_iter().chain(state.hub.agent_call_ring_secs.map(|secs| json!({"id":"agentCallRingSecs",
+            "detail":"How long the phone rings, and the agent waits, before the call counts as unanswered. A phone that reconnects within this time still rings.",
+            "fields":[{"id":"agentCallRingSecs", "label":"Agent calls ring for", "type":"choice", "action":"advanced.agentCallRingSecs",
+                "value": (calls::ring_minutes(secs) * 60).to_string(),
+                "options": calls::RING_MINUTES.iter().map(|m| action(&(m * 60).to_string(), &calls::ring_label(*m), true)).collect::<Vec<_>>()}]})))
+        .chain(call_schedule_rows(&state.hub)).chain([
             json!({"id":"diagnosticTelemetry", "detail":"Share phone connection events with this hub and its agents. Excludes messages, audio and addresses.",
                 "actions":[toggle("advanced.diagnosticTelemetry", "Diagnostic telemetry", state.hub.diagnostic_telemetry == Some(true), true)]}),
             json!({"id":"autoSettle", "detail":"Automatically settle threads on new pull request merges. Does not change existing merged threads.",
@@ -2223,6 +2228,12 @@ pub(super) fn command(
                 _ => return Err("Choose an agent call policy.".into()),
             };
             app.client.set_agent_call_policy(policy);
+            return Ok(());
+        }
+        "advanced.agentCallRingSecs" => {
+            let secs: u32 = string(values, "agentCallRingSecs").parse().map_err(|_| "Choose how long agent calls ring.")?;
+            if !calls::RING_MINUTES.iter().any(|m| m * 60 == secs) { return Err("Choose how long agent calls ring.".into()); }
+            app.client.set_agent_call_ring_secs(secs);
             return Ok(());
         }
         "advanced.timeZone" => {

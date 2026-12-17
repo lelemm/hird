@@ -1183,6 +1183,10 @@ pub(crate) struct HubConn {
     network_changed_at: Option<std::time::Instant>,
     wake_candidate: Option<HubAttach>,
     pub mobile_vpn: bool,
+    /// Android reported no default network (`onLost`): pause background reattach timers until connectivity returns.
+    pub network_offline: bool,
+    /// Background reattach is paused while offline; cleared on foreground, wake, or network return.
+    offline_paused: bool,
     /// Remains set while reattaching, until a fresh hello confirms the hub setting.
     telemetry: bool,
     pub events: Vec<hird_protocol::attach::DiagnosticEvent>,
@@ -1449,7 +1453,7 @@ fn hub_connection(config: AttachConfig, ctx: &egui::Context) -> (HubConn, crate:
     ctx.request_repaint_after(HUB_RECOVERY_GRACE);
     let conn = HubConn {
         startup, attach, config, shutdown_sent: false, restarted: false, prefs_loaded: false, prefs_asked: false,
-        wake_candidate: None, mobile_vpn: false, telemetry: false, events: Vec::new(), established: false,
+        wake_candidate: None, mobile_vpn: false, network_offline: false, offline_paused: false, telemetry: false, events: Vec::new(), established: false,
         next_reattach: None, reattach_delay: REATTACH_FIRST, network_changed_at: None, ssh, device_drafts: None, moved_followed: false, lost_since: None, follow_probe: None, recovery_after,
     };
     (conn, backend)
@@ -1638,6 +1642,15 @@ fn waker(ctx: &egui::Context) -> crate::attach::Waker {
 const REATTACH_FIRST: std::time::Duration = std::time::Duration::from_millis(250);
 #[cfg(feature = "hub")]
 const REATTACH_MAX: std::time::Duration = std::time::Duration::from_secs(30);
+/// Longest wait between reattach attempts while Android is hidden in the background: avoids
+/// waking the mobile radio and DNS every 30 s all night when a hub is offline, while
+/// foregrounding, screen-on or a network change still retries immediately.
+#[cfg(feature = "hub")]
+const REATTACH_MAX_BACKGROUND: std::time::Duration = std::time::Duration::from_secs(300);
+/// Safety fallback retry interval while hidden and Android reports no default network (`onLost`),
+/// in case Android fails to deliver a subsequent `onAvailable` callback.
+#[cfg(feature = "hub")]
+const OFFLINE_SAFETY_REATTACH: std::time::Duration = std::time::Duration::from_secs(1800);
 /// For this long after a network change, a failed attempt is followed by another within
 /// [`REATTACH_SETTLING_MAX`]: the first attempts on a new network often fail while the VPN
 /// moves its tunnel, and must not push the next one out to [`REATTACH_MAX`].
@@ -3385,9 +3398,15 @@ impl HirdApp {
             if network_changed {
                 h.network_changed_at = Some(std::time::Instant::now());
             }
-            // A lost link waiting out its backoff (up to REATTACH_MAX) attaches again at once
-            // when the network changes or the app comes back to the front: the user is looking.
-            if h.next_reattach.is_some() {
+            // A lost link waiting out its backoff (up to REATTACH_MAX / REATTACH_MAX_BACKGROUND)
+            // attaches again at once when the network changes or the app comes back to the front.
+            // While hidden and Android still reports offline, keep the offline pause intact so a
+            // screen-on wake without connectivity does not fall back into periodic retries.
+            if self.shell.hidden && h.network_offline && h.offline_paused {
+                return;
+            }
+            if h.next_reattach.is_some() || h.offline_paused {
+                h.offline_paused = false;
                 h.reattach_delay = REATTACH_FIRST;
                 h.next_reattach = Some(std::time::Instant::now());
                 self.ctx.request_repaint();
@@ -3764,6 +3783,8 @@ impl HirdApp {
             let refused = matches!(self.client.state.hub.outcome, HelloOutcome::WindowOutdated { .. });
             if status == LinkStatus::Connected {
                 h.next_reattach = None;
+                h.network_offline = false;
+                h.offline_paused = false;
                 if self.client.state.hub.attached {
                     if !previously_enabled || !h.established || h.lost_since.is_some() {
                         h.record(DiagnosticKind::Attached, h.lost_since.map_or(std::time::Duration::ZERO, |i| i.elapsed()));
@@ -3779,36 +3800,68 @@ impl HirdApp {
             if let Some(since) = h.lost_since {
                 let remaining = QUIET_RECONNECT.saturating_sub(since.elapsed());
                 self.client.state.hub.offer_recovery = !h.established || remaining.is_zero();
-                if !self.client.state.hub.offer_recovery { self.ctx.request_repaint_after(remaining); }
+                if !self.client.state.hub.offer_recovery && !self.shell.hidden {
+                    self.ctx.request_repaint_after(remaining);
+                }
             }
             if lost && !refused && let Some(since) = h.lost_since {
-                if self.desk_hubs.as_ref().is_some_and(DeskHubs::on_moved_hub) && since.elapsed() < RECLAIM_AFTER {
-                    // Start the hub here again is offered once it has not answered for a while.
-                    self.ctx.request_repaint_after(RECLAIM_AFTER - since.elapsed());
-                }
                 let now = std::time::Instant::now();
-                if h.next_reattach.is_none() && h.follow_probe.is_none()
-                    && let Some(d) = &self.desk_hubs
-                {
-                    h.follow_probe = d.probe_other_hubs(&self.ctx);
-                }
-                match h.next_reattach {
-                    Some(at) if now >= at => {
-                        h.next_reattach = None;
-                        // A radio handoff may leave Android's default VPN and transports unchanged.
-                        let settling = h.network_changed_at.is_some_and(|at| at.elapsed() < NETWORK_SETTLE)
-                            || (h.established && h.mobile_vpn && since.elapsed() < NETWORK_SETTLE);
-                        h.reattach_delay = (h.reattach_delay * 2).min(if settling { REATTACH_SETTLING_MAX } else { REATTACH_MAX });
-                        self.start_reattach();
-                        return;
-                    }
-                    Some(at) => self.ctx.request_repaint_after(at - now),
-                    None => {
-                        h.record(DiagnosticKind::Retry, h.reattach_delay);
+                if self.shell.hidden && h.network_offline {
+                    if !h.offline_paused {
                         self.client.connection_lost();
                         self.ui.composer_history_loading = None;
-                        h.next_reattach = Some(now + h.reattach_delay);
-                        self.ctx.request_repaint_after(h.reattach_delay);
+                        h.offline_paused = true;
+                        h.next_reattach = Some(now + OFFLINE_SAFETY_REATTACH);
+                        self.ctx.request_repaint_after(OFFLINE_SAFETY_REATTACH);
+                    } else if let Some(at) = h.next_reattach {
+                        if now >= at {
+                            h.next_reattach = Some(now + OFFLINE_SAFETY_REATTACH);
+                            self.ctx.request_repaint_after(OFFLINE_SAFETY_REATTACH);
+                            self.start_reattach();
+                            return;
+                        }
+                        self.ctx.request_repaint_after(at - now);
+                    }
+                } else {
+                    if h.offline_paused {
+                        h.offline_paused = false;
+                        h.reattach_delay = REATTACH_FIRST;
+                        h.next_reattach = Some(now);
+                    }
+                    if self.desk_hubs.as_ref().is_some_and(DeskHubs::on_moved_hub) && since.elapsed() < RECLAIM_AFTER {
+                        // Start the hub here again is offered once it has not answered for a while.
+                        self.ctx.request_repaint_after(RECLAIM_AFTER - since.elapsed());
+                    }
+                    if h.next_reattach.is_none() && h.follow_probe.is_none()
+                        && let Some(d) = &self.desk_hubs
+                    {
+                        h.follow_probe = d.probe_other_hubs(&self.ctx);
+                    }
+                    match h.next_reattach {
+                        Some(at) if now >= at => {
+                            h.next_reattach = None;
+                            // A radio handoff may leave Android's default VPN and transports unchanged.
+                            let settling = h.network_changed_at.is_some_and(|at| at.elapsed() < NETWORK_SETTLE)
+                                || (h.established && h.mobile_vpn && since.elapsed() < NETWORK_SETTLE);
+                            let max_delay = if settling {
+                                REATTACH_SETTLING_MAX
+                            } else if self.shell.hidden && self.ui.platform == hird_core::input::Platform::Android {
+                                REATTACH_MAX_BACKGROUND
+                            } else {
+                                REATTACH_MAX
+                            };
+                            h.reattach_delay = (h.reattach_delay * 2).min(max_delay);
+                            self.start_reattach();
+                            return;
+                        }
+                        Some(at) => self.ctx.request_repaint_after(at - now),
+                        None => {
+                            h.record(DiagnosticKind::Retry, h.reattach_delay);
+                            self.client.connection_lost();
+                            self.ui.composer_history_loading = None;
+                            h.next_reattach = Some(now + h.reattach_delay);
+                            self.ctx.request_repaint_after(h.reattach_delay);
+                        }
                     }
                 }
             }

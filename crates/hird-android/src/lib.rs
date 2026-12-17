@@ -26,8 +26,10 @@
 //!   config throws `IllegalArgumentException`.
 //! - `command` queues one `{"command": …, "payload": …}` and never blocks. A malformed command
 //!   throws `IllegalArgumentException`; a command to a stopped or unknown handle is dropped.
-//! - `pollFrame` returns the next view frame or `null`, without blocking; `waitFrame` waits up
-//!   to `timeoutMs` for one. The last frame of a controller is `{"stopped": {"error": …}}`.
+//! - `pollFrame` returns the next view frame or `null`, without blocking (it always returns
+//!   `null` while a blocking `waitFrame` call holds the frame channel lock); `waitFrame` waits
+//!   up to `timeoutMs` for one, or blocks until the next frame or controller stop when
+//!   `timeoutMs < 0`. The last frame of a controller is `{"stopped": {"error": …}}`.
 //! - `stop` ends the controller and waits for it (drafts are flushed to the hub first). The
 //!   handle is then unknown: later calls with it return `null` or do nothing.
 //!
@@ -182,13 +184,17 @@ pub fn poll_frame(handle: i64) -> Option<String> {
     get(handle)?.try_frame()
 }
 
-/// The next frame, waiting up to `timeout_ms` (a negative wait is no wait).
+/// The next frame, waiting up to `timeout_ms`, or indefinitely when `timeout_ms < 0`
+/// (returning `None` once the controller has stopped and its last frame was taken).
 pub fn wait_frame(handle: i64, timeout_ms: i64) -> Option<String> {
     let controller = get(handle)?;
+    if timeout_ms < 0 {
+        return controller.next_frame();
+    }
     let timeout = Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0));
     let frame = controller.wait_frame(timeout);
-    // A loop that has ended answers at once: still a wait, or the app's frame thread, which
-    // polls in a loop, would spin a core until it stops the controller.
+    // A loop that has ended answers at once: still a wait, or a caller that polls
+    // with a finite timeout would spin a core until it stops the controller.
     if frame.is_none() && controller.ended() {
         std::thread::sleep(timeout);
     }
@@ -488,7 +494,28 @@ mod tests {
         stop(handle);
         assert!(poll_frame(handle).is_none());
         assert!(wait_frame(handle, 10).is_none());
+        assert!(wait_frame(handle, -1).is_none());
         command(handle, r#"{"command":"shell.settings","payload":{}}"#).unwrap();
         stop(handle);
+    }
+
+    #[test]
+    fn blocking_wait_frame_delivers_frames_and_unblocks_on_stop() {
+        let handle = start(r#"{"mode":"demo","scenario":"fresh","theme":"dark"}"#).unwrap();
+        let first = wait_frame(handle, -1).expect("first frame arrives");
+        assert!(first.contains("\"views\""));
+        let controller = get(handle).expect("live controller");
+        let reader = std::thread::spawn(move || {
+            let mut saw_stopped = false;
+            while let Some(frame) = controller.next_frame() {
+                if frame.contains("\"stopped\"") {
+                    saw_stopped = true;
+                }
+            }
+            saw_stopped
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        stop(handle);
+        assert!(reader.join().unwrap(), "blocking reader saw the stopped frame and exited without polling");
     }
 }

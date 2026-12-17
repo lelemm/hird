@@ -490,6 +490,7 @@ impl HirdApp {
 
     #[cfg(feature = "hub")]
     fn refresh_saved_pages(&mut self) {
+        if self.client.background() { return; }
         let Some(startup) = self.hub.as_mut().map(|hub| &mut hub.startup) else { return };
         if startup.writer.is_none() || startup.saved_at.is_none() || startup.fetching_page.is_some()
             || startup.mirror.is_some() || !self.client.startup_index_ready() || self.client.state.hub.reconnecting

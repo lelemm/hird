@@ -157,7 +157,10 @@ object HirdRuntime {
             override fun onAvailable(network: android.net.Network) {
                 // The first capabilities for this replacement describe the same handover.
                 transports = null
-                main.post { broadcast("shell.network", emptyMap<String, Any?>()) }
+                main.post {
+                    PhoneState.networkAvailable()
+                    broadcast("shell.network", emptyMap<String, Any?>())
+                }
             }
 
             // Under a VPN (Tailscale) the default network is the VPN's, and it stays the same
@@ -323,6 +326,7 @@ object HirdRuntime {
         if (!on && shown) teamsPermissionEpoch++
         if (shown != on) PhoneState.visible(on)
         shown = on
+        BrowserHost.setForeground(on)
         selected?.controller?.send("shell.visible", mapOf("shown" to on, "hidden" to !on))
     }
 

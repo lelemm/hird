@@ -73,6 +73,10 @@ object BrowserHost {
     private var activeWorkers: ServiceWorkerWebSettings? = null
     private var rejectedProxy: String? = null
     private val calls = ArrayDeque<JSONObject>()
+    private var foreground = false
+    private val pausedViews = HashSet<WebView>()
+    private var timersPaused = false
+    private var activeCalls = 0
 
     private data class Reply(val generation: Long, val complete: (JSONObject) -> Unit)
 
@@ -148,6 +152,37 @@ object BrowserHost {
         if (source === controller) select(null)
     }
 
+    fun setForeground(on: Boolean) {
+        if (foreground == on) return
+        foreground = on
+        syncPause()
+    }
+
+    private fun pauseViews() {
+        for (view in views.values) {
+            if (pausedViews.add(view)) view.onPause()
+        }
+        if (!timersPaused && views.isNotEmpty()) {
+            views.values.first().pauseTimers()
+            timersPaused = true
+        }
+    }
+
+    private fun resumeViews() {
+        if (timersPaused) {
+            (pausedViews.firstOrNull() ?: views.values.firstOrNull())?.resumeTimers()
+            timersPaused = false
+        }
+        if (pausedViews.isEmpty()) return
+        for (view in pausedViews) view.onResume()
+        pausedViews.clear()
+    }
+
+    private fun syncPause() {
+        if (foreground || activeCalls > 0 || calls.isNotEmpty()) resumeViews()
+        else if (views.isNotEmpty()) pauseViews()
+    }
+
     /** Frames are already dispatched to Main in transport order by Controller. */
     fun onFrame(controller: Controller, frame: JSONObject) {
         frame.optJSONObject("browserHost")?.let {
@@ -162,6 +197,7 @@ object BrowserHost {
             else if (configuring) calls += it
             else onCall(it)
         }
+        syncPause()
     }
 
     private fun fail(controller: Controller?, call: JSONObject, message: String) {
@@ -177,6 +213,11 @@ object BrowserHost {
     }
 
     private fun destroy(tab: Tab) {
+        if (timersPaused && views.isEmpty()) {
+            tab.view.resumeTimers()
+            timersPaused = false
+        }
+        pausedViews.remove(tab.view)
         (tab.view.parent as? ViewGroup)?.removeView(tab.view)
         val replies = tab.replies.values.toList()
         tab.replies.clear()
@@ -186,12 +227,21 @@ object BrowserHost {
 
     private fun destroyHtml(id: Long) {
         val tab = htmlTabs.remove(id)?.second ?: return
+        pausedViews.remove(tab.view)
         views.remove(id)
+        if (timersPaused && views.isEmpty()) {
+            tab.view.resumeTimers()
+            timersPaused = false
+        }
         (tab.view.parent as? ViewGroup)?.removeView(tab.view)
         tab.destroy()
     }
 
     private fun destroyTabs() {
+        if (timersPaused) {
+            (pausedViews.firstOrNull() ?: views.values.firstOrNull())?.resumeTimers()
+            timersPaused = false
+        }
         // A service worker can outlive its WebView. Suspend its network before changing the
         // process proxy, even when the old profile's cookies and caches are kept.
         activeWorkers?.blockNetworkLoads = true
@@ -201,6 +251,7 @@ object BrowserHost {
         val old = tabs.values.toList()
         tabs.clear()
         old.forEach(::destroy)
+        pausedViews.clear()
     }
 
     private fun reconcile() {
@@ -256,6 +307,7 @@ object BrowserHost {
         }
         if (state != null && wanted != null) applyState(state)
         while (calls.isNotEmpty()) onCall(calls.removeFirst())
+        syncPause()
     }
 
     private fun applyState(state: JSONObject) {
@@ -546,12 +598,27 @@ object BrowserHost {
     // ---- Agent calls ----------------------------------------------------------------------
 
     private fun onCall(c: JSONObject) {
-        val call = c.getLong("call")
-        val action = c.getJSONObject("action")
-        val kind = action.getString("kind")
-        val tab = tabs[c.getLong("tab")]
         val controller = source
+        val hasCall = c.has("call") && !c.isNull("call")
+        val call = if (hasCall) runCatching { c.getLong("call") }.getOrNull() else null
+        val action = c.optJSONObject("action")
+        val kind = action?.optString("kind").orEmpty()
+        if (call == null || action == null || kind.isEmpty() || !c.has("tab")) {
+            if (call != null) fail(controller, c, "Invalid browser call payload")
+            return
+        }
+        resumeViews()
+        activeCalls += 1
+        var finished = false
+        fun finishCall() {
+            if (finished) return
+            finished = true
+            activeCalls = (activeCalls - 1).coerceAtLeast(0)
+            syncPause()
+        }
+        val tab = tabs[c.optLong("tab", -1L)]
         fun ok(result: JSONObject) {
+            finishCall()
             if (source === controller && tab != null && sameTab(tab)) {
                 result.put("kind", kind)
                 if (result.toString().length > 900_000) {
@@ -559,7 +626,10 @@ object BrowserHost {
                 } else controller?.sendBrowser("browser.hostResult", JSONObject().put("call", call).put("result", result))
             } else fail(controller, c, "The browser tab closed")
         }
-        fun fail(message: String) = fail(controller, c, message)
+        fun fail(message: String) {
+            finishCall()
+            fail(controller, c, message)
+        }
         if (tab == null) return fail("This tab is not running on the phone now")
         tab.lastActivity = SystemClock.uptimeMillis()
         val script = c.optString("script").takeIf { !c.isNull("script") && it.isNotEmpty() }

@@ -214,3 +214,62 @@ fn dropped_phone_can_resume_without_claiming_the_original_invite_connected() {
     assert_eq!(status(&d), "outcomeUnknown");
     hub.shutdown();
 }
+
+fn incoming(phone: &Client) -> Option<Value> {
+    phone.drain().into_iter().rev().find_map(|m| match m {
+        Message::Notification { method, params } if method == names::AGENT_CALL_INCOMING && params.is_object() => Some(params),
+        _ => None,
+    })
+}
+
+#[test]
+fn ring_wait_is_configurable_and_survives_a_phone_reconnect() {
+    let (_home, d, hub, settings, _) = rig();
+    settings.call("hub/settings/update", json!({"agentCallPolicy":"always"})).unwrap();
+    // Default: 15 minutes. Bounds: 1 minute to 1 hour.
+    assert_eq!(settings.call("hub/settings/get", json!({})).unwrap()["settings"]["agentCallRingSecs"], 900);
+    assert!(settings.call("hub/settings/update", json!({"agentCallRingSecs":59})).is_err());
+    assert!(settings.call("hub/settings/update", json!({"agentCallRingSecs":3601})).is_err());
+    settings.call("hub/settings/update", json!({"agentCallRingSecs":600})).unwrap();
+    assert_eq!(settings.call("hub/settings/get", json!({})).unwrap()["settings"]["agentCallRingSecs"], 600);
+
+    let phone = client(&hub, "android");
+    let admitted = request(&d, wire::AGENT_CALL, proposal(OP,false)).unwrap();
+    assert_eq!(admitted["status"], "ringing");
+    assert_eq!(admitted["ringTimeoutSecs"], 600, "the agent learns how long the phone may ring");
+    let mut first = None;
+    wait_until("incoming", || { first = first.take().or_else(|| incoming(&phone)); first.is_some() });
+    let first = first.unwrap();
+    assert!(first["ringTimeoutSecs"].as_u64().unwrap() <= 600);
+
+    // The phone drops while it rings: the call keeps ringing for its wait, not withdrawn.
+    drop(phone);
+    let status = || request(&d, wire::AGENT_CALL_STATUS, json!({"threadId":"t1","opId":OP})).unwrap()["status"].clone();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(status(), "ringing");
+    // It reconnects and rings again with the same invitation.
+    let phone = client(&hub, "android");
+    let mut again = None;
+    wait_until("incoming again", || { again = again.take().or_else(|| incoming(&phone)); again.is_some() });
+    assert_eq!(again.unwrap()["id"], first["id"]);
+    phone.call(names::AGENT_CALL_DISMISS, json!({"id":first["id"],"action":"decline"})).unwrap();
+    assert_eq!(status(), "declined");
+    hub.shutdown();
+}
+
+#[test]
+fn a_phone_that_reattaches_before_its_old_link_closes_still_rings() {
+    let (_home, d, hub, settings, _) = rig();
+    settings.call("hub/settings/update", json!({"agentCallPolicy":"always"})).unwrap();
+    let old = client(&hub, "android");
+    assert_eq!(request(&d, wire::AGENT_CALL, proposal(OP,false)).unwrap()["status"], "ringing");
+    let mut first = None;
+    wait_until("incoming", || { first = first.take().or_else(|| incoming(&old)); first.is_some() });
+    // The new link attaches while the hub still has the old one.
+    let new = client(&hub, "android");
+    drop(old);
+    let mut again = None;
+    wait_until("incoming on the new link", || { again = again.take().or_else(|| incoming(&new)); again.is_some() });
+    assert_eq!(again.unwrap()["id"], first.unwrap()["id"]);
+    hub.shutdown();
+}

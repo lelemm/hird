@@ -1589,3 +1589,14 @@ The result distinguishes answered, declined, no answer, withdrawal, unavailable,
 outcome and the user's explicit callback choices. Use the existing `wake_me_in` to honor a
 timed callback instruction; do not repeat a declined/uncertain call or an “I'll call back
 later” response. The hub's selected timezone is included in initial HIRD identity instructions.
+
+The tool does not wait for the user ([agent-call-ring-wait](decisions/agent-call-ring-wait.md)).
+Once the phone rings it returns `ringing` with `ringTimeoutSecs` — how long the hub keeps it
+ringing, the hub setting **Agent calls ring for** (1 minute to 1 hour, 15 minutes by default) —
+and the agent goes on working or ends its turn. `hirdd` follows that one operation in the
+background (`mesh/agentCallStatus` every 2 s over the same link, never a new submission) and,
+when the hub reports an outcome or the wait plus the 45-second connect window has passed, sends
+the thread a HIRD notice to itself, `Outcome of your call_user request: {…}`, that starts a turn
+like any message. If `hirdd` stops while it rings, no notice is sent; the hub still holds the
+outcome. A phone that loses its link while ringing does not withdraw the call: the invitation
+stays for the rest of its wait and rings again on the phone's new link.

@@ -244,7 +244,7 @@ pub(crate) enum CoreEvent {
     /// A target's `thread/updated` batch is in the cache (P619: coalesced, patched, by visibility).
     IndexUpdatedBatch { target: TargetId, updates: Vec<(ThreadSummary, SyncToken)> },
     /// A target's `thread/removed` is in the cache.
-    IndexRemoved { target: TargetId, removed: ThreadRemovedParams },
+    IndexRemoved { target: TargetId, removed: ThreadRemovedParams, was_exhausted: bool },
     /// The hub's own sync of a target is in the cache; foreground windows sync too.
     IndexChanged(TargetId),
     /// SIGINT / SIGTERM.
@@ -353,6 +353,45 @@ struct Client {
     resuming: HashSet<Key>,
     /// Held deltas, for a window that asked for coalescing (P617).
     outbox: stream::Outbox,
+    /// Desktops this client currently sees as needing user attention (sign-in/cert).
+    desktop_needs: HashSet<attach::DesktopRef>,
+    /// Non-urgent broadcasts skipped while `background` is true, coalesced and replayed on return.
+    missed: MissedBackground,
+}
+
+#[derive(Debug, Default)]
+struct MissedBackground {
+    rate_limits: bool,
+    views: HashMap<Key, ext::ThreadView>,
+    desktops: HashSet<attach::DesktopRef>,
+    project_icons: bool,
+    catalog_skills: bool,
+    tailscale_status: bool,
+    /// Ordered non-urgent notifications deferred in background; known snapshot methods carry a
+    /// replacement key so only their latest state replays, while others preserve every event.
+    notifications: Vec<(Option<(String, String, String)>, Message)>,
+}
+
+impl MissedBackground {
+    const MAX_NOTIFICATIONS: usize = 512;
+
+    fn push_notification(&mut self, key: Option<(String, String, String)>, msg: Message) {
+        if let Some(ref k) = key {
+            self.notifications.retain(|(existing, _)| existing.as_ref() != Some(k));
+        }
+        if self.notifications.len() >= Self::MAX_NOTIFICATIONS {
+            if let Some(pos) = self.notifications.iter().position(|(k, _)| k.is_none()) {
+                self.notifications.remove(pos);
+            } else {
+                self.notifications.remove(0);
+            }
+        }
+        self.notifications.push((key, msg));
+    }
+
+    fn remove_notification_key(&mut self, key: &(String, String, String)) {
+        self.notifications.retain(|(existing, _)| existing.as_ref() != Some(key));
+    }
 }
 
 impl Client {
@@ -801,6 +840,8 @@ pub(crate) struct Core {
     transfer_serial: u64,
     /// Each target's dialog inbox and channels, in memory only (P418, [`inbox`]).
     inboxes: BTreeMap<TargetId, attach::TargetInbox>,
+    /// Latest project icon snapshot broadcast, replayed to background clients returning to foreground.
+    last_project_icons: Option<Message>,
 }
 
 /// Leave time for both hub legs before the calling daemon's own query deadline.
@@ -967,6 +1008,7 @@ impl Core {
             candidates: HashMap::new(),
             transfer_serial: 0,
             inboxes: BTreeMap::new(),
+            last_project_icons: None,
         };
         core.tailscale_on.send_replace(core.settings.hub.tailscale_attach);
         for (target, thread) in loaded.kept {
@@ -1073,6 +1115,8 @@ impl Core {
                         index_stale: HashMap::new(),
                         missed_events: HashSet::new(),
                         resuming: HashSet::new(),
+                        desktop_needs: HashSet::new(),
+                        missed: MissedBackground::default(),
                     },
                 );
             }
@@ -1112,8 +1156,10 @@ impl Core {
             CoreEvent::Reply { client, id, outcome } => self.reply(client, id, outcome),
             CoreEvent::CacheRead { client, id, key, params, outcome } => self.cache_read_done(client, id, key, params, outcome),
             CoreEvent::ProjectIconsChanged { snapshot, notification } => {
-                self.broadcast(&Message::notification(attach::names::PROJECT_ICON_CHANGED, to_value(&snapshot)));
-                if let Some(n) = notification { self.broadcast(&n); }
+                self.notify_project_icons(Message::notification(attach::names::PROJECT_ICON_CHANGED, to_value(&snapshot)));
+                if let Some(n) = notification {
+                    self.broadcast_deferred_notification(&n);
+                }
             }
             CoreEvent::ProjectIconChunk {client,id,outcome} => {
                 if let Some(c)=self.clients.get_mut(&client){c.icon_chunk_pending=false;}
@@ -1133,19 +1179,23 @@ impl Core {
             },
             CoreEvent::ReplyAndNotify { client, id, outcome, notify } => {
                 if outcome.is_ok() {
-                    self.broadcast(&notify);
+                    if matches!(&notify, Message::Notification { method, .. } if method == attach::names::PROJECT_ICON_CHANGED) {
+                        self.notify_project_icons(notify);
+                    } else {
+                        self.broadcast(&notify);
+                    }
                 }
                 self.reply(client, id, outcome);
             }
             CoreEvent::CatalogWindow { client, id, outcome, changed } => {
                 if changed && outcome.is_ok() {
-                    self.broadcast(&Message::notification(attach::names::CATALOG_SKILLS_CHANGED, json!({})));
+                    self.notify_catalog_skills();
                 }
                 self.reply(client, id, outcome);
             }
             CoreEvent::CatalogTarget { source, generation, id, changed, outcome } => {
                 if changed && outcome.is_ok() {
-                    self.broadcast(&Message::notification(attach::names::CATALOG_SKILLS_CHANGED, json!({})));
+                    self.notify_catalog_skills();
                 }
                 let method = if changed { names::CATALOG_SKILL_CHANGE } else { names::CATALOG_SKILLS };
                 self.respond_peer(&source, generation, id, method, outcome);
@@ -1157,7 +1207,7 @@ impl Core {
                 });
                 self.respond_peer(&source, generation, id, names::MESH_SETTLE_THREAD, outcome);
             }
-            CoreEvent::Broadcast(message) => self.broadcast(&message),
+            CoreEvent::Broadcast(message) => self.broadcast_deferred_notification(&message),
             CoreEvent::Activity(result) => self.activity_ready(result),
             CoreEvent::PreencodedReply { client, kind, frames } => {
                 if let Some(c) = self.clients.get(&client) {
@@ -1169,7 +1219,7 @@ impl Core {
                     self.index_updated(target.clone(), thread, token);
                 }
             }
-            CoreEvent::IndexRemoved { target, removed } => self.index_removed(target, removed),
+            CoreEvent::IndexRemoved { target, removed, was_exhausted } => self.index_removed(target, removed, was_exhausted),
             CoreEvent::IndexChanged(target) => {
                 let message = Message::notification(ext::names::INDEX_CHANGED, json!({ "target": target }));
                 for c in self.clients.values().filter(|c| c.hello == Hello::Attached && !c.background) {
@@ -1201,7 +1251,7 @@ impl Core {
                 self.respond_peer(&dest, generation, peer_id, names::MESH_DELIVERY_RECEIPT, result);
             }
             CoreEvent::ProjectIconsRemoved { snapshot, receipts, in_flight } => {
-                self.broadcast(&Message::notification(attach::names::PROJECT_ICON_CHANGED,to_value(&snapshot)));
+                self.notify_project_icons(Message::notification(attach::names::PROJECT_ICON_CHANGED, to_value(&snapshot)));
                 self.in_flight = in_flight;
                 for (source,message_id,receipt) in receipts { self.send_receipt(&source,message_id,receipt); }
             }
@@ -1302,7 +1352,7 @@ impl Core {
             CoreEvent::Tailscale(status) => {
                 if status != self.tailscale {
                     self.tailscale = status;
-                    self.broadcast(&Message::notification(ext::names::TAILSCALE_STATUS, to_value(&self.tailscale)));
+                    self.notify_tailscale();
                 }
             }
             CoreEvent::UploadSource { handle, result } => self.on_upload_source(&handle, result),
@@ -1386,6 +1436,174 @@ impl Core {
         for c in self.clients.values().filter(|c| c.hello == Hello::Attached) {
             let _ = c.tx.send(message.clone());
         }
+    }
+
+    pub(super) fn broadcast_foreground(&self, message: &Message) {
+        for c in self.clients.values().filter(|c| c.hello == Hello::Attached && !c.background) {
+            let _ = c.tx.send(message.clone());
+        }
+    }
+
+    pub(super) fn notify_rate_limits(&mut self, result: Value) {
+        let message = Message::notification(attach::names::RATE_LIMITS_CHANGED, result);
+        for c in self.clients.values_mut().filter(|c| c.hello == Hello::Attached) {
+            if c.background {
+                c.missed.rate_limits = true;
+            } else {
+                let _ = c.tx.send(message.clone());
+            }
+        }
+    }
+
+    pub(super) fn notify_desktop_changed(&mut self, desktop: &attach::DesktopRef, needs_you: bool, message: Message) {
+        for c in self.clients.values_mut().filter(|c| c.hello == Hello::Attached) {
+            let edge = if needs_you {
+                c.desktop_needs.insert(desktop.clone())
+            } else {
+                c.desktop_needs.remove(desktop)
+            };
+            if c.background && !edge {
+                c.missed.desktops.insert(desktop.clone());
+            } else {
+                c.missed.desktops.remove(desktop);
+                let _ = c.tx.send(message.clone());
+            }
+        }
+    }
+
+    fn notify_project_icons(&mut self, message: Message) {
+        self.last_project_icons = Some(message.clone());
+        for c in self.clients.values_mut().filter(|c| c.hello == Hello::Attached) {
+            if c.background {
+                c.missed.project_icons = true;
+            } else {
+                let _ = c.tx.send(message.clone());
+            }
+        }
+    }
+
+    fn notify_catalog_skills(&mut self) {
+        let message = Message::notification(attach::names::CATALOG_SKILLS_CHANGED, json!({}));
+        for c in self.clients.values_mut().filter(|c| c.hello == Hello::Attached) {
+            if c.background {
+                c.missed.catalog_skills = true;
+            } else {
+                let _ = c.tx.send(message.clone());
+            }
+        }
+    }
+
+    fn notify_tailscale(&mut self) {
+        let message = Message::notification(ext::names::TAILSCALE_STATUS, to_value(&self.tailscale));
+        for c in self.clients.values_mut().filter(|c| c.hello == Hello::Attached) {
+            if c.background {
+                c.missed.tailscale_status = true;
+            } else {
+                let _ = c.tx.send(message.clone());
+            }
+        }
+    }
+
+    fn deferred_notification_key(method: &str, params: &Value) -> Option<(String, String, String)> {
+        if method == attach::names::NOTIFICATION {
+            let target = params["target"].as_str().unwrap_or("").to_owned();
+            let inner = params["method"].as_str().unwrap_or("");
+            let p = &params["params"];
+            match inner {
+                names::DISCOVERY_UPDATED | names::PROJECT_UPDATED | names::TARGET_BROWSER_CHANGED => {
+                    Some((target, inner.to_owned(), String::new()))
+                }
+                names::TARGET_BROWSER_TABS_CHANGED => p
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .map(|t| (target, inner.to_owned(), t.to_owned())),
+                names::PROVIDER_UPDATED => p
+                    .get("provider")
+                    .and_then(|v| v.get("instance"))
+                    .and_then(Value::as_str)
+                    .map(|i| (target, inner.to_owned(), i.to_owned())),
+                names::PROVIDER_INSTANCE_MAINTENANCE => p
+                    .get("instance")
+                    .and_then(Value::as_str)
+                    .map(|i| (target, inner.to_owned(), i.to_owned())),
+                names::MESH_BUDGET_CHANGED => p
+                    .get("root")
+                    .and_then(Value::as_str)
+                    .map(|r| (target, inner.to_owned(), r.to_owned())),
+                names::FORGE_PRS_CHANGED => {
+                    let root = p.get("root").and_then(Value::as_str)?;
+                    let branch = p.get("branch").and_then(Value::as_str).unwrap_or("");
+                    Some((target, inner.to_owned(), format!("{root}\0{branch}")))
+                }
+                names::SCHEDULE_CHANGED => {
+                    let id = p
+                        .get("schedule")
+                        .and_then(|s| s.get("id"))
+                        .or_else(|| p.get("deleted"))
+                        .and_then(Value::as_str)?;
+                    Some((target, inner.to_owned(), id.to_owned()))
+                }
+                _ => None,
+            }
+        } else if matches!(method, ext::names::PROVIDERS_CHANGED | ext::names::DISCOVERY_CHANGED) {
+            let scope = params.get("target").and_then(Value::as_str).unwrap_or("").to_owned();
+            Some((scope, method.to_owned(), String::new()))
+        } else {
+            None
+        }
+    }
+
+    fn broadcast_deferred_notification(&mut self, message: &Message) {
+        let Message::Notification { method, params } = message else {
+            self.broadcast(message);
+            return;
+        };
+        if method == attach::names::PROJECT_ICON_PROGRESS {
+            self.broadcast_foreground(message);
+            return;
+        }
+        let key = Self::deferred_notification_key(method, params);
+        for c in self.clients.values_mut().filter(|c| c.hello == Hello::Attached) {
+            if c.background {
+                c.missed.push_notification(key.clone(), message.clone());
+            } else {
+                let _ = c.tx.send(message.clone());
+            }
+        }
+    }
+
+    /// Replays non-urgent broadcasts skipped while `client` was in the background in arrival order.
+    pub(super) fn flush_missed_background(&mut self, client: ClientKey) {
+        let missed = {
+            let Some(c) = self.clients.get_mut(&client) else { return };
+            std::mem::take(&mut c.missed)
+        };
+        if missed.rate_limits {
+            self.send_to(client, Message::notification(attach::names::RATE_LIMITS_CHANGED, self.limits_result()));
+        }
+        if !missed.views.is_empty() {
+            let views: Vec<_> = missed.views.into_values().collect();
+            self.send_to(client, Message::notification(ext::names::VIEW_CHANGED, to_value(&ext::ViewChangedParams { views })));
+        }
+        for desktop in missed.desktops {
+            let entry = self.desktops.entry(&desktop);
+            let removed = entry.is_none().then_some(desktop);
+            let params = attach::DesktopChangedParams { desktop: entry, removed };
+            self.send_to(client, Message::notification(attach::names::DESKTOP_CHANGED, to_value(&params)));
+        }
+        if missed.project_icons && let Some(msg) = self.last_project_icons.clone() {
+            self.send_to(client, msg);
+        }
+        if missed.catalog_skills {
+            self.send_to(client, Message::notification(attach::names::CATALOG_SKILLS_CHANGED, json!({})));
+        }
+        if missed.tailscale_status {
+            self.send_to(client, Message::notification(ext::names::TAILSCALE_STATUS, to_value(&self.tailscale)));
+        }
+        for (_, msg) in missed.notifications {
+            self.send_to(client, msg);
+        }
+        self.flush_upload_progress_for(client);
     }
 
     fn notify_all(&self, method: &str, params: Value) {
@@ -1848,6 +2066,11 @@ impl Core {
                         || periods.iter().collect::<HashSet<_>>().len() != periods.len()) {
                     return Err(err(ErrorCode::InvalidParams, "Use at most 32 distinct quiet periods with different start and end times."));
                 }
+                if let Some(secs) = p.agent_call_ring_secs
+                    && !(crate::settings::MIN_AGENT_CALL_RING_SECS..=crate::settings::MAX_AGENT_CALL_RING_SECS).contains(&secs)
+                {
+                    return Err(err(ErrorCode::InvalidParams, "Enter a call wait duration between 1 minute and 1 hour (60 to 3600 seconds)."));
+                }
                 if let Some(zone) = &p.time_zone && !zone.is_empty() && zone.parse::<chrono_tz::Tz>().is_err() {
                     return Err(err(ErrorCode::InvalidParams, "Enter an IANA time zone such as America/Sao_Paulo, or use the system time zone."));
                 }
@@ -1856,6 +2079,7 @@ impl Core {
                 if let Some(settings) = &p.explanations { self.settings.hub.explanations = settings.clone(); }
                 if let Some(settings) = p.notifications { self.settings.hub.notifications = settings; }
                 if let Some(policy) = p.agent_call_policy { self.settings.hub.agent_call_policy = policy; }
+                if let Some(secs) = p.agent_call_ring_secs { self.settings.hub.agent_call_ring_secs = secs; }
                 if let Some(periods) = &p.agent_call_quiet_periods { self.settings.hub.agent_call_quiet_periods = periods.clone(); }
                 if let Some(on) = p.diagnostic_telemetry { self.settings.hub.diagnostic_telemetry = on; }
                 if let Some(on) = p.auto_settle_on_pr_merge {
@@ -1891,6 +2115,9 @@ impl Core {
                 if p.agent_call_policy.is_some() {
                     self.agent_call_policy_changed();
                     self.broadcast(&Message::notification("hub/agentCall/policy", to_value(&self.settings.hub.agent_call_policy)));
+                }
+                if p.agent_call_ring_secs.is_some() {
+                    self.broadcast(&Message::notification("hub/agentCall/ringSecs", to_value(&self.settings.hub.effective_agent_call_ring_secs())));
                 }
                 let on = self.settings.hub.tailscale_attach;
                 self.tailscale_on.send_if_modified(|current| std::mem::replace(current, on) != on);
@@ -2157,6 +2384,7 @@ impl Core {
                 c.packed_index = hello.packed_index == Some(true);
                 c.feed_patches = hello.request_feed_patches == Some(true);
                 c.background = hello.background == Some(true);
+                c.desktop_needs = self.desktops.needs_you_refs();
                 c.follow_background();
                 let ms = hello.stream_coalesce_ms.unwrap_or(if c.remote { REMOTE_COALESCE_MS } else { 0 });
                 c.outbox.window = Duration::from_millis(u64::from(ms.min(500)));
@@ -2164,6 +2392,13 @@ impl Core {
         }
         if state == Hello::Attached && self.clients.get(&client).is_some_and(|c| !c.background) {
             self.send_telemetry_snapshots(client);
+        }
+        if first && state == Hello::Attached
+            && self.clients.get(&client).is_some_and(|c| {
+                c.message_device.as_ref().is_some_and(|d| d.kind == hird_protocol::MessageClientKind::Android)
+            })
+        {
+            self.agent_call_android_attached(client);
         }
         // The same window run attaching again: its old connection is dead even if this hub
         // has not seen it close (a phone's stalled link, P618). Its dictations end now, so the
@@ -2419,7 +2654,26 @@ impl Core {
         self.finish_views_changed(&views);
         if !views.is_empty() {
             self.activity.dirty = true;
-            self.notify_all(ext::names::VIEW_CHANGED, to_value(&ext::ViewChangedParams { views }));
+            let urgent = views.iter().any(|v| {
+                self.thread_states.get(&(v.target.clone(), v.thread_id.clone()))
+                    == Some(&ThreadState::NeedsAttention)
+                    || self.activity.budgets.contains_key(&hird_protocol::Address::new(&v.target, &v.thread_id))
+            });
+            let message = Message::notification(ext::names::VIEW_CHANGED, to_value(&ext::ViewChangedParams { views: views.clone() }));
+            for c in self.clients.values_mut().filter(|c| c.hello == Hello::Attached) {
+                if c.background && !urgent {
+                    for v in &views {
+                        c.missed.views.insert((v.target.clone(), v.thread_id.clone()), v.clone());
+                    }
+                } else {
+                    if c.background {
+                        for v in &views {
+                            c.missed.views.remove(&(v.target.clone(), v.thread_id.clone()));
+                        }
+                    }
+                    let _ = c.tx.send(message.clone());
+                }
+            }
         }
     }
 
@@ -3563,13 +3817,14 @@ impl Core {
                 if let Some(legacy) = self.targets.get_mut(id).and_then(|target| target.conn.as_mut()).and_then(|conn| conn.legacy_retention.as_mut()) {
                     legacy.threads.remove(&p.thread_id);
                 }
+                let was_exhausted = self.activity.budgets.contains_key(&hird_protocol::Address::new(id, &p.thread_id));
                 self.thread_states.remove(&key);
                 self.browser_thread_removed(&key);
                 self.view_thread_removed(id, &p.thread_id);
                 self.tokens.insert(id.clone(), p.token.clone());
                 let target = id.clone();
                 self.worker.submit(move |s| match s.cache.apply_index(&target, &[], std::slice::from_ref(&p.thread_id), &p.token, false) {
-                    Ok(()) => Some(CoreEvent::IndexRemoved { target, removed: p }),
+                    Ok(()) => Some(CoreEvent::IndexRemoved { target, removed: p, was_exhausted }),
                     Err(e) => Some(CoreEvent::StoreError(e.to_string())),
                 });
             }
@@ -3622,14 +3877,30 @@ impl Core {
                 if let Ok(p) = serde_json::from_value::<hird_protocol::DiscoveryCapsResult>(params.clone()) {
                     self.store_discovery(id, p.caps);
                 }
-                self.broadcast(&Self::routed_notification(id, &method, params));
+                let msg = Self::routed_notification(id, &method, params);
+                self.broadcast_deferred_notification(&msg);
             }
             Inbound::Other { method, params } => {
                 if method == names::MESH_BUDGET_CHANGED {
-                    self.activity.budget(id, &params);
-                }
-                if !self.inbox_notification(id, &method, &params) {
-                    self.broadcast(&Self::routed_notification(id, &method, params));
+                    let exhausted_edge = self.activity.budget(id, &params);
+                    let msg = Self::routed_notification(id, &method, params);
+                    if let Some((root, now_exhausted)) = exhausted_edge {
+                        let key = (id.as_str().to_owned(), method.clone(), root.as_str().to_owned());
+                        for c in self.clients.values_mut().filter(|c| c.hello == Hello::Attached) {
+                            c.missed.remove_notification_key(&key);
+                        }
+                        self.broadcast(&msg);
+                        if now_exhausted
+                            && let (Some(target), Some(thread_id)) = (root.target(), root.thread())
+                        {
+                            self.flush_stale_root_for_background(&target, &thread_id);
+                        }
+                    } else {
+                        self.broadcast_deferred_notification(&msg);
+                    }
+                } else if !self.inbox_notification(id, &method, &params) {
+                    let msg = Self::routed_notification(id, &method, params);
+                    self.broadcast_deferred_notification(&msg);
                 }
             }
         }

@@ -41,22 +41,24 @@ const RETRY_FIRST: Duration = Duration::from_secs(1);
 pub const RETRY_MAX: Duration = Duration::from_secs(60);
 /// Connections being authorised at once; more are closed at once.
 const MAX_PENDING: usize = 8;
-/// TCP keepalive on both ends: a phone that sleeps or changes network is noticed within
-/// about a minute (idle 30 s, then 3 probes 10 s apart).
-pub(crate) const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
+/// TCP keepalive on both ends while in the foreground: above Tailscale's 45 s
+/// `sessionActiveTimeout` so an idle reading screen lets Tailscale's 3 s disco heartbeat
+/// settle, while active sends still use the 2.5 s liveness probe (P618).
+pub(crate) const KEEPALIVE_IDLE: Duration = Duration::from_secs(90);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
 const KEEPALIVE_PROBES: u32 = 3;
 
 /// TCP keepalive while the client is in the background (P620). Tailscale keeps its own
 /// heartbeat (a disco ping every 3 s on a direct path, STUN every 20–26 s) running for 45 s after
-/// any packet this host sends, so a probe every 30 s kept both radios awake for good. Nothing
-/// inside the tailnet needs a keepalive against NAT (Tailscale and its DERP relay carry the
-/// path), so in the background it only finds a dead peer: the hub's end, a phone that vanished
-/// without closing, within about 10 minutes; the phone's end, a hub machine that died, within
-/// about 5 (a network change is checked at once, P618).
-pub const BACKGROUND_KEEPALIVE_IDLE_HUB: Duration = Duration::from_secs(600);
-/// The client's end of [`BACKGROUND_KEEPALIVE_IDLE_HUB`].
-pub const BACKGROUND_KEEPALIVE_IDLE_CLIENT: Duration = Duration::from_secs(300);
+/// any packet this host sends, so frequent probes keep both radios awake. Nothing inside the
+/// tailnet needs a keepalive against NAT (Tailscale and its DERP relay carry the path), and
+/// screen-on (P703) and network changes (P618) probe the link immediately; in the background
+/// keepalive reaps a silently vanished peer within ~20 minutes on the hub and ~15 minutes on
+/// the phone (3x fewer idle radio wakeups per saved hub than 5/10 minutes).
+pub const BACKGROUND_KEEPALIVE_IDLE_HUB: Duration = Duration::from_secs(1200);
+/// The client's end of [`BACKGROUND_KEEPALIVE_IDLE_HUB`]: 15 minutes (down from 5 minutes, 3x
+/// fewer idle radio wakeups per saved hub).
+pub const BACKGROUND_KEEPALIVE_IDLE_CLIENT: Duration = Duration::from_secs(900);
 
 /// Turns on TCP keepalive for an attach over Tailscale (both the hub's and the client's end).
 /// Where the platform cannot set the interval or the probe count, its defaults apply.

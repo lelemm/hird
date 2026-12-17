@@ -9,6 +9,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import dev.hird.android.MainActivity
 import dev.hird.android.R
@@ -74,29 +77,52 @@ object Notifier {
         val shown = LinkedHashMap<String, Int>()
         val sounded = HashSet<String>()
         var lastCount = 0
+        /** Last hub requests payload and hub label already posted via NotificationManager. */
+        var lastHubRequests: Pair<JsonObject, String?>? = null
         /** The finished notices already shown, by key; null until the first frame. */
         var finishedSeen: HashSet<String>? = null
     }
 
+    private data class OngoingKey(
+        val name: String,
+        val needs: Int,
+        val activity: kotlinx.serialization.json.JsonElement?,
+        val keep: Boolean,
+    )
+
     private val feeds = LinkedHashMap<String, Feed>()
     @Volatile var foreground = false
     private var serviceOn = false
+    private var permissionGranted by mutableStateOf<Boolean?>(null)
+
+    fun refreshPermissions(context: Context) {
+        val granted = allowed(context)
+        if (permissionGranted == granted) return
+        permissionGranted = granted
+        if (granted) {
+            feeds.values.forEach { it.lastHubRequests = null }
+            service(context)
+        }
+    }
 
     fun attach(context: Context, rt: HubRuntime) {
         channels(context)
+        if (permissionGranted == null) permissionGranted = allowed(context)
         feeds.remove(rt.key)?.let { cancelAll(context, it) }
         val s = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val feed = Feed(rt, s)
         feeds[rt.key] = feed
         val store = rt.store
         s.launch {
-            snapshotFlow { store.view("shell") to rt.name }.distinctUntilChanged().collect { (shell, name) ->
-                if (shell == null) return@collect
-                val summary = jsonOf("name" to name, "needs" to (shell["needs"].int ?: 0), "activity" to shell["activity"])
-                val keep = shell["trayOnClose"].flag(true)
-                if (summary != feed.summary || keep != feed.keep) {
+            snapshotFlow {
+                val shell = store.view("shell") ?: return@snapshotFlow null
+                OngoingKey(rt.name, shell["needs"].int ?: 0, shell["activity"], shell["trayOnClose"].flag(true))
+            }.distinctUntilChanged().collect { state ->
+                if (state == null) return@collect
+                val summary = jsonOf("name" to state.name, "needs" to state.needs, "activity" to state.activity)
+                if (summary != feed.summary || state.keep != feed.keep) {
                     feed.summary = summary
-                    feed.keep = keep
+                    feed.keep = state.keep
                     service(context)
                 }
             }
@@ -114,7 +140,16 @@ object Notifier {
         s.launch {
             // The hub's name is in its shell and its label in the saved hubs (Rename…);
             // `foreground` and the selection decide what is on screen.
-            snapshotFlow { listOf(store.view("sidebar"), store.view("shell"), foreground, HirdRuntime.selectedKey, HirdRuntime.running.size, HirdRuntime.hubs) }.distinctUntilChanged()
+            // Observe only the requests slice, hub subtext and notification permission state
+            // when the hub provides it, avoiding full sidebar/shell diffs and redundant IPC.
+            snapshotFlow {
+                val shell = store.view("shell")
+                val feedObj = shell["requests"] as? JsonObject
+                val label = hubText(feed)
+                val granted = permissionGranted
+                if (feedObj != null) listOf(feedObj, label, granted)
+                else listOf(store.view("sidebar"), shell["threadId"].text, foreground && HirdRuntime.selectedKey == rt.key, label, granted)
+            }.distinctUntilChanged()
                 .collect { _ ->
                     val shell = store.view("shell")
                     val feedObj = shell["requests"] as? JsonObject
@@ -135,6 +170,7 @@ object Notifier {
 
     private fun cancelAll(context: Context, feed: Feed) {
         feed.scope.cancel()
+        feed.lastHubRequests = null
         val m = manager(context)
         feed.shown.values.forEach { m.cancel(it) }; feed.shown.clear()
         m.cancel(HubNotifyIds.summary(feed.slot))
@@ -229,6 +265,9 @@ object Notifier {
 
     private fun hubRequests(context: Context, feed: Feed, data: JsonObject) {
         if (!allowed(context)) return
+        val state = data to hubText(feed)
+        if (feed.lastHubRequests == state) return
+        feed.lastHubRequests = state
         val m = manager(context)
         val revision = data["revision"].let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() } ?: 0L
         val items = data["items"].objects

@@ -41,13 +41,16 @@ import dev.hird.android.core.CallWire
 import dev.hird.android.core.HubRuntime
 import dev.hird.android.core.get
 import dev.hird.android.core.text
+import dev.hird.android.core.long
 import kotlinx.serialization.json.JsonObject
 import java.util.UUID
 
 /** A self-managed, app-internal VoIP account. No SIM/PSTN number or external URI is dialled. */
 object TelecomCalls {
     data class Incoming(val hub: HubRuntime, val id: String, val thread: String, val title: String,
-                        val agent: String, val target: String, val reason: String) {
+                        val agent: String, val target: String, val reason: String,
+                        /** How much longer the hub keeps this call ringing (its configured wait, less time already rung). */
+                        val ringMs: Long = DEFAULT_RING_MS) {
         val caller: String get() = "${title.ifBlank { thread }} · ${agent.ifBlank { "Agent" }}"
     }
     enum class Response(val wire: String) {
@@ -75,6 +78,8 @@ object TelecomCalls {
     private const val CHANNEL = "hird.incoming_call"
     private const val RING_ID = 43
     private const val EXTRA_ID = "dev.hird.android.CALL_ID"
+    /** An older hub does not send `ringTimeoutSecs`; it rang for 45 s. */
+    private const val DEFAULT_RING_MS = 45_000L
 
     private fun telecom(ctx: Context): TelecomManager = ctx.getSystemService(TelecomManager::class.java)
     private fun account(ctx: Context) = PhoneAccountHandle(ComponentName(ctx, HirdConnectionService::class.java), "hird-voip")
@@ -101,7 +106,8 @@ object TelecomCalls {
             return
         }
         incoming = Incoming(hub, id, thread, snapshot["title"].text.orEmpty(), snapshot["agent"].text.orEmpty(),
-            snapshot["target"].text.orEmpty(), snapshot["reason"].text.orEmpty())
+            snapshot["target"].text.orEmpty(), snapshot["reason"].text.orEmpty(),
+            snapshot["ringTimeoutSecs"].long?.takeIf { it > 0 }?.let { it * 1000 } ?: DEFAULT_RING_MS)
         runCatching {
             val handle = register(ctx)
             telecom(ctx).addNewIncomingCall(handle, Bundle().apply { putString(EXTRA_ID, id) })
@@ -258,7 +264,7 @@ object TelecomCalls {
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setContentIntent(open)
                 .setOngoing(true)
-                .setTimeoutAfter(45_000)
+                .setTimeoutAfter(call.ringMs)
             if (fullScreen) b.setFullScreenIntent(open, true)
             if (Build.VERSION.SDK_INT >= 31 && callStyle) {
                 b.setStyle(Notification.CallStyle.forIncomingCall(Person.Builder().setName(call.caller).setImportant(true).build(), decline, answer))

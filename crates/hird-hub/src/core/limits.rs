@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use hird_protocol::attach::{self, RateLimitsGetParams};
+use hird_protocol::attach::RateLimitsGetParams;
 use hird_protocol::methods::ProviderRateLimits;
 use hird_protocol::rpc::ErrorObject;
 use hird_protocol::{Capability, InstanceRateLimits, ProviderDescriptor, ProviderRateLimitsParams, ProviderRateLimitsResult, TargetId};
@@ -39,14 +39,14 @@ impl Core {
         self.targets.get(id).is_some_and(|t| t.conn.as_ref().is_some_and(|c| c.ready))
     }
 
-    fn limits_result(&self) -> Value {
+    pub(super) fn limits_result(&self) -> Value {
         to_value(&self.limits.book.accounts(|id| self.limits_online(id)))
     }
 
     /// Tells the windows; `store`: the book changed (not only who is online).
     pub(super) fn limits_changed(&mut self, store: bool) {
         let result = self.limits_result();
-        self.notify_all(attach::names::RATE_LIMITS_CHANGED, result);
+        self.notify_rate_limits(result);
         if store {
             let stored = self.limits.book.to_stored();
             self.worker.submit(move |s| s.cache.set_ui_state(STORE_KEY, &stored).err().map(|e| CoreEvent::StoreError(e.to_string())));

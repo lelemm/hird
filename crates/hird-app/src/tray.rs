@@ -47,6 +47,7 @@ pub(crate) struct Shell {
     /// Tests: pretend a tray icon is there.
     #[cfg(test)]
     pub fake_tray: bool,
+    #[cfg(windows)]
     need_you: Option<usize>,
     /// The window's context once it exists, so a request from another thread can wake it.
     ctx: Arc<OnceLock<egui::Context>>,
@@ -72,6 +73,7 @@ impl Shell {
             tray: None,
             #[cfg(test)]
             fake_tray: false,
+            #[cfg(windows)]
             need_you: None,
             ctx: Arc::default(),
         }
@@ -175,16 +177,16 @@ impl Shell {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             self.hidden = true;
         }
-        if self.has_tray() {
+        #[cfg(windows)]
+        if let Some(t) = &self.tray {
             let n = need_you();
             if self.need_you != Some(n) {
                 self.need_you = Some(n);
-                #[cfg(windows)]
-                if let Some(t) = &self.tray {
-                    t.set_need_you(n);
-                }
+                t.set_need_you(n);
             }
         }
+        #[cfg(not(windows))]
+        let _ = need_you;
     }
 }
 
