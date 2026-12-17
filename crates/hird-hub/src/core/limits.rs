@@ -63,7 +63,7 @@ impl Core {
     /// A target's provider list arrived: ask for its rate limits when it has any.
     pub(super) fn limits_providers(&mut self, id: &TargetId, providers: &[ProviderDescriptor]) {
         if providers.iter().any(|p| p.capabilities.contains(&Capability::RateLimits)) {
-            self.limits.capable.insert(id.clone());
+            self.limits_capable(id);
             self.limits_ask(id, false);
         } else {
             self.limits.capable.remove(id);
@@ -91,6 +91,24 @@ impl Core {
         // A first answer makes the target's limits known, even when it changed nothing.
         if changed || first {
             self.limits_changed(changed);
+        }
+    }
+
+    /// One provider of a target changed (`provider/updated`): one that now reports limits (a
+    /// harness that came back) makes the target's limits unknown until it is asked.
+    pub(super) fn limits_provider_updated(&mut self, id: &TargetId, provider: &ProviderDescriptor) {
+        if provider.capabilities.contains(&Capability::RateLimits) && !self.limits.capable.contains(id) {
+            self.limits_capable(id);
+            self.limits_ask(id, false);
+        }
+    }
+
+    /// The target has an instance with `rateLimits`. When it had none (its limits were known
+    /// because nothing reported them), they are not known again until it answers: the windows
+    /// are told before they see that instance ready.
+    fn limits_capable(&mut self, id: &TargetId) {
+        if self.limits.capable.insert(id.clone()) && self.limits.answered.remove(id) {
+            self.limits_changed(false);
         }
     }
 

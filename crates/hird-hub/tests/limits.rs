@@ -169,3 +169,34 @@ fn a_target_without_rate_limits_or_whose_ask_fails_is_known() {
     assert_eq!(broken.rate_limit_asks(), vec![false]);
 }
 
+#[test]
+fn a_target_that_becomes_able_to_report_limits_is_unknown_until_it_answers() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("recovering");
+    // Codex is down: its instance has no `rateLimits` yet, so the target's limits are known.
+    fake.set_providers(vec![json!({ "instance": "pi_codex", "kind": "codex", "displayName": "Codex", "backend": "sdk", "store": { "key": null },
+        "status": "unreachable", "capabilities": ["threadList"], "revision": 1 })]);
+    fake.set_rate_limits(vec![limits("pi_codex", "codex", "codex:aaaa", 100, "2026-11-22T13:00:00Z")]);
+    home.fakes.add(&fake);
+    let hub = home.start();
+    let c = hub.client();
+    let id = c.add_target("recovering").id;
+    c.wait_status(&id, ConnectionStatus::Connected);
+    wait_until("known", || get(&c, false).known.contains(&id));
+    assert!(fake.rate_limit_asks().is_empty());
+    // Codex comes back, now with `rateLimits`: unknown again (the windows are told), asked,
+    // and known with its report once it answers.
+    c.drain();
+    let mut back = provider("pi_codex", "codex");
+    back["revision"] = json!(2);
+    fake.originate_notification("provider/updated", json!({ "provider": back }));
+    wait_until("asked", || fake.rate_limit_asks() == vec![false]);
+    wait_until("known with the report", || {
+        let r = get(&c, false);
+        r.known.contains(&id) && r.accounts.iter().any(|a| a.windows[0].used_percent == 100)
+    });
+    let told = changes(&c.drain());
+    let unknown_at = told.iter().position(|x| !x.known.contains(&id));
+    assert!(unknown_at.is_some(), "the windows were told it is unknown: {told:?}");
+}
+

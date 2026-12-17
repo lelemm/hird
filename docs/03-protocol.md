@@ -673,8 +673,8 @@ and `hub/rateLimits/changed` with the same shape. The same account on two target
 with the newest report's windows; `targets` lists every target that reported it; `instances`
 (`[{ target, instance }]`, absent from an older hub) every provider instance that did; `known`
 (absent from an older hub) the targets whose limits the hub knows — answered since it started
-(even with no reports), failed to answer, have no instance with `rateLimits`, or kept from
-before; `stale` means
+(even with no reports), failed to answer, have no instance with `rateLimits` (until one gains it,
+as a harness that comes back does: then not until it answers), or kept from before; `stale` means
 no connected target reports it now (the values are the last known, kept across hub restarts).
 `refresh` asks each connected target again, at most every five minutes per target.
 

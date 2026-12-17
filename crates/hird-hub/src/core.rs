@@ -3903,6 +3903,7 @@ impl Core {
                     conn.session.fold_capabilities(&mut p.provider.capabilities);
                 }
                 self.voice_providers(id, std::slice::from_ref(&p.provider), false);
+                self.limits_provider_updated(id, &p.provider);
                 let target = id.clone();
                 self.worker.submit(move |s| match s.cache.put_provider(&target, &p.provider) {
                     Ok(()) => Some(CoreEvent::Broadcast(Self::routed_notification(&target, names::PROVIDER_UPDATED, to_value(&p)))),
