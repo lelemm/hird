@@ -641,10 +641,13 @@ confirmed.
 Under resource pressure `hirdd` reads `/proc` for every process of its user (it cannot read other
 users' command lines or folders) and puts the command lines of the heaviest jobs attributed to
 HIRD threads into the resource coordinator's prompt and into notices to those threads. That text
-reaches their model providers. Only processes below a thread's harness process or running in a
+reaches their model providers. Only processes marked by a thread's harness, below its harness process, or running in a
 thread's own folder are named; command lines are cut to 120 characters, and a value after a
 secret-looking flag or `-H`, a secret-looking `name=value`, and URL user info are redacted.
-Attribution never stops, signals or changes a process; it only decides whom HIRD asks.
+It reads only the harnesses' conversation-id variables from `/proc/<pid>/environ`, never the
+rest of the environment. A process can forge such a mark (or its folder), which at worst makes
+HIRD ask the wrong thread. Attribution never stops, signals or changes a process; it only decides
+whom HIRD asks.
 
 ### Compatibility code (invariant 5)
 

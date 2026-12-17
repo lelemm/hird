@@ -160,3 +160,24 @@ test("an idle thread whose background jobs carry the load is told and named to t
     await fs.rm(home, { recursive: true, force: true });
   }
 });
+
+test("a harness's process mark names the HIRD thread of that conversation", async () => {
+  const home = tmpHome();
+  const d = await startDaemon(home, { mesh: { tickMs: 0 } });
+  const c = await client(d);
+  try {
+    const fake = fakeOf(d, FAKE) as unknown as { processEnvKeys?: () => readonly string[] };
+    fake.processEnvKeys = () => ["FAKE_CONVERSATION_ID"];
+    const t = await startThread(c, "hello");
+    const rt = d.core.thread(t.threadId)!;
+    const marks = d.core.harnessProcessMarks();
+    assert.deepEqual(marks.keys, ["FAKE_CONVERSATION_ID"]);
+    assert.equal(marks.threadOf("FAKE_CONVERSATION_ID", rt.record.native), t.threadId);
+    assert.equal(marks.threadOf("FAKE_CONVERSATION_ID", "no-such-conversation"), undefined);
+    assert.equal(marks.threadOf("OTHER_KEY", rt.record.native), undefined);
+  } finally {
+    await c.close();
+    await d.stop("test", true);
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});

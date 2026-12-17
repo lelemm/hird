@@ -65,7 +65,7 @@ export interface ThreadLoad {
   /** Percent of one core over the last interval (1600 = sixteen cores). */
   cpu: number;
   rssBytes: number;
-  /** "process": descends from the thread's own harness process. "folder": runs in its folder. */
+  /** "process": its harness marked or started the process. "folder": runs in its folder. */
   how: "process" | "folder";
   /** Top jobs, heaviest first, e.g. `cmake --build deps/build -- -k 0 (cc1plus ×14)`. */
   jobs: string[];
@@ -85,7 +85,12 @@ export interface AttributionInput {
   roots: ReadonlyMap<number, string>;
   /** Working folders of the threads that may be using them. */
   folders: readonly { threadId: string; cwd: string }[];
-  /** Pid of this daemon: its own descendants (shared harness servers) are matched by folder. */
+  /** Environment variables harnesses set on the commands they run, naming the conversation;
+   *  most specific first. They survive nohup, setsid and reparenting, unlike the tree. */
+  envKeys?: readonly string[];
+  /** The HIRD thread a harness's `key=value` mark names, if any. */
+  threadOfEnv?(key: string, value: string): string | undefined;
+  /** Pid of this daemon: never taken as a job. */
   self?: number;
   home?: string;
 }
@@ -93,6 +98,8 @@ export interface AttributionInput {
 export interface ProcReader {
   cwd(pid: number): Promise<string | null>;
   cmdline(pid: number): Promise<string | null>;
+  /** Only the named variables of the process's initial environment. */
+  environ(pid: number, keys: readonly string[]): Promise<Map<string, string> | null>;
 }
 
 const SECRETISH = /(token|secret|passw|pwd|api[-_]?key|auth|bearer|cookie|credential|private[-_]?key)/i;
@@ -115,6 +122,14 @@ export const systemProcReader: ProcReader = {
   cwd: pid => readlink(`/proc/${pid}/cwd`).catch(() => null),
   cmdline: pid => readFile(`/proc/${pid}/cmdline`, "utf8")
     .then(text => text.split("\0").filter(Boolean).join(" ") || null, () => null),
+  environ: (pid, keys) => readFile(`/proc/${pid}/environ`, "utf8").then(text => {
+    const found = new Map<string, string>();
+    for (const entry of text.split("\0")) {
+      const eq = entry.indexOf("=");
+      if (eq > 0 && keys.includes(entry.slice(0, eq))) found.set(entry.slice(0, eq), entry.slice(eq + 1));
+    }
+    return found;
+  }, () => null),
 };
 
 /** Folder `cwd` is under `folder`, which is specific enough to name a thread. */
@@ -182,14 +197,48 @@ export async function attributeLoad(prev: ProcSnapshot, cur: ProcSnapshot, input
     byThread.set(threadId, acc);
   };
 
+  const envKeys = input.envKeys ?? [];
+  const environs = new Map<number, Promise<Map<string, string> | null>>();
+  const environOf = (pid: number) => {
+    let known = environs.get(pid);
+    if (!known) environs.set(pid, known = envKeys.length ? reader.environ(pid, envKeys) : Promise.resolve(null));
+    return known;
+  };
+  // Every thread the process's environment names, in key order.
+  const marks = async (pid: number): Promise<{ key: string; value: string; threadId: string }[]> => {
+    const env = await environOf(pid);
+    if (!env) return [];
+    const out: { key: string; value: string; threadId: string }[] = [];
+    for (const key of envKeys) {
+      const value = env.get(key);
+      const threadId = value ? input.threadOfEnv?.(key, value) : undefined;
+      if (value && threadId && !out.some(m => m.threadId === threadId)) out.push({ key, value, threadId });
+    }
+    return out;
+  };
+
   for (const [pid, e] of cur.procs) {
     const cpu = cpuOf.get(pid) ?? 0;
     if (cpu < HEAVY_CPU && e.rssBytes < HEAVY_RSS_BYTES) continue;
     if (input.roots.has(pid) || pid === input.self) continue; // the harness itself is not a job
     const up = chain(pid);
     const rootAt = up.findIndex(p => input.roots.has(p));
-    if (rootAt > 0) {
-      add(input.roots.get(up[rootAt]!)!, "process", pid, jobOf(up, rootAt), cpu, e.rssBytes);
+    const treeThread = rootAt > 0 ? input.roots.get(up[rootAt]!) : undefined;
+    // A harness run inside another thread's shell inherits that thread's mark too: the one
+    // that is not the enclosing harness's thread is the nearer owner.
+    const marked = await marks(pid);
+    const mark = marked.find(m => m.threadId !== treeThread) ?? marked[0];
+    if (mark && mark.threadId !== treeThread) {
+      // The job is the outermost ancestor still carrying the same mark.
+      let stopAt = 1;
+      while (stopAt < up.length && up[stopAt] !== input.self && !input.roots.has(up[stopAt]!)
+        && (await environOf(up[stopAt]!))?.get(mark.key) === mark.value) stopAt++;
+      add(mark.threadId, "process", pid, jobOf(up, stopAt), cpu, e.rssBytes);
+      attributed += cpu;
+      continue;
+    }
+    if (treeThread) {
+      add(treeThread, "process", pid, jobOf(up, rootAt), cpu, e.rssBytes);
       attributed += cpu;
       continue;
     }

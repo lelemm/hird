@@ -6,9 +6,11 @@ function snap(at: number, procs: Record<number, Partial<ProcEntry> & { ppid: num
   return { at, procs: new Map(Object.entries(procs).map(([pid, e]) => [Number(pid), { start: "1", ticks: 0, rssBytes: 0, ...e }])) };
 }
 
-const reader = (cwds: Record<number, string>, lines: Record<number, string> = {}): ProcReader => ({
+const reader = (cwds: Record<number, string>, lines: Record<number, string> = {},
+  envs: Record<number, Record<string, string>> = {}): ProcReader => ({
   cwd: async pid => cwds[pid] ?? null,
   cmdline: async pid => lines[pid] ?? null,
+  environ: async (pid, keys) => new Map(Object.entries(envs[pid] ?? {}).filter(([k]) => keys.includes(k))),
 });
 
 test("parseStat reads ppid, cpu ticks, start time and rss, with spaces in the command", () => {
@@ -73,4 +75,35 @@ test("command lines lose anything that may be a credential before reaching a pro
   assert.equal(redactCommand("curl -H Authorization:x https://u:p@host/x --token abc API_KEY=1 make -j16"),
     "curl -H … https://…@host/x --token … API_KEY=… make -j16");
   assert.equal(redactCommand("cmake --build deps/build -- -k 0"), "cmake --build deps/build -- -k 0");
+});
+
+const marks = {
+  envKeys: ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"],
+  threadOfEnv: (key: string, value: string) => ({ "CLAUDE_CODE_SESSION_ID/c1": "claude-thread", "CODEX_THREAD_ID/x1": "codex-thread" } as Record<string, string>)[`${key}/${value}`],
+};
+
+test("a job reparented away from its shared harness server is still its thread's, by the harness's mark", async () => {
+  // nohup'd build: ninja(80) and cc1plus(81) under pid 1, run by a Codex thread in a folder it shares.
+  const prev = snap(0, { 80: { ppid: 1, comm: "ninja" }, 81: { ppid: 80, comm: "cc1plus" } });
+  const cur = snap(1000, { 80: { ppid: 1, comm: "ninja" }, 81: { ppid: 80, comm: "cc1plus", ticks: 95 } });
+  const folders = ["a", "b", "c", "d"].map(threadId => ({ threadId, cwd: "/home/u/repo" }));
+  const env = { CODEX_THREAD_ID: "x1" };
+  const report = await attributeLoad(prev, cur, { roots: new Map(), folders, home: "/home/u", ...marks },
+    reader({ 80: "/home/u/repo", 81: "/home/u/repo" }, { 80: "ninja -j16" }, { 80: env, 81: env }));
+  assert.deepEqual(report.threads.map(t => [t.threadId, t.how, t.cpu, t.jobs]), [["codex-thread", "process", 95, ["ninja -j16 (cc1plus)"]]]);
+  assert.deepEqual(report.crowdedFolders, []);
+});
+
+test("a harness run in another thread's shell owns its own commands; the enclosing thread keeps the rest", async () => {
+  // claude(100) → bash(101) → codex exec(102) → cargo(103) → rustc(104); and claude → make(105).
+  const tree = { 100: { ppid: 1, comm: "claude" }, 101: { ppid: 100, comm: "bash" }, 102: { ppid: 101, comm: "codex" },
+    103: { ppid: 102, comm: "cargo" } };
+  const prev = snap(0, { ...tree, 104: { ppid: 103, comm: "rustc" }, 105: { ppid: 101, comm: "make" } });
+  const cur = snap(1000, { ...tree, 104: { ppid: 103, comm: "rustc", ticks: 100 }, 105: { ppid: 101, comm: "make", ticks: 30 } });
+  const outer = { CLAUDE_CODE_SESSION_ID: "c1" };
+  const inner = { ...outer, CODEX_THREAD_ID: "x1" };
+  const report = await attributeLoad(prev, cur, { roots: new Map([[100, "claude-thread"]]), folders: [], ...marks },
+    reader({}, { 103: "cargo build", 102: "codex exec" }, { 101: outer, 102: outer, 103: inner, 104: inner, 105: outer }));
+  assert.deepEqual(report.threads.map(t => [t.threadId, t.cpu, t.jobs]),
+    [["codex-thread", 100, ["cargo build (rustc)"]], ["claude-thread", 30, ["make"]]]);
 });

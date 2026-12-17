@@ -865,6 +865,26 @@ Values below are as shaped, not as observed.
 - Where they come from: plan limits only apply to a first-party claude.ai sign-in; the usage
   report says `rate_limits_available: false` for API keys and cloud providers.
 
+## Which conversation a process belongs to (verified 2026-12-16)
+
+Each harness marks the commands it runs with the native conversation id in an environment
+variable, which every descendant inherits and which survives `nohup`, `setsid` and reparenting to
+pid 1. Checked by reading `/proc/<pid>/environ` of live commands and comparing with HIRD's index:
+
+| Harness (version) | Variable | Value |
+|---|---|---|
+| Codex (0.178.0) | `CODEX_THREAD_ID` (also `CODEX_SESSION_ID`, same value) | `Thread.id` |
+| Agy (cli-1.5.32) | `ANTIGRAVITY_CONVERSATION_ID`, and `ANTIGRAVITY_ROOT_CONVERSATION_ID` for the root conversation | ACP session id |
+| Claude Code (2.1.332) | `CLAUDE_CODE_SESSION_ID` | session id |
+
+Process trees: Claude Code runs one `claude` process per conversation, the parent of its
+commands. Codex runs every conversation in the shared `codex app-server` daemon. `agy acp
+--process-per-session` runs one `acp --worker` per session, without an id in its own environment
+or arguments, and runs commands in their own PID namespace; a backgrounded job there did not
+outlive its command. Re-verify with: `tr '\0' '\n' < /proc/<pid>/environ | grep -E
+'CODEX_THREAD_ID|ANTIGRAVITY_CONVERSATION_ID|CLAUDE_CODE_SESSION_ID'` on a command a thread left
+running.
+
 ## A turn ended by the usage limit (verified 2026-12-12, P630)
 
 Whether each harness says *this turn stopped because the account's usage limit is reached*,

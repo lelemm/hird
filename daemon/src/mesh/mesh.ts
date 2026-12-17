@@ -750,12 +750,17 @@ export class Mesh implements CoreMeshHooks {
   /** Sample which threads' processes carry the load (process-load.ts). Linux only. */
   async observeProcessLoad(): Promise<LoadReport | undefined> {
     if (process.platform !== "linux") return undefined;
-    return this.processLoad.sample(() => ({
-      roots: this.core.harnessProcessRoots(),
-      folders: this.core.allThreads().filter(rt => this.resourceCandidate(rt)).map(rt => ({ threadId: rt.id, cwd: rt.record.cwd })),
-      self: process.pid,
-      home: os.homedir(),
-    }));
+    return this.processLoad.sample(() => {
+      const marks = this.core.harnessProcessMarks();
+      return {
+        roots: this.core.harnessProcessRoots(),
+        envKeys: marks.keys,
+        threadOfEnv: marks.threadOf,
+        folders: this.core.allThreads().filter(rt => this.resourceCandidate(rt)).map(rt => ({ threadId: rt.id, cwd: rt.record.cwd })),
+        self: process.pid,
+        home: os.homedir(),
+      };
+    });
   }
 
   resetProcessLoad(): void { this.processLoad.reset(); }
