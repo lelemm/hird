@@ -1125,7 +1125,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "textSearch" | "worktrees" | "worktreeBase" | "targetBrowser" | "targetBrowserSuggest" | "targetBrowserLossless" | "projectDefaultTier" | "threadWake" | "schedules" | "scheduleForgeEvents" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "meshProjects" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "textSearch" | "worktrees" | "worktreeBase" | "targetBrowser" | "targetBrowserSuggest" | "targetBrowserLossless" | "projectDefaultTier" | "threadWake" | "schedules" | "scheduleForgeEvents" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -2379,6 +2379,11 @@ export interface FindThreadsQuery {
    * Only threads of this target.
    */
   onlyTarget?: TargetId | null;
+  /**
+   * Only threads of the project with this name (case-folded exact match), on every target
+   * it is on (cross-machine-projects).
+   */
+  project?: string | null;
   /**
    * An id, an id prefix (four characters or more), an address, or words of a title.
    */
@@ -3957,12 +3962,22 @@ export interface ListModelsReply {
  * `listTargets`: the targets of the mesh with counts. Answered by the hub; the query's
  * `target` is ignored.
  */
-export type ListTargetsQuery = { [key: string]: unknown };
+export interface ListTargetsQuery {
+  /**
+   * Also say where this project is registered, on every target (cross-machine-projects).
+   */
+  project?: MeshProjectSelector | null;
+}
 
 /**
  * `listTargets` reply.
  */
 export interface ListTargetsReply {
+  /**
+   * The asked project's registrations, when `project` was asked for: one entry per
+   * distinct identity that matched (none when nothing did). Absent from an older hub.
+   */
+  projects?: MeshProjectInfo[] | null;
   /**
    * Every target.
    */
@@ -4275,6 +4290,12 @@ export interface MeshMessage {
    */
   root?: Address | null;
   /**
+   * The sender's project, stamped by the sender's `hirdd` (cross-machine-projects). The
+   * recipient names it in the frame when it is not the recipient's own project. A label
+   * only: absent from an older `hirdd`, and for a sender in no registered project.
+   */
+  senderProject?: MeshProjectLabel | null;
+  /**
    * Whether the sending harness skips approvals, stamped from its effective mode by hirdd.
    */
   senderSkipsApprovals?: boolean | null;
@@ -4480,6 +4501,80 @@ export interface MeshPolicyUpdate {
 }
 
 /**
+ * One registration of a project on one target.
+ */
+export interface MeshProjectCheckout {
+  /**
+   * Its folder, absolute on that target.
+   */
+  folder: TargetPath;
+  /**
+   * The registration on that target.
+   */
+  projectId: ProjectId;
+  /**
+   * Whether the hub is connected to it now.
+   */
+  reachable: boolean;
+  /**
+   * The target.
+   */
+  target: TargetId;
+  /**
+   * Its name.
+   */
+  targetName: TargetName;
+}
+
+/**
+ * A project as the hub knows it: every registration that shares one identity.
+ */
+export interface MeshProjectInfo {
+  /**
+   * Its registrations, by target name.
+   */
+  checkouts: MeshProjectCheckout[];
+  /**
+   * Its identity; absent for a registration without a known one (a project on its own).
+   */
+  identity?: ProjectIconRepoIdentity | null;
+  /**
+   * The project's name (the earliest registration's).
+   */
+  name: string;
+}
+
+/**
+ * A thread's project as other agents are told it (cross-machine-projects).
+ */
+export interface MeshProjectLabel {
+  /**
+   * Its P481 repository identity, when known. Two projects are the same when their known
+   * identities are equal; without one, a project is only itself.
+   */
+  identity?: ProjectIconRepoIdentity | null;
+  /**
+   * The project's name.
+   */
+  name: string;
+}
+
+/**
+ * Which project a hub-answered query is about (cross-machine-projects). Exactly one of the
+ * two is used: `identity` (a `known` P481 identity) wins over `name`.
+ */
+export interface MeshProjectSelector {
+  /**
+   * The project's P481 repository identity (`known` only).
+   */
+  identity?: ProjectIconRepoIdentity | null;
+  /**
+   * The project's name, matched exactly after case folding.
+   */
+  name?: string | null;
+}
+
+/**
  * A tool call that needs another target.
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
@@ -4505,6 +4600,8 @@ export type MeshQuery = ({
 } & SearchTextQuery) | ({
   tool: "listTargets";
 } & ListTargetsQuery) | ({
+  tool: "projectThreads";
+} & ProjectThreadsQuery) | ({
   tool: "connectionDiagnostics";
 } & ConnectionDiagnosticsQuery);
 
@@ -4554,6 +4651,8 @@ export type MeshQueryResult = ({
 } & SearchTextReply) | ({
   tool: "listTargets";
 } & ListTargetsReply) | ({
+  tool: "projectThreads";
+} & ProjectThreadsReply) | ({
   tool: "connectionDiagnostics";
 } & ConnectionDiagnosticsReply);
 
@@ -5775,6 +5874,53 @@ export interface ProjectSetDiscoveryParams {
    * The project.
    */
   projectId: ProjectId;
+}
+
+/**
+ * `projectThreads`: `list_threads` scope `project` — one project's threads on every target
+ * it is on (cross-machine-projects). Answered by the hub from its thread index (no fan-out);
+ * the query's `target` is ignored.
+ */
+export interface ProjectThreadsQuery {
+  /**
+   * The filter: `text`, `state`, `includeInactive`, `limit` (default 20, at most 50) and
+   * `cursor` are used; the rest is ignored.
+   */
+  filter?: MeshThreadFilter;
+  /**
+   * The project.
+   */
+  project: MeshProjectSelector;
+  /**
+   * Only threads of this provider (an instance id or words of its name).
+   */
+  provider?: string | null;
+}
+
+/**
+ * `projectThreads` reply: one page, most recent activity first.
+ */
+export interface ProjectThreadsReply {
+  /**
+   * The next page, when there is one.
+   */
+  cursor?: string | null;
+  /**
+   * The project's name.
+   */
+  name?: string | null;
+  /**
+   * The targets the project is on, by name.
+   */
+  targets?: TargetName[];
+  /**
+   * This page.
+   */
+  threads: MeshThreadInfo[];
+  /**
+   * How many matched in all.
+   */
+  total: number;
 }
 
 /**
@@ -7154,6 +7300,11 @@ export interface SearchTextQuery {
    */
   prefix?: boolean;
   /**
+   * Only threads of the project with this name (case-folded exact match), on every target
+   * it is on (cross-machine-projects).
+   */
+  project?: string | null;
+  /**
    * Words to find (required; never read as query syntax).
    */
   query: string;
@@ -7306,6 +7457,10 @@ export interface SpawnThreadQuery {
    */
   callerPeer?: MeshPeer | null;
   /**
+   * The caller's project, for the frame of the worker's task (a label, like `callerPeer`).
+   */
+  callerProject?: MeshProjectLabel | null;
+  /**
    * Working directory on the destination. When absent, the destination resolves "the same
    * project" from `projectKey`; it confirms the directory exists before starting anything.
    */
@@ -7343,7 +7498,14 @@ export interface SpawnThreadQuery {
    */
   parentMode?: ModeInfo | null;
   /**
-   * The caller's project cross-target key (normalised remote URL).
+   * The project's P481 repository identity (`known` only, cross-machine-projects). A
+   * current destination resolves the checkout from it — its registration of that identity —
+   * and ignores `projectKey`.
+   */
+  projectIdentity?: ProjectIconRepoIdentity | null;
+  /**
+   * The caller's project cross-target key (normalised remote URL). Kept for an older
+   * destination, which resolves the checkout from it.
    */
   projectKey?: string | null;
   /**

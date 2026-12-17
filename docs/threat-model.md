@@ -280,6 +280,26 @@ No new listener, connection to a target or arbitrary probe destination is expose
 - An agent's message is never shown to another agent as the user's, and never resolves a pending
   approval, question, form or login.
 
+### One project across machines (cross-machine-projects)
+
+- What agents see grows: `list_threads` scope `project`, `find_thread`/`search_threads` with a
+  `project`, `list_targets` and `whoami` now show a project's threads and **registered folders on
+  every machine** it is on (the P481 repository identity decides "the same project"). They are
+  answered by the hub from its cached index (projects and thread summaries it already holds) —
+  no new listener, no fan-out, no new target connection. Folders and titles were already
+  readable through `list_threads` scope `target` and `read_thread`; listings stay paged (20,
+  at most 50) and there is still no all-targets thread listing. The identity block never lists
+  machines.
+- `spawn_thread` without `cwd` sends the project's identity; the destination `hirdd` starts the
+  worker only in **its own registration** of that identity (a folder the user added there), and
+  never in an arbitrary path. An agent's `project` argument is a name matched against
+  registrations, not a path. The destination still checks the folder exists and applies its own
+  policy (`acceptFromOtherTargets`, limits, budget).
+- `MeshMessage.senderProject` and `SpawnThreadQuery.callerProject` are **labels** stamped by the
+  sending `hirdd`, like `callerPeer`. They only change how a frame names the sender's project;
+  they grant nothing and decide no authority. A compromised target could mislabel its own
+  project, as it could its thread titles.
+
 ### The user's control (invariants 8 and 10)
 
 - Approvals and questions are journaled before anything else happens to them and are never

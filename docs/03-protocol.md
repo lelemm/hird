@@ -568,6 +568,32 @@ request forwards any terminal receipt still owed when the hub reconnects. The ex
 `mesh/receipt` request can still update a rolled-back sender's transcript, because the
 export keeps its message link with delivery disabled.
 
+### Projects across machines in the mesh (cross-machine-projects)
+
+A project across targets is the set of registrations that share one P481 repository identity
+(`ProjectIconRepoIdentity::Known`); one without a known identity is a project on its own. The
+mesh uses this rule, not `crossTargetKey`. Additive fields and one `mesh/query` variant carry
+it; a hub that answers them offers the client feature `meshProjects` in `initialize`, and a
+`hirdd` asks only such a hub:
+
+- `listTargets.project` (`MeshProjectSelector`: a known `identity`, or a case-folded exact
+  `name`) — the reply's `projects` lists each matching project (`MeshProjectInfo`: name,
+  identity, and its `checkouts` — target, target name, reachability, registration id, folder).
+  An older hub leaves `projects` out.
+- `projectThreads` (answered by the hub from its cached index, no fan-out): one project's
+  threads on every target, filtered by `text`, `state`, `includeInactive` and `provider`, the
+  caller left out, most recent first, 20 per page and never more than 50. The reply carries
+  `total`, the project's `name`, the `targets` it is on, and a `cursor` bound to the caller,
+  the listing's arguments and a snapshot of the first page's order (five minutes, as
+  `findThreads`').
+- `findThreads.project` and `searchText.project` keep only that project's threads.
+- `SpawnThreadQuery.projectIdentity`: the destination starts in its own registration of that
+  identity (`.wt/` registrations yield to the main one). `projectKey` is still sent beside it for
+  an older destination, which ignores the new field. `callerProject` labels the caller's
+  project for the worker's task frame.
+- `MeshMessage.senderProject`: the sender's project (name and known identity), stamped by the
+  sending `hirdd`; the recipient names it in the frame when it is another project.
+
 ### Connection diagnostics (P701)
 
 The hub handles the additive `mesh/query` variant `connectionDiagnostics` after checking

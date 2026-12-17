@@ -257,3 +257,70 @@ fn connection_diagnostics_refresh_is_opt_in_paged_and_survives_reattach() {
     assert_eq!(notification(&phone, DIAGNOSTICS_CONFIG)["enabled"], false);
     hub.shutdown();
 }
+
+/// One project on two targets (cross-machine-projects): the hub says where it is, lists its
+/// threads on both from the index, and filters `findThreads` by its name — never asking a daemon.
+#[test]
+fn a_project_on_several_targets_is_listed_and_found_from_the_index() {
+    let home = Home::new();
+    let alpha = FakeDaemon::new("alpha");
+    let beta = FakeDaemon::new("beta");
+    let project = |id: &str, name: &str, folder: &str, origin: Option<&str>| -> hird_protocol::Project {
+        serde_json::from_value(json!({
+            "id": id, "name": name, "folder": folder, "createdAt": "2026-12-01T00:00:00Z",
+            "iconRepoIdentity": origin.map_or(json!({"state": "absent"}), |o| json!({"state": "known", "origin": o, "relativeFolder": "."})),
+        }))
+        .unwrap()
+    };
+    alpha.set_projects(vec![project("pa", "App", "/home/u/app", Some("github.com/acme/app")), project("pz", "Other", "/home/u/other", None)]);
+    beta.set_projects(vec![project("pb", "App", "/srv/app", Some("github.com/acme/app")), project("pw", "Web", "/srv/web", Some("github.com/acme/web"))]);
+    let thread = |fake: &FakeDaemon, id: &str, project: &str, state: hird_protocol::ThreadState| {
+        let mut s = support::fake_daemon::summary(id);
+        s.state = state;
+        s.title = format!("deploy {id}");
+        s.project = Some(serde_json::from_value(json!({"kind": "user", "id": project, "path": "/x", "displayName": "App"})).unwrap());
+        fake.add_thread_with(s);
+    };
+    thread(&alpha, "t_caller", "pa", hird_protocol::ThreadState::Running);
+    thread(&alpha, "t_mine", "pa", hird_protocol::ThreadState::Running);
+    thread(&beta, "t_theirs", "pb", hird_protocol::ThreadState::Running);
+    thread(&beta, "t_web", "pw", hird_protocol::ThreadState::Running);
+    home.fakes.add(&alpha);
+    home.fakes.add(&beta);
+    let hub = home.start();
+    let c = hub.client();
+    let a = c.add_target("alpha").id;
+    let b = c.add_target("beta").id;
+    c.wait_status(&a, ConnectionStatus::Connected);
+    c.wait_status(&b, ConnectionStatus::Connected);
+    wait_until("both indexes", || {
+        home.cache().threads(&a).map(|t| t.len() == 2).unwrap_or(false) && home.cache().threads(&b).map(|t| t.len() == 2).unwrap_or(false)
+            && home.cache().projects(&b).map(|p| p.len() == 2).unwrap_or(false)
+    });
+    let caller = Address::new(&a, &ThreadId::new("t_caller"));
+    let identity = json!({"state": "known", "origin": "github.com/acme/app", "relativeFolder": "."});
+
+    let id = alpha.originate("mesh/query", json!({ "caller": caller, "target": a, "query": { "tool": "listTargets", "project": { "identity": identity } } })).unwrap();
+    let r = answer(&alpha, id).unwrap();
+    let projects = r["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1);
+    let folders: Vec<_> = projects[0]["checkouts"].as_array().unwrap().iter().map(|c| (c["targetName"].as_str().unwrap(), c["folder"].as_str().unwrap())).collect();
+    assert_eq!(folders, [("alpha", "/home/u/app"), ("beta", "/srv/app")]);
+
+    let id = alpha.originate("mesh/query", json!({ "caller": caller, "target": a, "query": { "tool": "projectThreads", "project": { "identity": identity } } })).unwrap();
+    let r = answer(&alpha, id).unwrap();
+    assert_eq!(r["tool"], "projectThreads");
+    assert_eq!(r["total"], 2, "both machines, the caller left out: {r}");
+    assert_eq!(r["targets"], json!(["alpha", "beta"]));
+    let mut found: Vec<_> = r["threads"].as_array().unwrap().iter().map(|t| t["peer"]["address"].as_str().unwrap().to_owned()).collect();
+    found.sort();
+    // Target ids are random, so compare as sets: the order of the page is by activity.
+    let mut want = vec![Address::new(&a, &ThreadId::new("t_mine")).as_str().to_owned(), Address::new(&b, &ThreadId::new("t_theirs")).as_str().to_owned()];
+    want.sort();
+    assert_eq!(found, want);
+
+    let id = alpha.originate("mesh/query", json!({ "caller": caller, "target": a, "query": { "tool": "findThreads", "query": "deploy", "project": "app" } })).unwrap();
+    let r = answer(&alpha, id).unwrap();
+    assert_eq!(r["total"], 3, "the web project's thread is left out: {r}");
+    assert_eq!(beta.queries() + alpha.queries(), 0, "no fan-out to the daemons");
+}

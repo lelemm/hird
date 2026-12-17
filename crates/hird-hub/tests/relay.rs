@@ -24,6 +24,7 @@ fn message(id: &str, from: &TargetId, to: &TargetId) -> MeshMessage {
         root: None,
         delivery: None,
         report_reminder: None,
+        sender_project: None,
     }
 }
 

@@ -72,6 +72,7 @@ pub fn undelivered_notice(message: &MeshMessage, waited: std::time::Duration) ->
         root: message.root.clone(),
         delivery: None,
         report_reminder: None,
+        sender_project: None,
     }
 }
 
