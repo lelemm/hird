@@ -762,6 +762,10 @@ pub(crate) struct MenuRow {
     pub project_icon: Option<crate::project_icons::MenuIcon>,
     /// A caption at the end: a shortcut, a note.
     pub trailing: Option<String>,
+    /// A caption right after the label, in secondary (a model's `default`).
+    pub note: Option<String>,
+    /// A caption-sized icon after the label and its note (a model's image input).
+    pub glyph: Option<char>,
     /// Shortcut exposed to assistive technology, when the trailing caption is a binding.
     pub shortcut: Option<String>,
     /// Alternate name for type-ahead and assistive technology, not drawn.
@@ -784,6 +788,8 @@ pub(crate) struct MenuRow {
     /// A submenu (P607): the row shows `›`, opens these entries beside it, and chooses nothing
     /// itself. Only [`menu_body_path`] reports a choice inside it.
     pub submenu: Vec<Entry>,
+    /// Its submenu is open when the menu opens (the model picker's current harness).
+    pub open_submenu: bool,
 }
 
 impl MenuRow {
@@ -837,7 +843,8 @@ pub(crate) fn menu_size(ui: &Ui, entries: &[Entry], min_w: f32) -> Vec2 {
                 let lead = if checks { menu::CHECK_LEAD } else { 0.0 };
                 let t = trailing_of(r).map_or(0.0, |t| menu::TRAILING_GAP + symbols_width(ui, t, &font(text::CAPTION)));
                 let d = r.detail.as_ref().map_or(0.0, |d| width(ui, d, font(text::CAPTION)));
-                menu::ITEM_HORIZONTAL_PADDING + lead + symbols_width(ui, &r.label, &font(text::UI)).max(d) + t
+                let after = after_label_width(ui, r);
+                menu::ITEM_HORIZONTAL_PADDING + lead + (symbols_width(ui, &r.label, &font(text::UI)) + after).max(d) + t
             }
         })
         .fold(min_w, f32::max);
@@ -984,6 +991,14 @@ fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: R
     let external = entries.iter().any(|e| matches!(e, Entry::Item(r) if r.cursor));
     let nested = !external && entries.iter().any(|e| matches!(e, Entry::Item(r) if !r.submenu.is_empty()));
     let mut sub = if nested { Submenu::load(ui.ctx(), id) } else { Submenu::default() };
+    // The click that opened the menu would count as one outside the submenu: it opens on the
+    // first frame without a click.
+    if nested && !sub.initial && !ui.input(|i| i.pointer.any_click())
+        && let Some(i) = entries.iter().position(|e| matches!(e, Entry::Item(r) if r.open_submenu)).filter(|&i| opens_submenu(entries, i))
+    {
+        sub.open(i, false);
+    }
+    sub.initial |= nested && !ui.input(|i| i.pointer.any_click());
     // Keys for an open submenu are taken before the menu's own keyboard sees them.
     let child_nav = if nested { sub.keys_before(ui, id, entries) } else { None };
     let (enabled, checked) = menu_choices(entries);
@@ -1040,6 +1055,8 @@ struct Submenu {
     /// Where it was drawn last frame (for the pointer moving towards it).
     rect: Option<Rect>,
     pass: u64,
+    /// The row marked `open_submenu` has had its chance to open since the menu opened.
+    initial: bool,
 }
 
 impl Submenu {
@@ -1059,7 +1076,7 @@ impl Submenu {
 
     fn open(&mut self, row: usize, keys: bool) {
         if self.row != Some(row) || keys {
-            *self = Self { row: Some(row), keys, fresh: keys, rect: None, pass: self.pass };
+            *self = Self { row: Some(row), keys, fresh: keys, rect: None, pass: self.pass, initial: self.initial };
         }
     }
 
@@ -1528,8 +1545,13 @@ fn menu_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &MenuRow, chec
     if m.checked {
         ux::glyph(painter, pos2(a.lead.center().x, top + lh / 2.0), row::ICON, icon::CHECK, ink(p, st));
     }
-    let trailing = trailing_of(m).map(|label| put_right(painter, menu_caption(ui, label, ink2(p, st)), a.right, top, lh, ink2(p, st)));
-    let end = trailing.map_or(a.right, |bounds| bounds.left() - row::GAP);
+    // The trailing caption leaves first when the label, its note and glyph need the room.
+    let after = after_label_width(ui, m);
+    let label_w = symbols_width(ui, &m.label, &font(text::UI));
+    let trailing = trailing_of(m)
+        .filter(|label| m.note.is_none() && m.glyph.is_none() || a.text_x + label_w + after + row::GAP + symbols_width(ui, label, &font(text::CAPTION)) <= a.right)
+        .map(|label| put_right(painter, menu_caption(ui, label, ink2(p, st)), a.right, top, lh, ink2(p, st)));
+    let end = trailing.map_or(a.right, |bounds| bounds.left() - row::GAP) - after;
     let c = if st.disabled {
         p.unavailable
     } else if m.danger {
@@ -1545,6 +1567,15 @@ fn menu_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &MenuRow, chec
     let title = menu_text(ui, &m.label, font(text::UI), c, end - name_x);
     let title_clip = rect.with_max_x(end.max(name_x));
     let t = put(&painter.with_clip_rect(painter.clip_rect().intersect(title_clip)), title, name_x, top, lh, c).intersect(title_clip);
+    let mut x = t.right();
+    let note_ink = if st.disabled { p.unavailable } else { ink2(p, st) };
+    if let Some(note) = &m.note {
+        let r = put(painter, menu_caption(ui, note, note_ink), x + space::S, top, lh, note_ink);
+        x = r.right();
+    }
+    if let Some(code) = m.glyph {
+        ux::glyph(painter, pos2(x + space::S + text::CAPTION.size / 2.0, top + lh / 2.0), text::CAPTION.size, code, note_ink);
+    }
     if let Some(d) = &m.detail {
         put(painter, elided(ui, d, &font(text::CAPTION), ink2(p, st), a.right - name_x), name_x, top + lh, text::CAPTION.line, ink2(p, st));
     }
@@ -1552,6 +1583,13 @@ fn menu_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &MenuRow, chec
         ux::focus_ring(painter, rect, p.focus);
     }
     (painted(rect, rect, Some(t)), trailing)
+}
+
+/// The width a row's note and glyph take after its label.
+fn after_label_width(ui: &Ui, m: &MenuRow) -> f32 {
+    let note = m.note.as_ref().map_or(0.0, |n| space::S + symbols_width(ui, n, &font(text::CAPTION)));
+    let glyph = if m.glyph.is_some() { space::S + text::CAPTION.size } else { 0.0 };
+    note + glyph
 }
 
 /// The caption at a row's end: its own, or `›` on a row that opens a submenu.

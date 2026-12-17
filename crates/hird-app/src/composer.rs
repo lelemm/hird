@@ -1756,74 +1756,54 @@ fn menu_rows_with_projects(ui: &mut egui::Ui, p: &Palette, rows: &[(String, bool
     picked
 }
 
-/// The model picker's rows: the check in the leading slot, the model's name,
-/// then `default` in caption secondary and the image-input glyph (12), left-aligned; the effort
-/// range trailing in caption secondary. When the row is tight the effort range leaves before
-/// the name is cut; the tooltip has it all. Returns the row picked.
-fn model_rows(ui: &mut egui::Ui, p: &Palette, instance: &hird_protocol::InstanceId, models: &[hird_core::controls::PickerModel], scope: &mut crate::ux_side::MenuScope) -> Option<usize> {
-    use hird_core::design::{icon, row, space, text as tx};
-    let p = &p.on_raised();
-    let placed: Vec<(egui::Rect, egui::Response)> = models
-        .iter()
-        .map(|m| ui.allocate_exact_size(egui::vec2(ui.available_width(), row::ONE), if m.enabled { egui::Sense::click() } else { egui::Sense::hover() }))
-        .collect();
-    let mut picked = None;
-    for (i, (m, (rect, resp))) in models.iter().zip(&placed).enumerate() {
-        // The shared menu keyboard: one cursor across the menu's groups.
-        let (on, chosen) = scope.row(m.enabled, m.selected, resp.hovered());
-        if chosen && m.enabled {
-            picked = Some(i);
-        }
-        let mut st = crate::ux::interaction(resp);
-        st.hovered = on;
-        st.focused = on && scope.by_keys();
-        st.disabled = !m.enabled;
-        let painter = ui.painter();
-        crate::ux::row_back(painter, p, *rect, st);
-        let a = crate::ux::anatomy(*rect, true, 0);
-        if m.selected {
-            crate::ux::glyph(painter, a.lead.center(), row::ICON, icon::CHECK, if m.enabled { p.text } else { p.unavailable });
-        }
-        let ink = if m.enabled { p.text } else { p.unavailable };
-        let cap = theme::ui(tx::CAPTION.size);
-        let name_w = widgets::text_size(ui, &m.name, &theme::ui(tx::UI.size)).x;
-        let note_w = if m.is_default { space::S + widgets::text_size(ui, "default", &cap).x } else { 0.0 };
-        let glyph_w = if m.image.is_supported() { space::S + tx::CAPTION.size } else { 0.0 };
-        let effort = m.effort_range.as_ref().map(|e| (e, widgets::text_size(ui, e, &cap).x));
-        let room = a.right - a.text_x;
-        // The effort range leaves first.
-        let effort = effort.filter(|(_, w)| name_w + note_w + glyph_w + row::GAP + w <= room);
-        let name_room = room - note_w - glyph_w - effort.map_or(0.0, |(_, w)| row::GAP + w);
-        let g = widgets::elided(ui, &m.name, &theme::ui(tx::UI.size), ink, name_room.max(row::SLOT));
-        let top = a.line_top;
-        let nr = egui::Rect::from_min_size(egui::pos2(a.text_x, top + (tx::UI.line - g.size().y) / 2.0), g.size());
-        painter.galley(nr.min, g, ink);
-        let mut x = nr.right();
-        if m.is_default {
-            let dg = ui.fonts_mut(|f| f.layout_no_wrap("default".to_owned(), cap.clone(), p.text2));
-            painter.galley(egui::pos2(x + space::S, top + (tx::UI.line - dg.size().y) / 2.0), dg.clone(), p.text2);
-            x += space::S + dg.size().x;
-        }
-        if m.image.is_supported() {
-            crate::ux::glyph(painter, egui::pos2(x + space::S + tx::CAPTION.size / 2.0, rect.center().y), tx::CAPTION.size, icon::IMAGE, p.text2);
-        }
-        if let Some((e, _)) = effort {
-            let eg = ui.fonts_mut(|f| f.layout_no_wrap(e.clone(), cap.clone(), p.text2));
-            painter.galley(egui::pos2(a.right - eg.size().x, top + (tx::UI.line - eg.size().y) / 2.0), eg, p.text2);
-        }
-        let mut tip = m.name.clone();
-        if m.is_default {
-            tip.push_str(" · default");
-        }
-        if let Some(e) = &m.effort_range {
-            tip.push_str(&format!(" · {e}"));
-        }
-        crate::anchors::record(ui.ctx(), format!("menu.item.model:[{instance},{}]", m.id), crate::anchors::Anchor { visual: *rect, hit: Some(*rect), text: Some(nr) });
-        if resp.clone().on_hover_text(tip).clicked() && m.enabled {
-            picked = Some(i);
-        }
+/// The model picker's entries (two levels): one row per harness (provider instance), checked
+/// when it holds the selected model, opening its models beside it; an unavailable harness is
+/// disabled with why; the current harness's submenu is open when the menu opens. A model row: the check, its name, `default` and the image-input glyph
+/// after it in caption secondary, the effort range trailing (it leaves first when tight). The
+/// footer caption says where the list was read from. Returns the entries and, per entry, the
+/// group it opens.
+fn model_menu_entries(m: &hird_core::controls::ModelControl, footer: Option<&str>) -> (Vec<crate::ux_side::Entry>, Vec<Option<usize>>) {
+    use crate::ux_side::{Entry, MenuRow};
+    let mut entries = vec![Entry::Scope("composer.model".into())];
+    let mut groups = vec![None];
+    for (gi, g) in m.groups.iter().enumerate() {
+        let mut submenu = vec![Entry::Scope(format!("composer.model.{}", g.instance))];
+        submenu.extend(g.models.iter().map(|pm| {
+            let mut tip = pm.name.clone();
+            if pm.is_default {
+                tip.push_str(" · default");
+            }
+            if let Some(e) = &pm.effort_range {
+                tip.push_str(&format!(" · {e}"));
+            }
+            Entry::Item(MenuRow {
+                note: pm.is_default.then(|| "default".to_owned()),
+                glyph: pm.image.is_supported().then_some(hird_core::design::icon::IMAGE),
+                trailing: pm.effort_range.clone(),
+                disabled: !pm.enabled,
+                reason: Some(tip),
+                ..MenuRow::new(pm.name.clone()).checked(pm.selected).id(format!("model:[{},{}]", g.instance, pm.id))
+            })
+        }));
+        let selected = g.models.iter().find(|pm| pm.selected);
+        let reason = g.reason.clone().or_else(|| g.models.is_empty().then(|| "No models".to_owned()));
+        entries.push(Entry::Item(MenuRow {
+            disabled: reason.is_some(),
+            // An unavailable harness says why under its name.
+            detail: reason.clone(),
+            reason,
+            submenu: if g.reason.is_some() { Vec::new() } else { submenu },
+            open_submenu: selected.is_some(),
+            ..MenuRow::new(g.name.clone()).checked(selected.is_some()).id(format!("composer.model.{}", g.instance))
+        }));
+        groups.push(Some(gi));
     }
-    picked
+    if let Some(f) = footer {
+        entries.push(Entry::Gap);
+        entries.push(Entry::Header(f.to_owned()));
+        groups.extend([None, None]);
+    }
+    (entries, groups)
 }
 
 #[allow(clippy::too_many_arguments, reason = "a selector, its menu and what picking does")]
@@ -1965,48 +1945,24 @@ fn control_row(ui: &mut egui::Ui, app: &mut HirdApp, row: &ControlRow, target: &
                 app.ui.toggle_menu(Menu::Model);
             }
             let mut open = app.ui.menu == Some(Menu::Model);
-            if let Some(shown) = crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).frame(crate::ux_side::surface_frame(&p, hird_core::design::menu::PAD)), r.rect)
+            // Two levels: the harness (provider instance) first, its models in a submenu.
+            let (entries, groups) = model_menu_entries(m, footer.as_deref());
+            crate::ux_side::placed(crate::ux_side::popup(egui::Popup::from_response(&r)), r.rect)
                 .kind(egui::PopupKind::Menu)
                 .open_bool(&mut open)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
                 .show_surface("composer", |ui| {
-                    let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
-                    ui.set_width(MENU_INNER);
-                    for g in &m.groups {
-                        // A group's header: caption secondary; an unavailable group says why.
-                        let header = match &g.reason {
-                            Some(reason) => format!("{} · {reason}", g.name),
-                            None => g.name.clone(),
-                        };
-                        let (hr, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), hird_core::design::menu::HEADER), egui::Sense::hover());
-                        let hg = ui.fonts_mut(|f| f.layout_no_wrap(header, theme::ui(tx::CAPTION.size), p.text2));
-                        let hpos = egui::pos2(hr.left() + hird_core::design::row::PAD_X, hr.center().y - hg.size().y / 2.0);
-                        crate::anchors::record(ui.ctx(), format!("menu.header.composer.model.{}", g.instance), crate::anchors::Anchor { visual: hr, hit: None, text: Some(egui::Rect::from_min_size(hpos, hg.size())) });
-                        ui.painter().galley(hpos, hg, p.text2);
-                        if g.reason.is_some() {
-                            continue;
-                        }
-                        if let Some(i) = model_rows(ui, &p, &g.instance, &g.models, &mut scope) {
-                            let model = &g.models[i];
-                            actions.push(match target {
-                                Target::Thread(k) => Action::SetModel(k.clone(), model.id.clone()),
-                                Target::Draft(id) => Action::DraftModel(*id, g.instance.clone(), model.id.clone()),
-                            });
-                        }
+                    let path = crate::ux_side::menu_body_path(ui, &p, r.id.with("model-menu"), &entries, MENU_INNER / 2.0, r.id);
+                    if let Some(&[row, child]) = path.as_deref()
+                        && let Some(g) = groups.get(row).copied().flatten().and_then(|g| m.groups.get(g))
+                        && let Some(model) = child.checked_sub(1).and_then(|i| g.models.get(i))
+                    {
+                        actions.push(match target {
+                            Target::Thread(k) => Action::SetModel(k.clone(), model.id.clone()),
+                            Target::Draft(id) => Action::DraftModel(*id, g.instance.clone(), model.id.clone()),
+                        });
                     }
-                    if let Some(f) = &footer {
-                        // A passive caption row, 24 high like a group's header: where the list
-                        // was read from.
-                        let (fr, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), hird_core::design::menu::HEADER), egui::Sense::hover());
-                        let fg = ui.fonts_mut(|fo| fo.layout_no_wrap(f.clone(), theme::ui(tx::CAPTION.size), p.text2));
-                        let fpos = egui::pos2(fr.left() + hird_core::design::row::PAD_X, fr.center().y - fg.size().y / 2.0);
-                        crate::anchors::record(ui.ctx(), "menu.footer.composer.model.source", crate::anchors::Anchor { visual: fr, hit: None, text: Some(egui::Rect::from_min_size(fpos, fg.size())) });
-                        ui.painter().galley(fpos, fg, p.text2);
-                    }
-                    scope.finish(ui);
-                }) {
-                crate::anchors::record(ui.ctx(), format!("menu.surface.{}", "composer.model".to_owned()), crate::anchors::Anchor { visual: shown.response.rect, hit: None, text: None });
-            }
+                });
             if !open && app.ui.menu == Some(Menu::Model) {
                 app.ui.menu = None;
             }
