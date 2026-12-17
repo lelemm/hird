@@ -302,3 +302,34 @@ fn a_folded_machine_still_counts_in_its_project_heading() {
     deduped.dedup();
     assert_eq!(keys.len(), deduped.len(), "no thread counted twice");
 }
+
+#[test]
+fn a_no_worktree_group_names_no_checkout_so_a_thread_keeps_its_own() {
+    let mut c = fleet();
+    let (fix, other) = (threads::fix(), threads::handshake());
+    let machine = fix.target.clone();
+    assert_eq!(other.target, machine, "both on the same machine");
+    // hird is a git project here; fix works in a linked worktree of it.
+    let pid = c.state.project_of(&fix).unwrap().id.clone();
+    let p = c.state.projects.iter_mut().find(|p| p.id == pid).unwrap();
+    p.repo = Some(hird_core::projects::RepoLocation {
+        repo: "/home/dev/hird/.git".into(), relative: ".".into(), checkout: None, root: "/home/dev/hird".into(),
+    });
+    let s = &mut c.state.threads.get_mut(&fix).unwrap().summary;
+    s.repo = Some(hird_protocol::RepoLocation {
+        repo: hird_protocol::TargetPath::new("/home/dev/hird/.git"), relative: ".".into(),
+        root: hird_protocol::TargetPath::new("/home/dev/hird/.wt/feat"), worktree_name: Some("feat".into()),
+    });
+    // The other thread reports no git at all: it is listed under "No worktree".
+    let s = &mut c.state.threads.get_mut(&other).unwrap().summary;
+    s.worktree = None;
+    s.git = None;
+    s.branch = None;
+    s.repo = None;
+    let grouping = g(true, true, true);
+    let desktop = desktop_sections(&c.state, grouping, list(&c, grouping), None);
+    let none = desktop.iter()
+        .find(|s| s.kind == SectionKind::Group && !s.id.contains("|b:") && s.action_keys().contains(&other))
+        .expect("hird's No worktree group on that machine");
+    assert_eq!(drop_on(&c.state, grouping, none, std::slice::from_ref(&fix)), Drop::Nothing, "{}", none.id);
+}

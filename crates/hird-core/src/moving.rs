@@ -607,17 +607,23 @@ pub fn drop_on(state: &AppState, grouping: Grouping, section: &Section, dragged:
     }
     // A heading (project, machine) or a group without a checkout of its own names only the
     // project: a thread already in it stays where it is, in its own checkout.
-    let project_only = !(worktree_group && !rows.is_empty());
-    if worktree_group && !rows.is_empty() {
+    // "No worktree" (no `|b:` in its id), or a group whose rows report no checkout, names no
+    // checkout either.
+    let checkout_group = worktree_group && !rows.is_empty() && section.id.contains("|b:");
+    let mut project_only = !checkout_group;
+    if checkout_group {
         let roots: BTreeSet<Option<String>> = rows.iter().map(|k| state.summary(k).and_then(checkout_of)).collect();
         if roots.len() != 1 {
             return Drop::Refused("This group holds several checkouts; drop on one of them".to_owned());
         }
-        if let Some(Some(root)) = roots.into_iter().next() {
-            let wl = rows.iter().find_map(|k| state.summary(k).and_then(checkout_label)).unwrap_or_else(|| basename(&root).to_owned());
-            label = format!("{label} · {wl}");
-            let own = p.repo.as_ref().map(|r| r.root.clone());
-            worktree = (Some(&root) != own.as_ref()).then_some(root);
+        match roots.into_iter().next() {
+            Some(Some(root)) => {
+                let wl = rows.iter().find_map(|k| state.summary(k).and_then(checkout_label)).unwrap_or_else(|| basename(&root).to_owned());
+                label = format!("{label} · {wl}");
+                let own = p.repo.as_ref().map(|r| r.root.clone());
+                worktree = (Some(&root) != own.as_ref()).then_some(root);
+            }
+            _ => project_only = true,
         }
     }
     let to = Destination { project: pid, worktree };
