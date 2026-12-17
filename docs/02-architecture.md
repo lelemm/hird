@@ -899,6 +899,13 @@ HIRD came out 600/700. `hirdd`'s own state stays private regardless: its directo
 with an explicit 0700 and its socket, pid file and uploads with an explicit 0600. A Codex daemon
 that was already running keeps the umask it started with until Codex restarts it (invariant 11).
 
+**The starting session.** `hirdd serve` outlives the connection that started it. At start it drops
+that connection's `SSH_CONNECTION`, `SSH_CLIENT` and `SSH_TTY`, so the harnesses, terminals and `!`
+commands it launches do not believe they run inside an SSH session that may no longer exist.
+Antigravity (`agy`) reads them to choose where its sign-in is stored: with them, an account
+signed in at the PC looked signed out once a hub on another machine reached that PC over SSH.
+`SSH_AUTH_SOCK` is kept.
+
 ### While no host is attached
 
 `hirdd` behaves exactly as if a host were watching:
