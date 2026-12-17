@@ -306,7 +306,7 @@ pub(super) fn confirm_ready_revoke(app: &mut HirdApp) -> Result<(), String> {
 
 /// **Defaults…** (target-default-tier) as a panel under its section: the radio list, then Save
 /// (with Android's own confirmation when it saves Full access, asked once) and Cancel.
-fn defaults(app: &HirdApp, plate: &hird_core::target_defaults::Plate, name: &str) -> Value {
+pub(super) fn defaults(app: &HirdApp, plate: &hird_core::target_defaults::Plate, name: &str) -> Value {
     use hird_core::target_defaults as td;
     let base = "settings.flow.targetDefaults";
     let options = td::options().into_iter().map(|o| with(action(o.key, o.label, true),

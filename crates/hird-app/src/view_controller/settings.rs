@@ -543,10 +543,44 @@ fn targets(app: &HirdApp) -> Value {
     if app.host_windows {
         sections.push(wsl(app, v.wsl));
     }
+    target_defaults(app, &mut sections);
     json!({
         "sections": sections, "actions": header,
         "closeAllowed": app.ui.set.ssh.is_none() && app.ui.set.revoke.is_none()
     })
+}
+
+/// Defaults… (target-default-tier) on Android's Targets page: on every target row whose hub keeps
+/// a default tier, before Remove; the row's line begins *Starts in Full access*; the open panel
+/// follows its row's section.
+fn target_defaults(app: &HirdApp, sections: &mut Vec<Value>) {
+    let state = &app.client.state;
+    let mut panel_after = None;
+    for (index, section) in sections.iter_mut().enumerate() {
+        let Some(rows) = section["rows"].as_array_mut() else { continue };
+        for row in rows.iter_mut() {
+            let target = row["actions"].as_array().and_then(|a| a.iter().find_map(|a| a["values"]["target"].as_str().map(TargetId::from)));
+            let Some(target) = target.filter(|_| row["layout"].is_null()) else { continue };
+            let Some(tier) = hird_core::target_defaults::current(state, &target) else { continue };
+            let item = args(action("target.defaults", hird_core::target_defaults::MENU_ITEM, true), json!({ "target": target }));
+            if let Some(actions) = row["actions"].as_array_mut() {
+                let at = actions.iter().position(|a| a["id"] == "target.remove").unwrap_or(actions.len());
+                actions.insert(at, item);
+            }
+            if let Some(starts) = hird_core::target_defaults::status(&tier) {
+                row["detail"] = json!(match row["detail"].as_str().filter(|d| !d.is_empty()) {
+                    Some(d) => format!("{starts} · {d}"),
+                    None => starts,
+                });
+            }
+            if app.ui.set.target_defaults.as_ref().is_some_and(|p| p.target == target) {
+                panel_after = Some((index, row["label"].as_str().unwrap_or_default().to_owned()));
+            }
+        }
+    }
+    if let (Some((index, name)), Some(plate)) = (panel_after, &app.ui.set.target_defaults) {
+        sections.insert(index + 1, targets::defaults(app, plate, &name));
+    }
 }
 
 fn wsl(app: &HirdApp, targets: Vec<model::WslRow>) -> Value {
@@ -2954,13 +2988,13 @@ mod tests {
         for _ in 0..6 { app.pump_demo(); }
         let run = |app: &mut HirdApp, id: &str, values: Value| command(app, &mut None, "settings.action", &json!({ "id": id, "values": values }));
         let target = app.client.state.targets.iter().find(|t| t.entry.default_tier.is_some()).unwrap().entry.id.clone();
-        let rows = |app: &HirdApp| targets::view(app)["sections"].as_array().unwrap().iter()
+        let rows = |app: &HirdApp| super::targets(app)["sections"].as_array().unwrap().iter()
             .flat_map(|s| s["rows"].as_array().cloned().unwrap_or_default()).collect::<Vec<_>>();
         let row = rows(&app).into_iter().find(|r| r["actions"].as_array().is_some_and(|a| a.iter().any(|a| a["id"] == "target.defaults" && a["values"]["target"] == json!(target)))).expect("a Defaults… action on the row");
         assert!(!row["detail"].as_str().unwrap_or_default().contains("Starts in"));
 
         run(&mut app, "target.defaults", json!({ "target": target })).unwrap();
-        let panel = |app: &HirdApp| targets::view(app)["sections"].as_array().unwrap().iter().find(|s| s["id"] == "targetDefaults").cloned().expect("the panel");
+        let panel = |app: &HirdApp| super::targets(app)["sections"].as_array().unwrap().iter().find(|s| s["id"] == "targetDefaults").cloned().expect("the panel");
         let field = &panel(&app)["rows"][0]["fields"][0];
         assert_eq!((field["type"].as_str(), field["value"].as_str()), (Some("radio"), Some("harnessDefault")));
         let options: Vec<_> = field["options"].as_array().unwrap().iter().map(|o| o["label"].as_str().unwrap().to_owned()).collect();
