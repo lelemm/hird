@@ -34,6 +34,9 @@ async function serve(args: string[]): Promise<void> {
   // Before anything is started: harnesses, terminals and `!` commands get the user's umask,
   // not stage 0's private 077 (hirdd's own directories set their modes explicitly).
   (await import("./util/umask.js")).restoreUserUmask();
+  // The connection that started the daemon is not where its children run (agy, for one, reads
+  // SSH_CONNECTION to choose where its sign-in is stored).
+  (await import("./util/session-env.js")).forgetStartingSession();
   const { Daemon, DEFAULT_IDLE_TIMEOUT_MS, defaultHome } = await import("./session/daemon.js");
   const { AlreadyServing } = await import("./session/server.js");
   const env = process.env;
