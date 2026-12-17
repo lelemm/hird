@@ -156,6 +156,10 @@ import type {
   SkillsListParams,
   SkillsListResult,
   StreamCreditParams,
+  TailnetEnrollParams,
+  TailnetEnrollResult,
+  TailnetReleaseParams,
+  TailnetReleaseResult,
   TargetBrowserAgentControlParams,
   TargetBrowserCastLosslessParams,
   TargetBrowserCastParams,
@@ -321,6 +325,8 @@ export const METHODS = {
   HUB_HOST_PUT: "hubHost/put",
   HUB_HOST_START: "hubHost/start",
   HUB_HOST_ABORT: "hubHost/abort",
+  TAILNET_ENROLL: "tailnet/enroll",
+  TAILNET_RELEASE: "tailnet/release",
   PROVIDER_LIST: "provider/list",
   PROVIDER_REFRESH: "provider/refresh",
   PROVIDER_MODEL_BEST_USE_SET: "provider/modelBestUse/set",
@@ -608,6 +614,10 @@ export interface RequestMap {
   "hubHost/start": { params: HubHostStartParams; result: HubHostStartResult };
   /** Disarm startup and discard staging. */
   "hubHost/abort": { params: HubHostAbortParams; result: Empty };
+  /** Serve this hub over Tailscale from now on: record it in `hubs.json` and run */
+  "tailnet/enroll": { params: TailnetEnrollParams; result: TailnetEnrollResult };
+  /** Stop serving this hub over Tailscale (the target is removed from it). */
+  "tailnet/release": { params: TailnetReleaseParams; result: TailnetReleaseResult };
   /** All provider instances on the target, each with a full descriptor. */
   "provider/list": { params: Empty; result: ProviderListResult };
   /** Force a re-probe of one instance or all. */
@@ -1044,6 +1054,8 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "hubHost/put": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "hubHost/start": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "hubHost/abort": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "tailnet/enroll": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "tailnet/release": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "provider/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "provider/refresh": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "provider/modelBestUse/set": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },

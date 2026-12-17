@@ -288,6 +288,23 @@ present, makes the target that distro on the machine. `hub/targets/add` and
 
 [Hub transfer](15-hub-transfer.md#how-it-works-p409)
 
+### Tailnet enrolment
+
+Feature `tailnetEnroll` ([tailnet-transport](decisions/tailnet-transport.md)). Both methods carry
+an `opId`. The hub calls them on a connection it already has: a live target connection, or the
+short SSH session that adds a machine.
+
+- `tailnet/enroll { opId, hub: { node, name } }` asks the target to serve this hub over
+  Tailscale. `hirdd` adds the hub to `~/.hird/hubs.json`, and installs and starts `hirdd listen` as
+  a user service (or makes sure it runs). The call is idempotent for the same hub. It returns
+  `{ node, host, listening, needs }`: this machine's stable node id and MagicDNS name, whether
+  the listener is bound now, and what still blocks it. Each `needs` entry is
+  `{ kind: "tailscale" | "linger" | "service", message, command? }`. HIRD shows these and fixes
+  none of them itself. The hub switches the target to a `tailnet` transport only when `needs`
+  is empty and `listening` is true.
+- `tailnet/release { opId, node }` removes that hub from `hubs.json`. It returns
+  `{ remaining, uninstalled }`. The service is stopped and uninstalled only when no hub is left.
+
 ### Terminal
 
 A target advertising `terminal` accepts `terminal/shells`, `open`, `attach`, `resize`,

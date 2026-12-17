@@ -21,6 +21,9 @@ open_enum! {
         /// This target's `hirdd` supports the `hubHost/*` hub transfer methods.
         HubHost = "hubHost",
         HubHostRoutes = "hubHostRoutes",
+        /// This target's `hirdd` answers `tailnet/enroll` and `tailnet/release`
+        /// (docs/decisions/tailnet-transport.md).
+        TailnetEnroll = "tailnetEnroll",
         /// This target supports interactive PTY sessions.
         Terminal = "terminal",
         /// `hirdd` answers `desktop/endpoints` and `desktop/probe`: where the graphical desktop of this machine (the
