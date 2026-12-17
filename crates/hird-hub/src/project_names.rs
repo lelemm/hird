@@ -215,8 +215,15 @@ impl Store {
             if prev.is_some_and(|x| x.project_name == p.name) { continue; }
             // Renamed on this target.
             let at = stamp(p).unwrap_or(now);
+            // A target that already had the project's current name renamed it after that name,
+            // whatever its clock says: it wins. Timestamps only settle renames made apart, from
+            // a target that had not caught up — clocks of different machines are not compared
+            // otherwise.
             let caught_up = prev.is_some_and(|x| x.project_name == c.name);
-            if c.renamed_ms.is_none_or(|c_at| at >= c_at) {
+            if caught_up || c.renamed_ms.is_none_or(|c_at| at >= c_at) {
+                // Keep the stamp monotonic, so a slow clock here cannot let an older rename
+                // made apart elsewhere win later.
+                let at = c.renamed_ms.map_or(at, |c_at| at.max(c_at));
                 if !caught_up && c.renamed_ms.is_some() {
                     let by: Option<String> = tx.query_row("SELECT by_target FROM project_names WHERE key=?1", [key], |r| r.get(0)).map_err(err)?;
                     notice(&tx, &NameNotice::Replaced { winner: p.name.clone(), winner_target: target.clone(),
@@ -469,6 +476,31 @@ mod tests {
         assert_eq!(names(&sent), vec![("b".into(), "p2".into(), "Gateway".into())]);
         let notices = s.name_notices().unwrap();
         assert_eq!(notices[0].1, NameNotice::Replaced { winner: "Gateway".into(), winner_target: a, replaced: "Edge".into(), replaced_target: b });
+    }
+
+    #[test]
+    fn a_rename_after_the_current_name_wins_whatever_the_clocks_say() {
+        let (_d, mut s) = store();
+        let (a, b) = (t("a"), t("b"));
+        s.migrate_names().unwrap();
+        let pa = project("p1", "api", Some("o"), "2026-01-01T00:00:00Z");
+        let pb = project("p2", "api", Some("o"), "2026-01-01T00:00:00Z");
+        s.reconcile(&a, std::slice::from_ref(&pa)).unwrap();
+        s.reconcile(&b, std::slice::from_ref(&pb)).unwrap();
+        // b's clock is ten minutes fast: renamed "Edge" at 12:10 by its clock.
+        let pb = renamed(pb, "Edge", "2026-12-17T12:10:00Z");
+        s.reconcile(&b, std::slice::from_ref(&pb)).unwrap();
+        let sent = s.take_renames(&[a.clone(), b.clone()]).unwrap();
+        assert_eq!(names(&sent), vec![("a".into(), "p1".into(), "Edge".into())]);
+        let la = apply(&mut s, &a, vec![pa], &sent);
+        // Then the user renames on a at 12:02 by a's clock: it came after "Edge", so it wins.
+        let pa = renamed(la[0].clone(), "Gateway", "2026-12-17T12:02:00Z");
+        s.reconcile(&a, std::slice::from_ref(&pa)).unwrap();
+        let sent = s.take_renames(&[a.clone(), b.clone()]).unwrap();
+        assert_eq!(names(&sent), vec![("b".into(), "p2".into(), "Gateway".into())], "never reverted to Edge");
+        assert!(s.name_notices().unwrap().is_empty(), "nothing was replaced: {:?}", s.name_notices().unwrap());
+        apply(&mut s, &b, vec![pb], &sent);
+        assert!(s.take_renames(&[a, b]).unwrap().is_empty());
     }
 
     #[test]

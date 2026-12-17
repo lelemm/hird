@@ -1088,6 +1088,8 @@ registrations to identities (no second binding):
   the later rename wins (by the `renamedAt` `hirdd` stamps; from an older `hirdd`, the time
   the hub saw the new name). The other registration is renamed to it, and the hub shows a
   notice saying which name replaced which, on which machines.
+  A rename on a target that already had the project's current name always wins: it came
+  after that name, so the clocks of different machines are never compared for it.
 - **Joining.** A registration created later, or one that enters the identity on Change Folder,
   takes the project's name. The first registration of a new identity names the project.
 - **No blind retries.** The hub marks an owed rename as sent before writing it. If the
