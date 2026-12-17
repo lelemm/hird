@@ -224,10 +224,14 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   const log = (l: string) => { if (process.env.HIRD_TEST_VERBOSE) console.error(l); };
   const notes: { method: string; params: any }[] = [];
   let acking = false;
+  // A client draws its pictures in order, one at a time, and acknowledges each once drawn. The
+  // cast ignores an acknowledgement that arrives while it is still handling the previous one, so
+  // they go out one after another, as from one client connection.
+  let acks = Promise.resolve();
+  const frameAck = (cast: string, seq: number) => (acks = acks.then(() => service.frameAck(cast, seq)).catch(() => {}));
   const broadcast = (method: string, params: any) => {
     notes.push({ method, params });
-    // A client acknowledges each frame once it has drawn it.
-    if (acking && method === "targetBrowser/frame") setTimeout(() => void service.frameAck(params.cast, params.seq), 10);
+    if (acking && method === "targetBrowser/frame") setTimeout(() => void frameAck(params.cast, params.seq), 10);
   };
   let service = new TargetBrowserService({ home, env, log, broadcast });
   t.after(async () => {
@@ -343,8 +347,14 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   // may discard the update and leave a static page frozen until the next interaction.
   await service.input({ cast: "c1", samples: [], viewport: { width: 950, height: 800, scale: 2, mobile: true, touch: true } });
   await new Promise(resolve => setTimeout(resolve, 520));
+  // The client finishes drawing the first frame, then draws whatever arrived behind it (with two
+  // frames in flight the browser may already have sent one, perhaps from before the resize).
   acking = true;
-  await service.frameAck("c1", frame.params.seq);
+  await frameAck("c1", frame.params.seq);
+  for (const n of notes.filter(n => n.method === "targetBrowser/frame" && n.params.cast === "c1" && n.params.seq > frame.params.seq)) {
+    if (process.env.HIRD_TEST_VERBOSE) console.error(`frame behind the first: ${n.params.seq} ${n.params.width}x${n.params.height}`);
+    await frameAck("c1", n.params.seq);
+  }
   await until("the larger picture without another tap", () => notes.some(n => n.method === "targetBrowser/frame"
     && n.params.cast === "c1" && n.params.seq > frame.params.seq && n.params.width === 950 && n.params.height === 800));
   const box = (await service.call({ threadId: thread2, action: { kind: "eval", tab: castTab, expression: "JSON.stringify(document.getElementById('name').getBoundingClientRect())" } } as any) as any).value;
