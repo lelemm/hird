@@ -4681,15 +4681,15 @@ impl Client {
         }
         let Some(target_id) = draft.target.as_ref() else { return false };
         let Some(target) = self.state.target(target_id) else { return false };
-        let limited = |i: &hird_protocol::InstanceId| now.and_then(|now| crate::limits::limited(&self.state.rate_limits.accounts, target_id, i, now));
-        let instance = crate::controls::draft_instance(&target.providers, &draft, &limited);
-        let Some(instance) = instance else {
-            if let Some(why) = draft.instance.as_ref().and_then(|i| limited(i)) {
-                let name = target.providers.iter().find(|p| draft.instance.as_ref() == Some(&p.instance)).map_or_else(String::new, |p| format!("{} · ", p.display_name));
-                self.error(None, format!("{name}{why}. Choose another provider."));
+        let limited = |i: &hird_protocol::InstanceId| now.and_then(|now| crate::controls::draft_limited(&self.state, &draft, now)(i));
+        let Some(instance) = crate::controls::draft_instance(&target.providers, &draft, &limited) else {
+            if let Some(why) = crate::controls::draft_limit_blocked(&target.providers, &draft, &limited) {
+                self.error(None, format!("{why}. Choose another provider."));
             }
             return false;
         };
+        // Moved off a limited instance: the other harness's model and settings do not carry over.
+        let draft = crate::controls::draft_on(&draft, Some(&instance)).into_owned();
         if let Some(why) = self.draft_plan_blocked(draft_id) {
             self.error(None, why);
             return false;

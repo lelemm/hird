@@ -2464,12 +2464,13 @@ impl HirdApp {
     }
 
     /// Choose a draft's instance and model — not an instance whose account has reached its rate
-    /// limit: the draft keeps its own (the picker lists that instance with the reason).
+    /// limit: the draft keeps its own (the picker lists that instance with the reason). A
+    /// schedule draft may: it runs later.
     pub(crate) fn draft_model(&mut self, id: u64, inst: InstanceId, model: hird_protocol::ModelId) {
         let now = self.now();
         let state = &self.client.state;
-        let limited = state.new_threads.iter().find(|d| d.id == id).and_then(|d| d.target.as_ref())
-            .is_some_and(|t| hird_core::limits::limited(&state.rate_limits.accounts, t, &inst, now).is_some());
+        let limited = state.new_threads.iter().find(|d| d.id == id)
+            .is_some_and(|d| hird_core::controls::draft_limited(state, d, now)(&inst).is_some());
         if !limited {
             self.client.set_draft_model(id, inst, model);
         }

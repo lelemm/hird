@@ -307,6 +307,7 @@ pub fn draft_row(providers: &[ProviderDescriptor], target_name: &str, draft: &Ne
 pub fn draft_row_in(providers: &[ProviderDescriptor], target_name: &str, draft: &NewThreadDraft,
     project_tier: Option<&hird_protocol::ProjectDefaultTier>, limited: &dyn Fn(&InstanceId) -> Option<String>) -> ControlRow {
     let instance = draft_instance(providers, draft, limited);
+    let draft = &*draft_on(draft, instance.as_ref());
     let selected_p = instance.as_ref().and_then(|i| providers.iter().find(|p| &p.instance == i));
     let selected_model = draft
         .model
@@ -570,9 +571,43 @@ pub fn draft_instance(providers: &[ProviderDescriptor], draft: &NewThreadDraft, 
         .or_else(|| providers.iter().find(|p| p.status == ProviderStatus::Ready && limited(&p.instance).is_none()).map(|p| p.instance.clone()))
 }
 
-/// Why `instance` on the draft's target cannot take a new thread at `now` (its rate limit).
-pub fn draft_limited<'a>(state: &'a crate::state::AppState, target: &'a hird_protocol::TargetId, now: i64) -> impl Fn(&InstanceId) -> Option<String> + 'a {
-    move |i| crate::limits::limited(&state.rate_limits.accounts, target, i, now)
+/// The draft as it starts on `instance`. When it moved off the instance the user chose (that
+/// one reached its rate limit), the chosen model, effort, mode and speed belong to the other
+/// harness and do not carry over: the new instance's defaults apply.
+pub fn draft_on<'a>(draft: &'a NewThreadDraft, instance: Option<&InstanceId>) -> std::borrow::Cow<'a, NewThreadDraft> {
+    if draft.instance.is_none() || draft.instance.as_ref() == instance {
+        return std::borrow::Cow::Borrowed(draft);
+    }
+    let mut moved = draft.clone();
+    moved.instance = instance.cloned();
+    moved.model = None;
+    moved.effort = None;
+    moved.mode = None;
+    moved.fast = false;
+    moved.ultrafast = false;
+    std::borrow::Cow::Owned(moved)
+}
+
+/// Why an instance cannot take this draft's new thread at `now`: its account reached its rate
+/// limit. A schedule draft is never limited: it runs later, when the limit may have reset.
+pub fn draft_limited<'a>(state: &'a crate::state::AppState, draft: &'a NewThreadDraft, now: i64) -> impl Fn(&InstanceId) -> Option<String> + 'a {
+    move |i| {
+        if draft.schedule.is_some() {
+            return None;
+        }
+        crate::limits::limited(&state.rate_limits.accounts, draft.target.as_ref()?, i, now)
+    }
+}
+
+/// When a draft has no instance to start on only because of rate limits, why — naming the
+/// chosen instance, else the first ready one ("Claude · limit reached · resets in 2h").
+pub fn draft_limit_blocked(providers: &[ProviderDescriptor], draft: &NewThreadDraft, limited: &dyn Fn(&InstanceId) -> Option<String>) -> Option<String> {
+    if draft_instance(providers, draft, limited).is_some() {
+        return None;
+    }
+    let ready = |p: &&ProviderDescriptor| p.status == ProviderStatus::Ready;
+    let chosen = draft.instance.as_ref().and_then(|i| providers.iter().find(|p| &p.instance == i));
+    chosen.into_iter().chain(providers.iter().filter(ready)).find_map(|p| limited(&p.instance).map(|why| format!("{} · {why}", p.display_name)))
 }
 
 /// The control row of a new-thread draft at `now` (seconds).
@@ -580,7 +615,7 @@ pub fn draft_row_of(state: &crate::state::AppState, id: u64, now: i64) -> Option
     let d = state.new_threads.iter().find(|d| d.id == id)?;
     let target = d.target.as_ref()?;
     let providers = state.target(target).map(|t| t.providers.as_slice()).unwrap_or_default();
-    Some(draft_row_in(providers, &state.target_name(target), d, crate::project_defaults::draft_tier(state, d), &draft_limited(state, target, now)))
+    Some(draft_row_in(providers, &state.target_name(target), d, crate::project_defaults::draft_tier(state, d), &draft_limited(state, d, now)))
 }
 
 #[cfg(test)]

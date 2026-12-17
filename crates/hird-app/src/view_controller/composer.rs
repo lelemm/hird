@@ -584,12 +584,14 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
                 json!(blocked)
             };
             // A ready instance whose account has not reached its rate limit.
-            let provider_ready = d.target.as_ref().and_then(|id| state.target(id).map(|t| (id, t))).is_some_and(|(id, target)| {
-                let limited = controls::draft_limited(state, id, app.now());
-                controls::draft_instance(&target.providers, d, &limited).is_some_and(|i| {
-                    target.providers.iter().any(|p| p.status == hird_protocol::ProviderStatus::Ready && p.instance == i)
-                })
+            let limited = controls::draft_limited(state, d, app.now());
+            let providers = d.target.as_ref().and_then(|id| state.target(id)).map(|t| t.providers.as_slice()).unwrap_or_default();
+            let provider_ready = controls::draft_instance(providers, d, &limited).is_some_and(|i| {
+                providers.iter().any(|p| p.status == hird_protocol::ProviderStatus::Ready && p.instance == i)
             });
+            if v["hint"].is_null() && let Some(why) = controls::draft_limit_blocked(providers, d, &limited) {
+                v["hint"] = json!(format!("{why}. Choose another provider."));
+            }
             // One Send, one thread: while `thread/start` is on its way the text is read-only
             // and Send says so; a lost answer is said, and Send again checks (same op id).
             let start = app.client.draft_start(id);

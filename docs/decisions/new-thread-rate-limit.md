@@ -14,4 +14,8 @@ ready instance is left.
 - The hub lists, per account, the instances that reported it (`AccountRateLimits.instances`),
   so the window can tell which instance of a target uses which account without matching on
   provider kind (invariant 4). An older hub sends none: nothing is blocked.
+- A draft that moves off its chosen instance because of the limit starts on the next ready
+  instance with that instance's defaults: the chosen model, effort, mode and speed belonged to
+  the other harness and are dropped.
+- A schedule draft is not blocked: it runs later, when the limit may have reset.
 - Open threads keep working as before; this only affects choosing where a new one starts.
