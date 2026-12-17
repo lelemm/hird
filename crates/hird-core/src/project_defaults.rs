@@ -21,7 +21,7 @@ pub const MENU_ITEM: &str = "Defaults…";
 /// The plate's one field.
 pub const FIELD: &str = "New threads start in";
 /// Under the choices: why Full access is not one of them.
-pub const NOTE: &str = "Full access is not offered: a mode that never asks is confirmed on each thread.";
+pub const NOTE: &str = "Full access is not offered: a mode that never asks is confirmed on each thread, or once for a whole target in Settings → Targets.";
 /// The plate's submit button.
 pub const SAVE: &str = "Save";
 
@@ -99,34 +99,50 @@ fn wanted(tier: &ProjectDefaultTier) -> Option<ModeTier> {
     }
 }
 
-fn tier_word(tier: &ProjectDefaultTier) -> &'static str {
+fn tier_word(tier: &ModeTier) -> &'static str {
     match tier {
-        ProjectDefaultTier::Ask => "Ask",
-        ProjectDefaultTier::Auto => "Auto",
-        _ => "harness default",
+        ModeTier::ReadOnly => "Read only",
+        ModeTier::Ask => "Ask",
+        ModeTier::Auto => "Auto",
+        ModeTier::FullAccess => "Full access",
+        ModeTier::Other(_) => "harness default",
     }
+}
+
+/// The mode of a project's `tier` a new thread starts in, from the modes its provider declares
+/// ([`mode_in`] for that tier; never one for the harness default).
+pub fn mode_for<'a>(modes: &'a [ModeInfo], tier: &ProjectDefaultTier) -> Option<&'a ModeInfo> {
+    mode_in(modes, &wanted(tier)?)
 }
 
 /// The mode of `tier` a new thread starts in, from the modes its provider declares.
 ///
-/// Only a mode the provider places in exactly that tier counts (never one without a tier, and
-/// never one that never asks or that its provider marks `skipsApprovals`, whatever its tier).
-/// Among several (P649):
+/// For **Full access** (a target's default only, target-default-tier): a mode that never asks
+/// (`ModeInfo::never_asks`), the harness default first, then the first listed. For any other
+/// tier only a mode the provider places in exactly that tier counts (never one without a tier,
+/// and never one that never asks or that its provider marks `skipsApprovals`, whatever its
+/// tier). Among several (P649):
 /// - **Auto** (owner's decision, 2026-12-12): the **highest** `autonomy` the provider declares —
 ///   judged over workspace over edits — so Claude Code starts in its classifier *Auto*, not
 ///   *Accept edits*. A harness that does not offer that mode (hirdd lists Claude Code's *Auto*
 ///   only when the account has it) starts in the next one down.
-/// - **Ask** (still proposed): the **lowest** `autonomy` — *Ask before acting*, not *Don't ask*.
+/// - **Ask** and **Read only** (still proposed): the **lowest** `autonomy` — *Ask before
+///   acting*, not *Don't ask*.
 ///
 /// Either way a mode that declares no `autonomy` comes last, then the harness default wins, then
 /// the first listed. Nothing here names a provider or a mode id (invariant 4).
-pub fn mode_for<'a>(modes: &'a [ModeInfo], tier: &ProjectDefaultTier) -> Option<&'a ModeInfo> {
-    let wanted = wanted(tier)?;
-    let highest = wanted == ModeTier::Auto;
+pub fn mode_in<'a>(modes: &'a [ModeInfo], wanted: &ModeTier) -> Option<&'a ModeInfo> {
+    if matches!(wanted, ModeTier::Other(_)) {
+        return None;
+    }
+    if *wanted == ModeTier::FullAccess {
+        return modes.iter().enumerate().filter(|(_, m)| m.never_asks()).min_by_key(|(i, m)| (!m.is_default, *i)).map(|(_, m)| m);
+    }
+    let highest = *wanted == ModeTier::Auto;
     modes
         .iter()
         .enumerate()
-        .filter(|(_, m)| m.tier.as_ref() == Some(&wanted) && !m.never_asks() && !m.skips_approvals)
+        .filter(|(_, m)| m.tier.as_ref() == Some(wanted) && !m.never_asks() && !m.skips_approvals)
         .min_by_key(|(i, m)| {
             // Smaller is preferred: the autonomy order the tier asks for, unknown autonomy last.
             let level = m.autonomy_rank().map_or(i32::MAX, |a| if highest { -i32::from(a) } else { i32::from(a) });
@@ -141,18 +157,25 @@ pub struct DraftStart {
     /// The mode to send on `thread/start`; `None`: the harness's own default.
     pub mode: Option<ModeId>,
     /// "Claude Code has no Auto mode: it starts in its default mode." — only when the
-    /// project's tier could not be honoured.
+    /// default tier could not be honoured.
     pub note: Option<String>,
 }
 
 /// A draft's start mode under the project's `tier`, on `provider`. `None` when the project has no
 /// default (or the provider offers no modes to choose from, as the mode control then shows none).
 pub fn draft_start(provider: &ProviderDescriptor, tier: &ProjectDefaultTier) -> Option<DraftStart> {
-    wanted(tier)?;
+    draft_start_in(provider, &wanted(tier)?)
+}
+
+/// A draft's start mode under a default `tier` (its target's or its project's), on `provider`.
+pub fn draft_start_in(provider: &ProviderDescriptor, tier: &ModeTier) -> Option<DraftStart> {
+    if matches!(tier, ModeTier::Other(_)) {
+        return None;
+    }
     if !provider.capabilities.contains(&Capability::Modes) || provider.modes.is_empty() {
         return None;
     }
-    Some(match mode_for(&provider.modes, tier) {
+    Some(match mode_in(&provider.modes, tier) {
         Some(m) => DraftStart { mode: Some(m.id.clone()), note: None },
         None => DraftStart {
             mode: None,
@@ -165,10 +188,18 @@ pub fn draft_start(provider: &ProviderDescriptor, tier: &ProjectDefaultTier) -> 
     })
 }
 
-/// The tier of the project a draft is in, when that project has one.
-pub fn draft_tier<'a>(state: &'a AppState, draft: &NewThreadDraft) -> Option<&'a ProjectDefaultTier> {
-    let project = state.projects.iter().find(|p| Some(&p.id) == draft.project.as_ref())?;
-    project.default_tier.as_ref().filter(|t| wanted(t).is_some())
+/// The default tier of the target a draft is on, when it has one (target-default-tier).
+pub fn target_tier(state: &AppState, draft: &NewThreadDraft) -> Option<ModeTier> {
+    state.target(draft.target.as_ref()?)?.entry.default_tier.as_ref()?.mode_tier()
+}
+
+/// The default tier a draft starts in: its target's when the target has one (the owner's
+/// decision, 2026-12-17: the target wins), else its project's (P628).
+pub fn draft_tier(state: &AppState, draft: &NewThreadDraft) -> Option<ModeTier> {
+    target_tier(state, draft).or_else(|| {
+        let project = state.projects.iter().find(|p| Some(&p.id) == draft.project.as_ref())?;
+        wanted(project.default_tier.as_ref()?)
+    })
 }
 
 /// The draft's instance: the one chosen, else the first ready one on its target (as the control
@@ -181,11 +212,37 @@ fn draft_provider<'a>(state: &'a AppState, draft: &NewThreadDraft) -> Option<&'a
     target.provider(&instance)
 }
 
-/// The mode a draft is sent with: the one the user chose, else its project's default tier's.
+/// The mode a draft is sent with: the one the user chose, else its default tier's
+/// ([`draft_tier`]).
 pub fn draft_mode(state: &AppState, draft: &NewThreadDraft) -> Option<ModeId> {
     if draft.mode.is_some() {
         return draft.mode.clone();
     }
     let tier = draft_tier(state, draft)?;
-    draft_start(draft_provider(state, draft)?, tier)?.mode
+    draft_start_in(draft_provider(state, draft)?, &tier)?.mode
+}
+
+/// The default tier a schedule saved from a draft runs in: as [`draft_tier`], except that a
+/// target's Full access default is not carried into a schedule (N37: a schedule never runs in a
+/// mode that never asks); the project's default applies instead.
+pub fn schedule_tier(state: &AppState, draft: &NewThreadDraft) -> Option<ModeTier> {
+    target_tier(state, draft).filter(|t| *t != ModeTier::FullAccess).or_else(|| {
+        let project = state.projects.iter().find(|p| Some(&p.id) == draft.project.as_ref())?;
+        wanted(project.default_tier.as_ref()?)
+    })
+}
+
+/// The default tier a draft's control row shows: a schedule draft's ([`schedule_tier`]) when it
+/// is one, so the row shows the mode the schedule saves; else [`draft_tier`].
+pub fn row_tier(state: &AppState, draft: &NewThreadDraft) -> Option<ModeTier> {
+    if draft.schedule.is_some() { schedule_tier(state, draft) } else { draft_tier(state, draft) }
+}
+
+/// The mode a schedule saved from a draft runs in: the one chosen, else [`schedule_tier`]'s.
+pub fn scheduled_mode(state: &AppState, draft: &NewThreadDraft) -> Option<ModeId> {
+    if draft.mode.is_some() {
+        return draft.mode.clone();
+    }
+    let tier = schedule_tier(state, draft)?;
+    draft_start_in(draft_provider(state, draft)?, &tier)?.mode
 }

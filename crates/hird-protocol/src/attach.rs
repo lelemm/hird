@@ -1787,6 +1787,44 @@ pub struct TargetEntry {
     pub enabled: bool,
     /// Its connection state now.
     pub state: ConnectionState,
+    /// The permission tier new threads on this target start in (target-default-tier).
+    /// Always sent by a hub that keeps one (`harnessDefault` when none is set); absent from an
+    /// older hub, which then offers no way to set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_tier: Option<TargetDefaultTier>,
+}
+
+open_enum! {
+    /// The permission tier a target's new threads start in (target-default-tier), by tier
+    /// (P437) so that it reads the same for every provider. Unlike a project's default it may be
+    /// `fullAccess`: the user confirms that once, when saving it (the owner's decision,
+    /// 2026-12-17). A worker started by an agent never gets it; schedules never do either.
+    pub enum TargetDefaultTier fallback Other {
+        /// No default: a new thread starts in its harness's own default mode.
+        HarnessDefault = "harnessDefault",
+        /// The `readOnly` tier: it changes nothing.
+        ReadOnly = "readOnly",
+        /// The `ask` tier: anything that changes something asks first.
+        Ask = "ask",
+        /// The `auto` tier: the harness lets some changes proceed and asks about the rest.
+        Auto = "auto",
+        /// The `fullAccess` tier: it never asks.
+        FullAccess = "fullAccess",
+    }
+}
+
+impl TargetDefaultTier {
+    /// The mode tier a new thread starts in; `None` for the harness default or a value this
+    /// build does not know (never read as a more permissive tier).
+    pub fn mode_tier(&self) -> Option<crate::ModeTier> {
+        Some(match self {
+            Self::ReadOnly => crate::ModeTier::ReadOnly,
+            Self::Ask => crate::ModeTier::Ask,
+            Self::Auto => crate::ModeTier::Auto,
+            Self::FullAccess => crate::ModeTier::FullAccess,
+            Self::HarnessDefault | Self::Other(_) => return None,
+        })
+    }
 }
 
 /// `hub/targets/list` params.
@@ -1832,6 +1870,9 @@ pub struct TargetsUpdateParams {
     /// New transport.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport: Option<TargetTransport>,
+    /// New default tier for its new threads; only on a hub whose entries carry `defaultTier`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_tier: Option<TargetDefaultTier>,
 }
 
 /// `hub/targets/remove` params. Removing a target deletes its cache rows.

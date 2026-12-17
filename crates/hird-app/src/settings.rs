@@ -126,6 +126,8 @@ pub(crate) struct SettingsUi {
     pub sign_in_code: std::collections::HashMap<(TargetId, InstanceId), crate::app::SecretCode>,
     pub model_guidance_panel: Option<(TargetId, InstanceId)>,
     pub model_guidance_edit: Option<ModelGuidanceEdit>,
+    /// Settings → Targets → **Defaults…** in progress (target-default-tier).
+    pub target_defaults: Option<hird_core::target_defaults::Plate>,
     pub wsl_add_open: bool,
     pub wsl_distro: String,
     pub wsl_user: String,

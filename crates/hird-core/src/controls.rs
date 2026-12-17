@@ -299,13 +299,14 @@ pub fn draft_row(providers: &[ProviderDescriptor], target_name: &str, draft: &Ne
     draft_row_in(providers, target_name, draft, None, &|_| None)
 }
 
-/// The control row of a draft in a project with a default permission tier (P628): while the
+/// The control row of a draft with a default permission tier (its target's or its project's,
+/// P628, target-default-tier): while the
 /// user has not chosen a mode, the mode control shows the tier's mode on the selected instance;
 /// an instance with none starts in its harness default and the row's note says so.
 /// `limited`: why an instance's account cannot take a new thread now ([`crate::limits::limited`]);
 /// such an instance is listed with that reason and is not chosen.
 pub fn draft_row_in(providers: &[ProviderDescriptor], target_name: &str, draft: &NewThreadDraft,
-    project_tier: Option<&hird_protocol::ProjectDefaultTier>, limited: &dyn Fn(&InstanceId) -> Option<String>) -> ControlRow {
+    default_tier: Option<hird_protocol::ModeTier>, limited: &dyn Fn(&InstanceId) -> Option<String>) -> ControlRow {
     // The chosen instance stays shown even at its limit (its group says why and Send is
     // refused); only the default skips a limited one.
     let instance = draft.instance.clone().or_else(|| draft_instance(providers, draft, limited));
@@ -339,8 +340,8 @@ pub fn draft_row_in(providers: &[ProviderDescriptor], target_name: &str, draft: 
     let effort = model_info
         .filter(|m| !m.efforts.is_empty())
         .map(|m| effort_choice(&m.efforts, draft.effort.as_ref(), m.default_effort.as_ref()));
-    let start = draft.mode.is_none().then(|| selected_p.zip(project_tier)
-        .and_then(|(p, tier)| crate::project_defaults::draft_start(p, tier))).flatten();
+    let start = draft.mode.is_none().then(|| selected_p.zip(default_tier.as_ref())
+        .and_then(|(p, tier)| crate::project_defaults::draft_start_in(p, tier))).flatten();
     let shown_mode = draft.mode.clone().or_else(|| start.as_ref().and_then(|s| s.mode.clone()));
     let mode = selected_p
         .filter(|p| has_capability(&p.capabilities, &Capability::Modes) && !p.modes.is_empty())
@@ -598,7 +599,7 @@ pub fn draft_row_of(state: &crate::state::AppState, id: u64, now: i64) -> Option
     let d = state.new_threads.iter().find(|d| d.id == id)?;
     let target = d.target.as_ref()?;
     let providers = state.target(target).map(|t| t.providers.as_slice()).unwrap_or_default();
-    Some(draft_row_in(providers, &state.target_name(target), d, crate::project_defaults::draft_tier(state, d), &draft_limited(state, d, now)))
+    Some(draft_row_in(providers, &state.target_name(target), d, crate::project_defaults::row_tier(state, d), &draft_limited(state, d, now)))
 }
 
 #[cfg(test)]

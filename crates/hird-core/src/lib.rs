@@ -87,6 +87,7 @@ pub mod sidebar_menus;
 pub mod skills;
 pub mod permission;
 pub mod project_defaults;
+pub mod target_defaults;
 pub mod projects;
 pub mod queue;
 pub mod startup;

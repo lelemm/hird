@@ -347,7 +347,7 @@ pub fn blocked(state: &AppState, draft: &NewThreadDraft) -> Option<&'static str>
         // None runs in the harness's default, which `hirdd` refuses too when it never asks —
         // and when the harness does not say which mode that is (it may never ask).
         let provider = state.target(target).and_then(|t| t.provider(&instance));
-        let mode = crate::project_defaults::draft_mode(state, draft)
+        let mode = crate::project_defaults::scheduled_mode(state, draft)
             .or_else(|| provider.and_then(|p| p.modes.iter().find(|m| m.is_default).map(|m| m.id.clone())));
         match mode {
             Some(mode) if never_asks(state, target, &instance, &mode) => return Some(NEVER_ASK),
@@ -405,7 +405,7 @@ pub fn wire_draft(state: &AppState, draft: &NewThreadDraft) -> Result<ScheduleDr
         effort: draft.effort.clone(),
         // As shown and as an ordinary start sends it: the project's default tier's mode when
         // none was chosen.
-        mode: crate::project_defaults::draft_mode(state, draft),
+        mode: crate::project_defaults::scheduled_mode(state, draft),
         prompt,
         run_mode: form.run_mode.clone(),
     })

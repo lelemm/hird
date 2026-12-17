@@ -137,7 +137,7 @@ mod tests {
     use crate::settings::TargetDef;
 
     fn def(id: &str, name: &str, transport: TargetTransport) -> TargetDef {
-        TargetDef { id: TargetId::new(id), name: TargetName::new(name), transport, enabled: true, extra: serde_json::Map::new() }
+        TargetDef { id: TargetId::new(id), name: TargetName::new(name), transport, enabled: true, default_tier: None, extra: serde_json::Map::new() }
     }
     fn wsl(distro: &str, user: Option<&str>) -> TargetTransport {
         TargetTransport::Wsl(WslTransport { distro: distro.into(), user: user.map(Into::into) })
