@@ -85,10 +85,12 @@ impl TargetRecord {
         self.entry.enabled && self.entry.state.update.as_ref().is_some_and(|u| u.phase == DaemonUpdatePhase::Updating)
     }
 
-    /// "SSH", "WSL", "Windows", or nothing for the local machine — for the origin row.
+    /// "SSH", "WSL", "Windows", "Tailscale", or nothing for the local machine — for the
+    /// origin row.
     pub fn transport_word(&self) -> Option<&'static str> {
         match &self.entry.transport {
             TargetTransport::Ssh(_) => Some("SSH"),
+            TargetTransport::Tailnet(_) => Some("Tailscale"),
             TargetTransport::Wsl(_) => Some("WSL"),
             // The PC's Windows side, seen from a hub that moved into its WSL.
             TargetTransport::WindowsInterop(_) => Some("Windows"),

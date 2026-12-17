@@ -57,6 +57,10 @@ impl Snapshot {
                 TargetTransport::WindowsInterop(_) => TargetTransport::WindowsInterop(
                     hird_protocol::attach::WindowsInteropTransport { exe: String::new() },
                 ),
+                TargetTransport::Tailnet(t) => TargetTransport::Tailnet(hird_protocol::attach::TailnetTransport {
+                    node: String::new(), host: String::new(),
+                    wsl: t.wsl.as_ref().map(|_| hird_protocol::attach::WslTransport { distro: String::new(), user: None }),
+                }),
                 _ => TargetTransport::Local(Default::default()),
             };
             let entry = TargetEntry {

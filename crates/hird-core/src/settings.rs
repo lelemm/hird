@@ -176,6 +176,38 @@ pub struct WindowsRow {
     pub actions: Vec<TargetAction>,
 }
 
+/// A machine of the user's tailnet, or a WSL distro on one, reached over Tailscale
+/// (docs/decisions/tailnet-transport.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TailnetRow {
+    /// The target.
+    pub id: TargetId,
+    /// Its name.
+    pub name: String,
+    /// "box.tail0.ts.net · Tailscale", "Ubuntu on box.tail0.ts.net · Tailscale".
+    pub address: String,
+    /// The state mark.
+    pub mark: Mark,
+    /// "Ready", "Connecting…", "Offline · box is offline on the tailnet", "Off".
+    pub line: String,
+    /// The `hirdd` line, when known.
+    pub daemon: Option<String>,
+    /// Enabled (the switch).
+    pub enabled: bool,
+    /// Actions, in order (Remove is added by the page).
+    pub actions: Vec<TargetAction>,
+}
+
+/// Where a tailnet target is, for its caption: "‹host› · Tailscale", or "‹distro› on ‹host› ·
+/// Tailscale" for a WSL distro on that machine.
+pub fn tailnet_address(t: &hird_protocol::attach::TailnetTransport) -> String {
+    let host = if t.host.trim().is_empty() { t.node.as_str() } else { t.host.trim() };
+    match &t.wsl {
+        Some(w) => format!("{} on {host} · Tailscale", w.distro),
+        None => format!("{host} · Tailscale"),
+    }
+}
+
 /// The Targets page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TargetsView {
@@ -187,6 +219,8 @@ pub struct TargetsView {
     pub ssh: Vec<SshRow>,
     /// WSL connections.
     pub wsl: Vec<WslRow>,
+    /// Machines reached over Tailscale.
+    pub tailnet: Vec<TailnetRow>,
 }
 
 /// The one-line legend under the SSH list.
@@ -330,18 +364,40 @@ fn windows_row(t: &TargetRecord) -> Option<WindowsRow> {
     })
 }
 
+fn tailnet_row(t: &TargetRecord) -> Option<TailnetRow> {
+    let TargetTransport::Tailnet(n) = &t.entry.transport else { return None };
+    let (daemon, update) = daemon_line(t);
+    let mut actions = Vec::new();
+    if t.entry.enabled && !t.connected() && t.entry.state.status != ConnectionStatus::Connecting {
+        actions.push(TargetAction::Retry);
+    }
+    actions.extend(update);
+    Some(TailnetRow {
+        id: t.entry.id.clone(),
+        name: t.entry.name.to_string(),
+        address: tailnet_address(n),
+        mark: mark_of(t),
+        line: state_line(t),
+        daemon,
+        enabled: t.entry.enabled,
+        actions,
+    })
+}
+
 /// The Targets page.
 pub fn targets_view(state: &AppState) -> TargetsView {
     let mut local = None;
     let mut windows = Vec::new();
     let mut ssh = Vec::new();
     let mut wsl = Vec::new();
+    let mut tailnet = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for t in &state.targets {
         match &t.entry.transport {
             TargetTransport::Local(_) if local.is_none() => local = Some((t.entry.id.clone(), t.entry.enabled)),
             TargetTransport::Ssh(_) => ssh.extend(ssh_row(t, state.ssh_records.get(&t.entry.id))),
             TargetTransport::WindowsInterop(_) => windows.extend(windows_row(t)),
+            TargetTransport::Tailnet(_) => tailnet.extend(tailnet_row(t)),
             TargetTransport::Wsl(w) => {
                 let second = !seen.insert(w.distro.clone());
                 wsl.push(WslRow {
@@ -356,7 +412,7 @@ pub fn targets_view(state: &AppState) -> TargetsView {
             _ => {}
         }
     }
-    TargetsView { local, windows, ssh, wsl }
+    TargetsView { local, windows, ssh, wsl, tailnet }
 }
 
 // ── WSL: the installed distros ──────────────────────────────────────────────────────────
@@ -983,6 +1039,31 @@ mod tests {
 
     fn daemon(build: &str, older: bool, can_update: bool) -> serde_json::Value {
         json!({ "build": build, "older": older, "canUpdate": can_update, "schemaHashMatches": true })
+    }
+
+    #[test]
+    fn tailnet_targets_are_listed_by_host_and_distro_with_their_state() {
+        let mut s = AppState::new();
+        let entry = |id: &str, name: &str, transport: serde_json::Value, state: serde_json::Value| -> TargetEntry {
+            serde_json::from_value(json!({ "id": id, "name": name, "transport": transport, "enabled": true, "state": state })).unwrap()
+        };
+        s.set_targets(vec![
+            entry("t1", "box", json!({ "kind": "tailnet", "node": "nBox", "host": "box.tail0.ts.net" }), json!({ "status": "connected" })),
+            entry(
+                "t2",
+                "Ubuntu on box",
+                json!({ "kind": "tailnet", "node": "nBox", "host": "box.tail0.ts.net", "wsl": { "distro": "Ubuntu" } }),
+                json!({ "status": "offline", "detail": "box.tail0.ts.net is offline on the tailnet" }),
+            ),
+        ]);
+        let v = targets_view(&s);
+        assert!(v.ssh.is_empty() && v.wsl.is_empty() && v.windows.is_empty(), "tailnet targets are their own group");
+        let rows: Vec<_> = v.tailnet.iter().map(|r| (r.address.as_str(), r.line.as_str(), r.actions.clone())).collect();
+        assert_eq!(rows, [
+            ("box.tail0.ts.net · Tailscale", "Ready", vec![]),
+            ("Ubuntu on box.tail0.ts.net · Tailscale", "Offline · box.tail0.ts.net is offline on the tailnet", vec![TargetAction::Retry]),
+        ]);
+        assert_eq!(s.targets[0].transport_word(), Some("Tailscale"));
     }
 
     #[test]

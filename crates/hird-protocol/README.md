@@ -43,7 +43,7 @@ network for `npx`).
 | `dialect` | `PROTOCOL_VERSION`, `SUPPORTED`, `ProtocolRange`, `AgreedProtocol`, `negotiate`, `confirm`, `Negotiated { peer_is_older, local_is_older, answer, diagnostic_label }`, `NegotiationError { older_side, message, to_error_object }`, `describe_unsupported`, `Dialect` (steps), `CURRENT`, `select`, `FeatureSet`, `Inbound`, `PeerRequest` |
 | `session` | `ClientSession { new, request::<M>, request_value, notify::<N>, respond, decode::<M>, open_stream, send_data, poll_transmit, on_written, receive, fold_capabilities }`, `SessionEvent { Ready, NegotiationFailed, Response, Notification, PeerRequest, Data, OrphanError }` |
 | `flows` | `StartThread` → `start_thread` / `finish_start_thread`; `OpenThread` → `OpenThreadFlow { start, on_response }` → `Opened { subscribed, snapshot }`; `read_older_page`, `finish_page` |
-| `attach` | `names::*` (`hub/hello`, `hub/shutdown`, `hub/targets/*`, `hub/target/state`, `hub/request`, `hub/notification`), `HelloParams/Result`, `TargetEntry`, `TargetTransport` (`local`/`ssh`/`wsl`), `ConnectionState`, `RoutedRequest`, `RoutedNotification` |
+| `attach` | `names::*` (`hub/hello`, `hub/shutdown`, `hub/targets/*`, `hub/target/state`, `hub/request`, `hub/notification`), `HelloParams/Result`, `TargetEntry`, `TargetTransport` (`local`/`ssh`/`wsl`/`windowsInterop`/`tailnet`), `ConnectionState`, `RoutedRequest`, `RoutedNotification` |
 | `codegen` | `current_schema`, `SCHEMA_HASH_V1`, `schema_hash`, `generated_files`, `stale_files`, `compat::check` |
 
 ## Rules this crate enforces

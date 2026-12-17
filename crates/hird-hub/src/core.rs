@@ -2724,6 +2724,12 @@ impl Core {
                 let record = self.settings.ssh.iter().find(|e| crate::ssh::Ident::from_params(&e.conn) == ident).map(|e| &e.record);
                 Ok(ssh.connector(s, record))
             }
+            // Tailnet targets: the hub's own connector, which asks its Tailscale where the
+            // machine is on every attempt.
+            (attach::TargetTransport::Tailnet(n), _) => match &self.cfg.tailnet_targets {
+                Some(defaults) => Ok(defaults.connector(n, self.cfg.tailnet.clone())),
+                None => self.cfg.connectors.connector(&t.def),
+            },
             _ => self.cfg.connectors.connector(&t.def),
         };
         match made {

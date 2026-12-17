@@ -278,6 +278,14 @@ A WSL hub can reach its PC's Windows `hirdd` through Windows interop. The attach
 represents this target transport as `{ kind: "windowsInterop", exe }`, where `exe` is the
 WSL-side path of the installed Windows HIRD executable.
 
+A machine on the user's tailnet is the target transport `{ kind: "tailnet", node, host, wsl? }`
+([tailnet-transport](decisions/tailnet-transport.md)): `node` is the machine's Tailscale stable
+node id (`ID` in `tailscale status --json`), which the hub resolves to its current addresses on
+every connection; `host` is its MagicDNS name, for display only; `wsl: { distro, user? }`, when
+present, makes the target that distro on the machine. `hub/targets/add` and
+`hub/targets/update` accept it like any other transport. How the hub reaches it is in
+[02](02-architecture.md#tailnet).
+
 [Hub transfer](15-hub-transfer.md#how-it-works-p409)
 
 ### Terminal

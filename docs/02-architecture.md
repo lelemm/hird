@@ -464,6 +464,7 @@ never opens a connection of its own.
 | Local (Linux hub) | `sh -c <stage 0>` | The shell replaces itself with `hirdd connect` using the same installs as SSH. |
 | SSH | `ssh -T … -- <host> <one-line stage 0 loader>` | One SSH session, one exec channel, no PTY, no connection sharing. |
 | WSL | `wsl.exe -d <distro> [-u <user>] --exec <bootstrap>` | One `wsl.exe` per enabled WSL connection. |
+| Tailnet | No child: one TCP connection over Tailscale to the machine's `hirdd` on port 47381 | A header, an answer, then stage 0 or the protocol ([Tailnet](#tailnet)). |
 
 For [full-text search](05-threads.md#full-text-search-proposed-p631), the hub multiplexes
 one `search/text` request on each selected connection advertising `textSearch`. It sends
@@ -473,8 +474,8 @@ id, without loading transcripts.
 
 ### What a target is
 
-A target is **a user on a machine**: `local`, *user@host:port* over SSH, or *user in a distro*
-on WSL. `hirdd` runs as that user, sees that user's harness sign-ins and conversations, and
+A target is **a user on a machine**: `local`, *user@host:port* over SSH, *user in a distro*
+on WSL, or a machine (or a distro on it) of the user's tailnet. `hirdd` runs as that user, sees that user's harness sign-ins and conversations, and
 keeps its state in that user's home directory.
 
 So two connections to the same machine as different users are two targets, each with its own
@@ -740,6 +741,44 @@ Because merely running `wsl.exe -d <distro>` boots a distro, the automatic recon
 not apply to WSL as it does to SSH: HIRD first checks the distro's state with
 `wsl.exe -l -v`, which does not start anything, and reconnects by itself only when the distro
 is already running.
+
+### Tailnet
+
+Machines on the user's own tailnet are reached over Tailscale, not SSH
+([tailnet-transport](decisions/tailnet-transport.md)). The target's transport is
+`{"kind":"tailnet","node":"<stable node id>","host":"<MagicDNS name>"}`, with
+`"wsl":{"distro":…,"user":…}` for a WSL distro on that machine (a Windows PC), which is reached
+through the PC's own listener.
+
+The hub builds the connector itself (`hird_transport::tailnet::TailnetConnector`, from
+`HubConfig::tailnet_targets`), as it does for SSH. On every attempt:
+
+1. **Where is the machine.** The hub asks its Tailscale (`tailscale status --json`, through
+   the `Tailnet` trait) for the peer whose `ID` is `node`. A peer that is not `Online` is not
+   dialled: the target is shown offline with *‹host› is offline on the tailnet*, and the
+   supervisor tries again with its usual backoff. There is no SSH fallback. `host` is only
+   for display.
+2. **Dial.** It connects to each of the machine's Tailscale addresses in turn on port 47381
+   (20 s each), with the same TCP keepalive as an attach over Tailscale. The listener asks
+   `tailscale whois` who is connecting before reading a byte; the hub sends no credential.
+3. **Header.** One line of JSON, at most 16 KiB:
+   `{"target":"host"|{"wsl":{"distro":"Ubuntu","user":null}},"env":{"HIRD_…":"…"},"stage0Bytes":<n>}`.
+   `env` carries only `HIRD_[A-Z0-9_]+` names with values free of line breaks and single
+   quotes (the rule of the SSH remote command); `stage0Bytes` is the length of the stage 0
+   program.
+4. **Answer.** One line of JSON within 15 s, at most 16 KiB.
+   `{"ok":true,"os":…,"stage0":true|false}` goes on. `{"error":{"code","message","hubs"}}`
+   (`notOwner`, `notSetUp`, `badRequest`, `unavailable`) fails the attempt with the listener's
+   own sentence, and `notOwner` names the hubs the machine serves.
+5. **Stage 0 or not.** With `"stage0":true` the listener runs `sh -c 'eval "$(dd bs=1
+   count=<n> 2>/dev/null)"' hird-stage0 'HIRD_…=…'…` as argv, with no shell in between (for a
+   WSL target behind `wsl.exe -d <distro> [-u <user>] --`), and bridges the connection to it.
+   The hub then does exactly what the SSH connector does: it writes the program first and runs
+   [stage 0](#stage-0) to the hand-over. With `"stage0":false` (a native Windows machine) the
+   listener already runs its installed `hirdd connect`, and the connection is the protocol
+   stream at once.
+
+The TCP connection is the target's one connection: no child, no second channel.
 
 ### Paths
 

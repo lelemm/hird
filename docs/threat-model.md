@@ -186,6 +186,13 @@ A change that breaks one is a finding unless the same change adds a decision tha
   distro. The listener then runs `wsl.exe` for that distro and nothing else the header names.
   `hubs.json` changes only through the add session, an approved join, or an operation from a
   hub it already lists.
+- **The hub's side of a tailnet target** (`hird_transport::tailnet`). The hub dials only the
+  addresses its own Tailscale reports for the target's stable node id, and never a machine
+  Tailscale says is offline; `host` is never dialled. It sends no credential. Its header carries
+  only `HIRD_[A-Z0-9_]+` variables whose values have no line break or single quote, at most
+  16 KiB. It reads at most 16 KiB of answer, within 15 s, before anything else, and a refusal
+  fails the attempt with the listener's sentence; nothing is retried outside the supervisor's
+  backoff.
 - **Join requests (tailnet-transport).** The hub's Tailscale listener also accepts a knock: one
   join request from a same-login node, answered with that request's state only. The knock grants
   no attach method. It creates a request that is journaled and waits for the user. Nothing

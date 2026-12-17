@@ -170,6 +170,67 @@ pub trait Tailnet: Send + Sync {
     fn machines(&self) -> BoxFuture<'static, Result<Vec<TailnetPeer>, String>> {
         Box::pin(async { Ok(Vec::new()) })
     }
+    /// Where the machine with this stable node id is now (`ID` of a peer, or of this host,
+    /// in `tailscale status --json`): [`parse_node`]. An error is a sentence for the user. A
+    /// tailnet that cannot tell knows no machine.
+    fn node(&self, id: &str) -> BoxFuture<'static, Result<NodeStatus, String>> {
+        let id = id.to_owned();
+        Box::pin(async move { Err(format!("Tailscale does not know the machine {id}.")) })
+    }
+}
+
+/// A machine of the tailnet, found by its stable node id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeStatus {
+    /// Tailscale says it is online (this host always is).
+    pub online: bool,
+    /// Its Tailscale addresses, in Tailscale's order.
+    pub addresses: Vec<IpAddr>,
+}
+
+/// `tailscale status --json` → the node whose `ID` is `id`: a peer, or this host. Tailscale
+/// must be running here; a node it does not list is an error.
+pub fn parse_node(status: &Value, id: &str) -> Result<NodeStatus, String> {
+    parse_status(status)?;
+    let addresses = |node: &Value| -> Vec<IpAddr> {
+        node.get("TailscaleIPs").and_then(Value::as_array).map(|ips| ips.iter().filter_map(Value::as_str).filter_map(|ip| ip.parse().ok()).collect()).unwrap_or_default()
+    };
+    if let Some(me) = status.get("Self").filter(|me| me.get("ID").and_then(Value::as_str) == Some(id)) {
+        return Ok(NodeStatus { online: true, addresses: addresses(me) });
+    }
+    let peer = status
+        .get("Peer")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|peers| peers.values())
+        .find(|p| p.get("ID").and_then(Value::as_str) == Some(id))
+        .ok_or_else(|| "The machine is no longer on this tailnet.".to_owned())?;
+    Ok(NodeStatus { online: peer.get("Online").and_then(Value::as_bool) == Some(true), addresses: addresses(peer) })
+}
+
+/// Resolves a tailnet target's node to its addresses for [`hird_transport::TailnetConnector`],
+/// on every connection attempt.
+pub(crate) struct NodeAddresses {
+    pub(crate) tailnet: Arc<dyn Tailnet>,
+    pub(crate) node: String,
+    pub(crate) host: String,
+}
+
+impl hird_transport::NodeResolver for NodeAddresses {
+    fn addresses(&self) -> BoxFuture<'static, Result<Vec<IpAddr>, String>> {
+        let ask = self.tailnet.node(&self.node);
+        let host = self.host.clone();
+        Box::pin(async move {
+            let node = ask.await.map_err(|e| format!("{host}: {e}"))?;
+            if !node.online {
+                return Err(format!("{host} is offline on the tailnet"));
+            }
+            if node.addresses.is_empty() {
+                return Err(format!("{host}: Tailscale gives the machine no address"));
+            }
+            Ok(node.addresses)
+        })
+    }
 }
 
 /// Another machine of this host's Tailscale login (P632). Tailscale only lists it: being on
@@ -285,6 +346,12 @@ impl Tailnet for TailscaleCli {
     fn machines(&self) -> BoxFuture<'static, Result<Vec<TailnetPeer>, String>> {
         let run = self.run(vec!["status".into(), "--json".into()]);
         Box::pin(async move { parse_machines(&run.await?) })
+    }
+
+    fn node(&self, id: &str) -> BoxFuture<'static, Result<NodeStatus, String>> {
+        let run = self.run(vec!["status".into(), "--json".into()]);
+        let id = id.to_owned();
+        Box::pin(async move { parse_node(&run.await?, &id) })
     }
 }
 
@@ -727,6 +794,45 @@ mod tests {
                 "i": peer("alias", "linux", 3, true, "100.64.0.10"),
             }
         })
+    }
+
+    #[test]
+    fn a_node_is_found_by_its_stable_id_with_its_addresses_and_whether_it_is_online() {
+        let mut status = tailnet_status();
+        status["Peer"]["b"]["ID"] = json!("nLaptop11CNTRL");
+        status["Peer"]["c"]["ID"] = json!("nAsleep11CNTRL");
+        status["Self"]["ID"] = json!("nSelf11CNTRL");
+        let laptop = parse_node(&status, "nLaptop11CNTRL").unwrap();
+        assert!(laptop.online);
+        assert_eq!(laptop.addresses, vec!["100.64.0.3".parse::<IpAddr>().unwrap(), "fd7a:115c:a1e0::1".parse().unwrap()]);
+        assert!(!parse_node(&status, "nAsleep11CNTRL").unwrap().online);
+        assert_eq!(parse_node(&status, "nSelf11CNTRL").unwrap().addresses, vec!["100.64.0.1".parse::<IpAddr>().unwrap()]);
+        assert!(parse_node(&status, "nGone11CNTRL").unwrap_err().contains("no longer on this tailnet"));
+        status["BackendState"] = json!("Stopped");
+        assert!(parse_node(&status, "nLaptop11CNTRL").is_err(), "Tailscale must run here");
+    }
+
+    #[tokio::test]
+    async fn an_offline_node_resolves_to_a_sentence_naming_the_host() {
+        use hird_transport::NodeResolver;
+        struct One(NodeStatus);
+        impl Tailnet for One {
+            fn this_node(&self) -> BoxFuture<'static, Result<ThisNode, String>> {
+                Box::pin(async { Err("unused".into()) })
+            }
+            fn login_of(&self, _: IpAddr) -> BoxFuture<'static, Result<String, String>> {
+                Box::pin(async { Err("unused".into()) })
+            }
+            fn node(&self, _: &str) -> BoxFuture<'static, Result<NodeStatus, String>> {
+                let n = self.0.clone();
+                Box::pin(async move { Ok(n) })
+            }
+        }
+        let at = |online, addresses: Vec<IpAddr>| NodeAddresses { tailnet: Arc::new(One(NodeStatus { online, addresses })), node: "n1".into(), host: "box.tail0.ts.net".into() };
+        let ip: IpAddr = "100.64.0.2".parse().unwrap();
+        assert_eq!(at(true, vec![ip]).addresses().await.unwrap(), vec![ip]);
+        assert_eq!(at(false, vec![ip]).addresses().await.unwrap_err(), "box.tail0.ts.net is offline on the tailnet");
+        assert!(at(true, vec![]).addresses().await.is_err());
     }
 
     #[test]
