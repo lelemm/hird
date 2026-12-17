@@ -149,6 +149,7 @@ pub(super) fn build_start(_: &Dialect, command: &StartThread) -> Result<Value, D
         fast: command.fast,
         ultrafast: command.ultrafast,
         plan_mode: None,
+        peers: None,
         input: command.input.clone(),
     };
     encode("thread/start", &params)

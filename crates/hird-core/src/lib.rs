@@ -61,6 +61,7 @@ pub mod message;
 pub mod mode_confirm;
 pub mod moving;
 pub mod mute;
+pub mod orchestrate;
 pub mod ongoing;
 pub mod pane_view;
 pub mod target_browser;

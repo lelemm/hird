@@ -1433,6 +1433,17 @@ back, or a contact answering, is not an agent striking out on its own.
 The toggle belongs to the **root** of an orchestration, the thread a person started. Workers
 have no toggle of their own: they act under their root's answer and its budget.
 
+### Orchestrating existing threads
+
+**Orchestrate these agents (N)…**, in the sidebar selection's menu
+([orchestrate-selection](decisions/orchestrate-selection.md), Proposed), opens a new-thread
+draft whose composer holds an editable brief naming each selected thread by its exact address,
+with its title, machine, folder and branch. The user chooses the harness and the rest as for
+any new thread. The draft's `thread/start` carries the addresses as `peers`: `hirdd` records
+them as the new thread's contacts (**In contact with**), both ways for threads on its own
+target. They never become its workers — nothing leaves the sidebar, no `spawnedBy` changes,
+and the orchestrator's messages to them are input from another agent, not the user's (P442).
+
 ### Who may do what
 
 - An agent acts only as itself ([identity](#identity-cannot-be-forged)).
@@ -1452,6 +1463,7 @@ item kinds, no version bump.
 | `toolCall.agentCall` | A tool call that is communication with another agent, read by `hirdd` ([below](#agent-calls-in-the-transcript)). |
 | Item kinds `meshSent`, `meshReceived`, `meshSpawn`, `meshWait` | What agents did with the mesh, in the transcript ([07 UI](07-ui.md#agents-in-the-thread-view)). |
 | `ThreadSummary.spawned_by`, `children`, `peers` | Relationships, for the sub-thread sidebar. |
+| `thread/start` `peers` | The threads a new thread is started to orchestrate, recorded at once as its contacts ([above](#orchestrating-existing-threads)). |
 | `mesh/relay` (target → hub), `mesh/deliver` (hub → target), each acknowledged | Cross-target delivery. See [03](03-protocol.md#messages). |
 | `mesh/settleThread` (target → hub) | Store the caller’s hub-owned settlement flag (thread ID stamped by the daemon, operation ID deduplicated). The hub acknowledges only after persistence; an off-screen thread remains unseen until read. |
 | `mesh/query` | A tool call that needs another target (`list_threads`, `spawn_thread`, `read_thread` there), routed through the hub and answered. |

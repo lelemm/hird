@@ -2374,7 +2374,7 @@ pub(crate) fn mark_tip(ui: &egui::Ui, state: &hird_core::state::AppState, key: &
 }
 
 /// The selection's menu (D138), opened by right-clicking one of its rows (or its `⋯`, or
-/// Shift+F10): Archive selected (N)…, Mute selected (N)…, Unmute selected when any is muted,
+/// Shift+F10): Orchestrate these agents (N)…, Archive selected (N)…, Mute selected (N)…, Unmute selected when any is muted,
 /// Move selected (N)…, Clear selection.
 fn selection_menu(ui: &egui::Ui, app: &mut HirdApp, key: &hird_core::ThreadKey, resp: &egui::Response, now: i64, actions: &mut Vec<Action>) {
     let shift_f10 = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
@@ -2392,6 +2392,7 @@ fn selection_menu(ui: &egui::Ui, app: &mut HirdApp, key: &hird_core::ThreadKey, 
     let n = keys.len();
     let any_muted = keys.iter().any(|k| app.client.state.is_muted(k, now));
     let mut items = Vec::new();
+    items.push((MenuRow::new(format!("Orchestrate these agents ({n})…")).id("bulk.orchestrate"), Action::Orchestrate(keys.clone())));
     if can_manage_orphans(app, &keys) {
         let delete = MenuRow { danger: true, ..MenuRow::new(format!("Delete selected ({n})…")).id("bulk.delete") };
         items.push((delete, Action::OpenBulkDelete(keys.clone())));

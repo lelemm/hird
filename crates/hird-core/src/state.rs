@@ -215,6 +215,9 @@ pub struct NewThreadDraft {
     /// A schedule draft (P627): the *when* and run mode in front of the sentence; its primary
     /// button saves the schedule instead of starting a thread.
     pub schedule: Option<crate::schedules::ScheduleForm>,
+    /// The threads this one is started to orchestrate (**Orchestrate these agents**): sent as
+    /// `thread/start`'s `peers`, so they are its contacts from the start.
+    pub peers: Vec<hird_protocol::Address>,
 }
 
 /// Selections for the next message of a started thread (sent as overrides on `turn/start`).

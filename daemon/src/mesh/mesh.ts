@@ -2160,6 +2160,26 @@ export class Mesh implements CoreMeshHooks {
     this.budgetChanged(key);
   }
 
+  /**
+   * The user started `rt` with **Orchestrate these agents**: the threads they picked become its
+   * contacts (`peers`, "In contact with") at once, on both sides where the other thread is on
+   * this target. Never workers: no `spawnedBy` changes, so nobody gains authority (P442). An
+   * address that is malformed or names `rt` itself is skipped.
+   */
+  async startPeers(rt: ThreadRuntime, peers: string[]): Promise<void> {
+    const self = this.addressOf(rt.id);
+    const picked = [...new Set(peers.filter((p) => this.split(p) !== null).map((p) => this.normalise(p)))].filter((p) => p !== self);
+    if (picked.length === 0) return;
+    await this.store.edit(draft => {
+      for (const peer of picked) this.relate(draft, self, peer);
+    });
+    this.core.updateIndex(rt);
+    for (const peer of picked) {
+      const local = this.localOf(peer);
+      if (local) this.core.updateIndex(local);
+    }
+  }
+
   private count(draft: MeshEdit, root: Address, field: "agentTurns" | "threadsSpawned"): void {
     const key = this.normalise(root);
     if (this.isLocalAddress(key)) {

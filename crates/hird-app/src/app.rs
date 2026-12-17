@@ -996,6 +996,8 @@ pub(crate) enum Action {
     BulkArchive(Vec<ThreadKey>),
     /// Open the Mute dialog once for several threads (D138).
     OpenBulkMute(Vec<ThreadKey>),
+    /// A new thread to orchestrate these (docs/10-agent-mesh.md#orchestrating-existing-threads).
+    Orchestrate(Vec<ThreadKey>),
     /// Mute several threads until a moment (`None`: no end), in one `hub/view/setMany`.
     MuteMany(Vec<ThreadKey>, Option<i64>),
     /// Unmute several threads, in one `hub/view/setMany`.
@@ -3024,6 +3026,12 @@ impl HirdApp {
                 Action::ClearSelection => {
                     self.ui.list_sel.clear();
                     self.ui.menu = None;
+                }
+                Action::Orchestrate(keys) => {
+                    self.ui.menu = None;
+                    if self.client.orchestrate(&keys).is_some() {
+                        self.ui.list_sel.clear();
+                    }
                 }
                 Action::OpenMove(keys, dest) => {
                     let mut d = hird_core::moving::MoveDialog::new(&self.client.state, &keys);

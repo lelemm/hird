@@ -287,6 +287,27 @@ test("a message to an idle thread starts a turn with it, marked as from an agent
   }
 });
 
+test("a thread started to orchestrate others has them as contacts at once, never as workers", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const a = await idleThread(d, c);
+    const b = await idleThread(d, c);
+    const { threadId: o } = await startThread(c, "/fake say orchestrating", { agents: "allow", peers: [addressOf(d, a), b, "not an address", "elsewhere/t_remote"] });
+    await untilIdle(d, o);
+    const tm = d.mesh.store.peekThread(o)!;
+    assert.deepEqual([...tm.peers].sort(), [addressOf(d, a), addressOf(d, b), "elsewhere/t_remote"].sort());
+    assert.deepEqual(tm.children, []);
+    for (const peer of [a, b]) {
+      assert.deepEqual(d.mesh.store.peekThread(peer)!.peers, [addressOf(d, o)], "related both ways on this target");
+      assert.equal(d.mesh.store.peekThread(peer)!.spawnedBy, undefined, "no authority is given");
+    }
+    assert.equal(d.core.summaryOf(d.core.thread(o)!).peers, 3);
+    await assert.rejects(startThread(c, "/fake say too many", { peers: Array.from({ length: 65 }, (_, i) => `x/t_${i}`) }), /peers/);
+  } finally {
+    await done();
+  }
+});
+
 test("a mesh send refuses before storing if its sender projection cannot be admitted", async (t) => {
   const home = tmpHome("mesh-admission-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
