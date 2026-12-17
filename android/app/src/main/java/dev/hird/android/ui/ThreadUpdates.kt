@@ -36,7 +36,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import dev.hird.android.core.HirdRuntime
 import dev.hird.android.core.HubRuntime
 import dev.hird.android.core.flag
@@ -91,12 +90,12 @@ fun UpdatesButton(enabled: Boolean) {
             .padding(horizontal = metrics.s),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(YIcon.Updates, if (count > 0) c.text else c.muted, size = 18.dp)
+        Icon(YIcon.Updates, if (count > 0) c.text else c.muted, size = metrics.actionIcon)
         Spacer(Modifier.width(metrics.xs))
         T("Updates", type.ui, if (count > 0) c.text else c.muted, maxLines = 1)
         if (count > 0) {
             Spacer(Modifier.width(metrics.xs))
-            Box(Modifier.clip(RoundedCornerShape(50)).background(c.unread).padding(horizontal = 6.dp, vertical = 1.dp)) {
+            Box(Modifier.clip(RoundedCornerShape(50)).background(c.unread).padding(horizontal = metrics.badgePadX, vertical = metrics.badgePadY)) {
                 T(count.toString(), type.small, c.onAccent, maxLines = 1, weight = FontWeight.Bold)
             }
         }
@@ -144,10 +143,10 @@ fun ThreadUpdatesScreen(onClose: () -> Unit, onOpen: (HubRuntime, String, String
                 modifier = Modifier.semantics { contentDescription = "$remaining updates left" })
             IconButton(YIcon.Back, "Previous update", enabled = index > 0) { index = (index - 1).coerceAtLeast(0) }
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
+        Box(Modifier.fillMaxWidth().height(metrics.rule).background(c.rule))
         if (card == null) {
             Column(Modifier.fillMaxWidth().weight(1f).padding(metrics.panelInset), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(YIcon.Check, c.success, size = 32.dp)
+                Icon(YIcon.Check, c.success, size = metrics.xxl)
                 Spacer(Modifier.height(metrics.m))
                 T("You're all caught up", type.title, c.text)
                 Spacer(Modifier.height(metrics.xs))
@@ -164,7 +163,7 @@ fun ThreadUpdatesScreen(onClose: () -> Unit, onOpen: (HubRuntime, String, String
                 UpdateCardView(card, liveById[card.id]?.item?.get("unseen").flag(), Modifier.fillMaxSize(), onOpen)
             }
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
+        Box(Modifier.fillMaxWidth().height(metrics.rule).background(c.rule))
         Row(Modifier.fillMaxWidth().padding(horizontal = metrics.panelInset, vertical = metrics.s), verticalAlignment = Alignment.CenterVertically) {
             TextAction("Keep unread", onClick = { index += 1 })
             Spacer(Modifier.weight(1f))
@@ -199,7 +198,7 @@ private fun UpdateCardView(card: UpdateCard, unread: Boolean, modifier: Modifier
     val skew = card.hub.store.view("threadUpdates")["clockSkew"].long ?: 0L
     Column(modifier.background(c.canvas).verticalScroll(rememberScrollState()).padding(metrics.panelInset)) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(metrics.cardRadius)).background(c.card)
-            .border(1.dp, c.rule, RoundedCornerShape(metrics.cardRadius)).padding(metrics.l)) {
+            .border(metrics.rule, c.rule, RoundedCornerShape(metrics.cardRadius)).padding(metrics.l)) {
             // The thread: its state, title, and where it is.
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StateMark(item["tone"].text)
@@ -207,7 +206,7 @@ private fun UpdateCardView(card: UpdateCard, unread: Boolean, modifier: Modifier
                 T(item["status"].str, type.small, c.tone(item["tone"].text, c.muted), maxLines = 1)
                 if (unread) {
                     Spacer(Modifier.width(metrics.s))
-                    Box(Modifier.clip(RoundedCornerShape(50)).background(c.unread).padding(horizontal = 6.dp, vertical = 1.dp)) {
+                    Box(Modifier.clip(RoundedCornerShape(50)).background(c.unread).padding(horizontal = metrics.badgePadX, vertical = metrics.badgePadY)) {
                         T("Unread", type.small, c.onAccent, maxLines = 1)
                     }
                 }
@@ -225,7 +224,7 @@ private fun UpdateCardView(card: UpdateCard, unread: Boolean, modifier: Modifier
             if (who.isNotEmpty()) T(who, type.small, c.muted, maxLines = 2)
 
             Spacer(Modifier.height(metrics.m))
-            Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
+            Box(Modifier.fillMaxWidth().height(metrics.rule).background(c.rule))
             Spacer(Modifier.height(metrics.m))
             // The agent's gist of its turn: the five W's it gave, in order.
             if (gist != null) {
@@ -286,7 +285,7 @@ private fun GistLine(label: String, value: String) {
     val type = LocalType.current
     val metrics = LocalMetrics.current
     Row(Modifier.fillMaxWidth().padding(vertical = metrics.xs)) {
-        T(label, type.small, c.muted, weight = FontWeight.Bold, maxLines = 1, modifier = Modifier.width(64.dp))
+        T(label, type.small, c.muted, weight = FontWeight.Bold, maxLines = 1, modifier = Modifier.width(metrics.updatesLabel))
         T(value, type.ui, c.text, modifier = Modifier.weight(1f))
     }
 }
@@ -297,7 +296,7 @@ private fun QuestionCard(kind: String, text: String, actions: @Composable () -> 
     val type = LocalType.current
     val metrics = LocalMetrics.current
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(metrics.cardRadius)).background(c.raised)
-        .border(1.dp, c.rule, RoundedCornerShape(metrics.cardRadius)).padding(metrics.m)) {
+        .border(metrics.rule, c.rule, RoundedCornerShape(metrics.cardRadius)).padding(metrics.m)) {
         T(kind, type.small, c.muted, weight = FontWeight.Bold, maxLines = 1)
         Spacer(Modifier.height(metrics.xs))
         T(text, type.ui, c.text)
