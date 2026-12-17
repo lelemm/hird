@@ -2464,8 +2464,9 @@ impl HirdApp {
     }
 
     /// A draft that has not chosen an instance takes the one it shows (the first ready one not
-    /// at its rate limit) before a setting that belongs to that harness — effort, mode, speed,
-    /// Plan — is set, so a later limit cannot move those settings to another harness.
+    /// at its rate limit) — when it is drawn, and before a setting that belongs to that harness
+    /// (effort, mode, speed, Plan) is set — so images, skills, Plan and Send all read the same
+    /// instance and a later limit cannot move the draft's settings to another harness.
     pub(crate) fn pin_draft_instance(&mut self, id: u64) {
         let now = self.now();
         let state = &self.client.state;

@@ -16,7 +16,8 @@ every ready one, is at its limit.
   provider kind (invariant 4). An older hub sends none: nothing is blocked.
 - An instance the user chose is never swapped silently: at its limit the row keeps it and
   Send is refused with the reason until another is picked. Only the default skips limited
-  instances; a draft takes the default as its own once a harness-specific setting (effort,
-  mode, speed, Plan) is set, so those settings never move to another harness.
+  instances; a draft takes the default as its own as soon as it is drawn (and before any
+  harness-specific setting), so its settings, images, skills and Plan never move to another
+  harness.
 - A schedule draft is not blocked: it runs later, when the limit may have reset.
 - Open threads keep working as before; this only affects choosing where a new one starts.

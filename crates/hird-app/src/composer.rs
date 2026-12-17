@@ -2094,6 +2094,9 @@ fn terminal_control(ui: &mut egui::Ui, app: &mut HirdApp, target: &Target) {
 pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_right: f32, caption_height: f32, actions: &mut Vec<Action>) {
     use hird_core::design::{radius, shell as dshell, space, text as tx};
     let p = app.p;
+    // The instance the draft shows is its own from now on: images, skills, Plan and Send all
+    // read it, and a later rate limit cannot move it (`new-thread-rate-limit`).
+    app.pin_draft_instance(id);
     let Some(d) = app.client.state.new_threads.iter().find(|d| d.id == id).cloned() else { return };
     let target_name = d.target.as_ref().map(|target| app.client.state.target_name(target));
     let preferred = app.ui.chat_width;
