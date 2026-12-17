@@ -7582,7 +7582,7 @@ export interface TailnetEnrollResult {
    */
   listening: boolean;
   /**
-   * Anything still missing; empty when the hub can switch the target to `tailnet` at once.
+   * Anything still missing. The hub switches to `tailnet` when `listening`; these are warnings.
    */
   needs?: TailnetNeed[];
   /**
