@@ -41,7 +41,9 @@ it when Updates closes.
 strip, or **Updates** in the `⋯` menu of a narrow bar) opens the same feed as a dialog, from the
 same `threadUpdates` view, instead of marking everything read at once; the dialog's **Mark all
 as read** does what the envelope did. The desktop has one hub, so the cards keep the window's
-theme ([07](../07-ui.md)).
+theme. The window does not subscribe to the hub's request feed, so its waiting threads are those
+*Needs you* lists, and their requests are answered in the thread (**Answer** opens it at the
+pending card), not in place ([07](../07-ui.md)).
 
 ## Reasoning
 

@@ -3078,19 +3078,26 @@ fn shell_updates_walks_unread_threads_one_card_at_a_time() {
     click(&ctx, &mut app, hit(&ctx, "sidebar.bar.markRead").center(), PointerButton::Primary);
     settle(&ctx, &mut app);
     assert!(app.ui.updates.is_some());
-    // The first card (the most recent, users) is kept unread; the second (notes) is read.
-    click(&ctx, &mut app, hit(&ctx, "dialog.updates.action.keep").center(), PointerButton::Primary);
-    settle(&ctx, &mut app);
+    // Waiting threads come first, then the unread ones; Keep unread moves past every card
+    // until notes, which Mark as read clears — that thread only.
+    let current = |app: &HirdApp| app.ui.updates.as_ref().and_then(|s| s.current().cloned());
+    let mut kept = Vec::new();
+    while current(&app).is_some_and(|k| k != notes) {
+        kept.push(current(&app).unwrap());
+        click(&ctx, &mut app, hit(&ctx, "dialog.updates.action.keep").center(), PointerButton::Primary);
+        settle(&ctx, &mut app);
+    }
+    assert_eq!(current(&app), Some(notes.clone()), "notes has a card");
+    assert!(kept.contains(&users), "users came before it (more recent)");
     assert!(app.client.state.is_unseen(&users), "Keep unread leaves it unread");
     click(&ctx, &mut app, hit(&ctx, "dialog.updates.action.next").center(), PointerButton::Primary);
     settle(&ctx, &mut app);
     assert!(!app.client.state.is_unseen(&notes), "Mark as read clears that thread");
     assert!(app.client.state.is_unseen(&users), "and only that one");
-    // The end: all caught up, with Previous back to the card just read.
-    assert!(anchors::snapshot(&ctx).keys().all(|k| k != "dialog.updates.action.next"), "no card left");
+    // Previous steps back to the card just read.
     click(&ctx, &mut app, hit(&ctx, "dialog.updates.action.previous").center(), PointerButton::Primary);
     settle(&ctx, &mut app);
-    assert!(anchors::snapshot(&ctx).contains_key("dialog.updates.action.next"), "Previous finds the card read meanwhile");
+    assert_eq!(current(&app), Some(notes.clone()), "Previous finds the card read meanwhile");
     click(&ctx, &mut app, hit(&ctx, "dialog.updates.action.close").center(), PointerButton::Primary);
     settle(&ctx, &mut app);
     assert!(app.ui.updates.is_none(), "Close closes it");

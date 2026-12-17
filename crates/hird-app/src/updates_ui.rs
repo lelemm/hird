@@ -6,7 +6,9 @@
 //! only waiting), **Previous** steps back, and **Mark all as read** does what the envelope did.
 //!
 //! The cards come from the controller's `threadUpdates` view (the one Android draws), so both
-//! clients list the same threads with the same words.
+//! clients list the same threads with the same words. The window takes no request feed, so its
+//! waiting threads come from the attention map (`thread_updates::desktop_view`) and are answered
+//! in the thread (**Answer**); Allow once / Deny in place shows only when a feed is there.
 
 use std::collections::HashMap;
 
@@ -38,6 +40,14 @@ pub(crate) struct Session {
     error: Option<String>,
 }
 
+impl Session {
+    /// The thread of the card shown now, if any.
+    #[cfg(test)]
+    pub(crate) fn current(&self) -> Option<&ThreadKey> {
+        self.queue.get(self.index)
+    }
+}
+
 /// What a press inside a card asks for.
 enum Press {
     Open(ThreadKey),
@@ -47,7 +57,7 @@ enum Press {
 
 /// The live `threadUpdates` items, by thread, in the controller's order.
 fn live(app: &HirdApp) -> (Vec<(ThreadKey, Value)>, Option<u64>, i64) {
-    let view = crate::view_controller::thread_updates::view(app, &AttentionMap::compute(&app.client.state));
+    let view = crate::view_controller::thread_updates::desktop_view(app, &AttentionMap::compute(&app.client.state));
     let items = view["items"].as_array().into_iter().flatten()
         .filter_map(|i| Some((ThreadKey::from_address(&Address(i["id"].as_str()?.to_owned()))?, i.clone())))
         .collect();

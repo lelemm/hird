@@ -9,8 +9,28 @@ use std::collections::BTreeMap;
 
 /// The `threadUpdates` view: `items`, those waiting for the user first, then the most recent.
 pub(crate) fn view(app: &HirdApp, attention: &AttentionMap) -> Value {
+    build(app, attention, false)
+}
+
+/// The same view for the desktop's Updates dialog. The window does not subscribe to the hub's
+/// request feed (only the phone does), so without one the threads waiting for the user come
+/// from the attention map — what Needs you lists — each with one request that names why and
+/// carries no id: its card opens the thread at it (**Answer**) rather than answering in place.
+pub(crate) fn desktop_view(app: &HirdApp, attention: &AttentionMap) -> Value {
+    build(app, attention, true)
+}
+
+fn build(app: &HirdApp, attention: &AttentionMap, from_attention: bool) -> Value {
     let state = &app.client.state;
     let mut requests: BTreeMap<ThreadKey, Vec<Value>> = BTreeMap::new();
+    if from_attention && state.hub.request_feed.is_none() {
+        for (key, a) in &attention.own {
+            requests.entry(key.clone()).or_default().push(json!({
+                "requestId": null, "itemId": null, "kind": a.word(), "title": "Waiting for your answer in the thread.",
+                "decisions": false, "createdAt": null,
+            }));
+        }
+    }
     if let Some(feed) = &state.hub.request_feed {
         for i in feed.items.iter().filter(|i| !i.location.is_inbox()) {
             let key = ThreadKey::new(i.location.target.clone(), i.location.thread_id.clone());
@@ -65,6 +85,28 @@ pub(crate) fn view(app: &HirdApp, attention: &AttentionMap) -> Value {
 pub(super) fn mark_read(app: &HirdApp, payload: &Value) -> Option<Action> {
     let key = ThreadKey::from_address(&Address(string(payload, "threadId").to_owned()))?;
     app.client.state.is_unseen(&key).then(|| Action::MarkRead(vec![key]))
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_updates_list_threads_waiting_for_the_user_first_without_a_feed() {
+    let ctx = egui::Context::default();
+    let app = crate::app::tests::demo_app(&ctx);
+    assert!(app.client.state.hub.request_feed.is_none(), "the window never subscribes to the feed");
+    let attention = AttentionMap::compute(&app.client.state);
+    let waiting: Vec<String> = attention.own.keys().map(|k| k.address().0).collect();
+    assert!(!waiting.is_empty(), "the demo has threads that need the user");
+    let v = desktop_view(&app, &attention);
+    let items = v["items"].as_array().unwrap();
+    let first = &items[0];
+    assert!(waiting.contains(&first["id"].as_str().unwrap().to_owned()), "waiting threads come first");
+    let request = &first["requests"][0];
+    assert_eq!(request["decisions"], false, "answered in the thread, not in place");
+    assert!(request["requestId"].is_null());
+    assert!(!request["kind"].as_str().unwrap().is_empty(), "it says why");
+    // The phone's view keeps to the feed: no feed, no requests.
+    let phone = view(&app, &attention);
+    assert!(phone["items"].as_array().unwrap().iter().all(|i| i["requests"].as_array().unwrap().is_empty()));
 }
 
 #[cfg(test)]
