@@ -41,6 +41,11 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    /// A session whose first card is `key` (a screenshot scene).
+    pub(crate) fn starting_at(key: ThreadKey) -> Self {
+        Self { queue: vec![key], ..Self::default() }
+    }
+
     /// The thread of the card shown now, if any.
     #[cfg(test)]
     pub(crate) fn current(&self) -> Option<&ThreadKey> {
