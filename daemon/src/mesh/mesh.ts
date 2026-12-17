@@ -1769,6 +1769,11 @@ export class Mesh implements CoreMeshHooks {
             };
             const r = (await this.hubQuery(this.addressOf(rt.id), this.selfId(), { tool: "projectThreads", project: { identity }, filter, ...(provider ? { provider } : {}) })) as Partial<ProjectThreadsReply>;
             const threads = r.threads ?? [];
+            if ((r.targets ?? []).length === 0 && threads.length === 0 && !(typeof a.cursor === "string" && a.cursor)) {
+              // The hub's index does not know the project yet: search this machine rather than
+              // answer "no threads" for a place that was never searched.
+              throw new RpcError("internal_error", "its index does not know this project yet");
+            }
             await Promise.all(threads.map((th) => this.remember(th.peer, th.state)));
             const machines = (r.targets ?? []).length ? (r.targets ?? []).join(", ") : this.selfName();
             const where = `in project "${r.name ?? project.name}" on ${machines}`;
@@ -1780,7 +1785,7 @@ export class Mesh implements CoreMeshHooks {
           } catch (e) {
             if (!(e instanceof RpcError)) throw e;
             if (typeof a.cursor === "string" && a.cursor) throw e;
-            note = `\n(Only ${this.selfName()} was searched: the HIRD hub did not answer (${e.message}). Your project's threads on other machines were not searched.)`;
+            note = `\n(Only ${this.selfName()} was searched: the HIRD hub did not answer for it (${e.message}). Your project's threads on other machines were not searched.)`;
           }
         } else {
           note = `\n(Only ${this.selfName()} was searched: ${this.hub && !this.hub.isClosed ? "the HIRD hub cannot list a project across machines" : "the HIRD hub is not reachable"}. Your project's threads on other machines were not searched.)`;
@@ -2691,8 +2696,9 @@ export class Mesh implements CoreMeshHooks {
       return `Started ${this.labelOf(reply.thread.address)}.\nAddress: ${reply.thread.address}\n${reply.modeNote}\n${a.detached === true ? "It is detached: you will get a passive turn notice." : "Its final answer to this task will come back to you once, as a result: call wait to receive it."}`;
     }
     // An older destination resolves the checkout from the legacy key; a current one from the
-    // identity. Only the caller's own project has a key to send.
-    const projectKey = "identity" in place && !projectIn ? await this.projectKeyOf(rt) : null;
+    // identity. A project named by `project` sends the key derived from its identity's origin,
+    // so an older destination can still find it.
+    const projectKey = "identity" in place ? (projectIn ? normaliseRemote(place.identity.origin) : await this.projectKeyOf(rt)) : null;
     const callerProject = this.labelOfProject(this.projectOf(rt));
     const r = (await this.hubQuery(caller, targetId!, {
       tool: "spawnThread",
