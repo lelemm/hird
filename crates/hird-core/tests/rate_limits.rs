@@ -26,11 +26,11 @@ fn the_accounts_are_read_on_attaching_and_make_the_panel() {
     assert_eq!(p.groups.len(), 2);
     let claude = &p.groups[0];
     assert_eq!(claude.kind.as_str(), "claude");
-    assert_eq!(claude.bars.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), vec!["100% · 53m", "55% · 2d"]);
+    assert_eq!(claude.bars.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), vec!["100% · 53m", "55% · 2d 5h"]);
     assert_eq!(claude.bars[1].segments, [Segment::Full, Segment::Full, Segment::Partial, Segment::Empty, Segment::Empty]);
     assert!(claude.bars[0].near && !claude.bars[1].near);
     assert!(claude.tooltip.contains("Used on local, devbox"), "{}", claude.tooltip);
-    assert_eq!(p.groups[1].bars[0].text, "55% · 4d");
+    assert_eq!(p.groups[1].bars[0].text, "55% · 4d 7h");
 }
 
 #[test]

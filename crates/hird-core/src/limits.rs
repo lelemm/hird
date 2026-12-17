@@ -124,7 +124,8 @@ pub fn segments(percent: u32) -> [Segment; SEGMENTS] {
     })
 }
 
-/// Time until a reset: "53m", "4h", "2d" (whole units, rounded down; at least "1m").
+/// Time until a reset: "53m", "4h", "1d 22h", "2d" (rounded down; at least "1m"). Past a day
+/// the hours stay, so 46 hours reads "1d 22h" and not a "1d" that looks like tomorrow.
 pub fn until(secs: i64) -> String {
     let m = (secs / 60).max(1);
     if m < 60 {
@@ -132,20 +133,15 @@ pub fn until(secs: i64) -> String {
     } else if m < 24 * 60 {
         format!("{}h", m / 60)
     } else {
-        format!("{}d", m / (24 * 60))
+        let (d, h) = (m / (24 * 60), (m % (24 * 60)) / 60);
+        if h == 0 { format!("{d}d") } else { format!("{d}d {h}h") }
     }
 }
 
 /// Seconds until [`until`]'s text for `secs` changes (it drops a unit one second after a
 /// whole number of units is left).
 fn until_changes_in(secs: i64) -> i64 {
-    let unit = if secs < 3600 {
-        60
-    } else if secs < 86_400 {
-        3600
-    } else {
-        86_400
-    };
+    let unit = if secs < 3600 { 60 } else { 3600 };
     secs.rem_euclid(unit) + 1
 }
 
@@ -318,10 +314,12 @@ mod tests {
         assert_eq!(until(53 * 60 + 30), "53m");
         assert_eq!(until(10), "1m");
         assert_eq!(until(4 * 3600 + 59 * 60), "4h");
-        assert_eq!(until(2 * 86_400 + 3600), "2d");
+        assert_eq!(until(2 * 86_400 + 3600), "2d 1h");
+        assert_eq!(until(2 * 86_400 + 59), "2d");
+        assert_eq!(until(86_400 + 22 * 3600 + 24 * 60), "1d 22h", "Thu 10:55 to Sat 09:19");
         assert_eq!(until_changes_in(53 * 60 + 30), 31);
         assert_eq!(until_changes_in(4 * 3600 + 120), 121);
-        assert_eq!(until_changes_in(2 * 86_400), 1, "2d becomes 1d a second later");
+        assert_eq!(until_changes_in(2 * 86_400), 1, "2d becomes 1d 23h a second later");
     }
 
     #[test]
@@ -331,7 +329,7 @@ mod tests {
         assert_eq!(kinds, vec!["claude", "codex"]);
         let claude = &p.groups[0];
         let texts: Vec<(&str, &str, bool)> = claude.bars.iter().map(|b| (b.label.as_str(), b.text.as_str(), b.near)).collect();
-        assert_eq!(texts, vec![("5h", "100% · 53m", true), ("weekly", "55% · 2d", false)], "the scoped window under 90% is only in the tooltip");
+        assert_eq!(texts, vec![("5h", "100% · 53m", true), ("weekly", "55% · 2d 1h", false)], "the scoped window under 90% is only in the tooltip");
         assert_eq!(p.groups[1].bars[0].text, "55% · 4d");
         assert!(claude.tooltip.contains("Claude Ultra · someone@example.com"));
         assert!(claude.tooltip.contains("5h: 100% used · resets Sun 22 Nov, 13:53"), "{}", claude.tooltip);
@@ -347,7 +345,7 @@ mod tests {
         a[1].windows[1].resets_at = Some(ts(NOW - 60));
         let p = panel(&a, &names, NOW, Zone::UTC);
         let texts: Vec<&str> = p.groups[0].bars.iter().map(|b| b.text.as_str()).collect();
-        assert_eq!(texts, vec!["0%", "55% · 2d", "95% · 2d"]);
+        assert_eq!(texts, vec!["0%", "55% · 2d 1h", "95% · 2d"]);
         assert_eq!(p.groups[0].bars[2].label, "weekly (Fable)");
     }
 
