@@ -741,14 +741,8 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
     let cache_version = if secs_ptr == fresh_ptr { layout_version } else { 0 };
     // The multi-selection (D138) keeps only rows still listed, in the order they are shown.
     if !crate::sidebar_cache::list_order_matches(app, secs_ptr, cache_version) {
-        // Every row as shown: grouped by tag a thread is listed under each of its tags, and a
-        // range runs over the rows between the two clicked, not from a thread's first copy.
-        let (order, sections): (Vec<hird_core::ThreadKey>, Vec<String>) = secs.iter()
-            .flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| settled_visible(app, s, &app.ui.search))).map(|r| (r.key.clone(), s.id.clone())))
-            .unzip();
-        app.ui.list_sel.retain_listed(&order);
-        app.ui.list_order = order;
-        app.ui.list_order_sections = sections;
+        let (order, sections) = list_rows(app, &secs);
+        set_list_order(app, order, sections);
         crate::sidebar_cache::remember_list_order(app, secs_ptr, cache_version);
     } else if !app.ui.list_sel.is_empty() {
         let order = std::mem::take(&mut app.ui.list_order);
@@ -2170,6 +2164,29 @@ fn list_keys(ctx: &egui::Context, app: &mut HirdApp, order: &[hird_core::ThreadK
     }
 }
 
+
+/// Every row as shown, with its section: grouped by tag a thread is listed under each of its
+/// tags, and a range runs over the rows between the two clicked, not from a thread's first copy.
+pub(crate) fn list_rows(app: &HirdApp, secs: &[Section]) -> (Vec<hird_core::ThreadKey>, Vec<String>) {
+    secs.iter()
+        .flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| settled_visible(app, s, &app.ui.search))).map(|r| (r.key.clone(), s.id.clone())))
+        .unzip()
+}
+
+/// The rows as shown now: the selection's anchor and head follow their rows (section and
+/// thread) to where they are in the new order, and what is no longer listed leaves it.
+pub(crate) fn set_list_order(app: &mut HirdApp, order: Vec<hird_core::ThreadKey>, sections: Vec<String>) {
+    let old_order = std::mem::take(&mut app.ui.list_order);
+    let old_sections = std::mem::take(&mut app.ui.list_order_sections);
+    if !app.ui.list_sel.is_empty() || !old_order.is_empty() {
+        let now: std::collections::HashMap<(&str, &hird_core::ThreadKey), usize> = sections.iter().zip(&order)
+            .enumerate().map(|(i, (s, k))| ((s.as_str(), k), i)).collect();
+        app.ui.list_sel.rows_moved(|i| now.get(&(old_sections.get(i)?.as_str(), old_order.get(i)?)).copied());
+    }
+    app.ui.list_sel.retain_listed(&order);
+    app.ui.list_order = order;
+    app.ui.list_order_sections = sections;
+}
 
 /// Does what a thread-menu entry says.
 pub(crate) fn run_menu_action(app: &mut HirdApp, ctx: &egui::Context, key: &hird_core::ThreadKey, action: MenuAction, actions: &mut Vec<Action>) {

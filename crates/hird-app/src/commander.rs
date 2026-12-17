@@ -437,21 +437,37 @@ pub(crate) fn run(app: &mut HirdApp, ctx: &egui::Context, cmd: Cmd, card: Option
             let from_row = (app.ui.list_sel.is_empty() && crate::view_controller::sidebar_view::search_order(app).is_none())
                 .then(|| thread.as_ref().and_then(|t| app.ui.list_sel.head_row(&app.ui.list_order, t)))
                 .flatten();
-            if let (Some(at), Some(current)) = (from_row, thread.as_ref()) {
+            if let (Some(_), Some(current)) = (from_row, thread.as_ref()) {
+                // The rows as they are now (the list may not have been drawn since: folded,
+                // or between frames); the head follows its row to its new place.
+                let map = hird_core::attention::AttentionMap::compute(&app.client.state);
+                let secs = crate::sidebar::window_sections(app, &map, app.now());
+                let (rows, sections) = crate::sidebar::list_rows(app, &secs);
+                crate::sidebar::set_list_order(app, rows, sections);
                 let order = std::mem::take(&mut app.ui.list_order);
-                let mut i = at;
-                let next = loop {
-                    let Some(j) = i.checked_add_signed(delta).filter(|j| *j < order.len()) else { break None };
-                    if order[j] != *current { break Some(j) }
-                    i = j;
-                };
-                if let Some(j) = next {
-                    // A plain click on that row (nothing is selected): it becomes where the next
-                    // step starts.
-                    app.ui.list_sel.click_at(&order, j, hird_core::bulk::Click::Plain, None);
-                    actions.push(Action::Open(order[j].clone()));
+                match app.ui.list_sel.head_row(&order, current) {
+                    Some(at) => {
+                        let mut i = at;
+                        let next = loop {
+                            let Some(j) = i.checked_add_signed(delta).filter(|j| *j < order.len()) else { break None };
+                            if order[j] != *current { break Some(j) }
+                            i = j;
+                        };
+                        if let Some(j) = next {
+                            // A plain click on that row (nothing is selected): it becomes where
+                            // the next step starts.
+                            app.ui.list_sel.click_at(&order, j, hird_core::bulk::Click::Plain, None);
+                            actions.push(Action::Open(order[j].clone()));
+                        }
+                        app.ui.list_order = order;
+                    }
+                    None => {
+                        app.ui.list_order = order;
+                        if let Some(k) = cmds::step_in_list(&sidebar_order(app), thread.as_ref(), delta) {
+                            actions.push(Action::Open(k));
+                        }
+                    }
                 }
-                app.ui.list_order = order;
             } else if let Some(k) = cmds::step_in_list(&sidebar_order(app), thread.as_ref(), delta) {
                 actions.push(Action::Open(k));
             }

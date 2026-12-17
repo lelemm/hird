@@ -100,6 +100,9 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     var sortSheet by remember(startup) { mutableStateOf(false) }
     var newSheet by remember(startup) { mutableStateOf(false) }
     var rowMenu by remember(startup) { mutableStateOf<JsonObject?>(null) }
+    // The section of the row held for `rowMenu`, kept apart: a sidebar update while the sheet is
+    // open makes new row objects, and grouped by tag a thread is listed in several sections.
+    var rowMenuSection by remember(startup) { mutableStateOf<String?>(null) }
     var headerMenu by remember(startup) { mutableStateOf<JsonObject?>(null) }
     var prOthers by remember(startup) { mutableStateOf<JsonObject?>(null) }
     var prMenu by remember(startup) { mutableStateOf<JsonObject?>(null) }
@@ -265,7 +268,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                             selected = rid in selection,
                             drag = dragHandler.takeUnless { startup.readOnly },
                             onOpen = { if (!startup.readOnly && selection.isNotEmpty()) toggle(sid, rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
-                            onHold = if (startup.readOnly) null else { { rowMenu = row } },
+                            onHold = if (startup.readOnly) null else { { rowMenu = row; rowMenuSection = sid } },
                             prAction = { action, number -> send("pr.action", mapOf("id" to rid, "action" to action, "number" to number)) },
                             prOthers = { if (!startup.readOnly) prOthers = row }, prMenu = { if (!startup.readOnly) prMenu = row },
                             settleAction = if (startup.readOnly) null else { a -> send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(rid))) })
@@ -281,7 +284,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                 items(sidebar["searchRows"].objects, key = { "row:" + it["id"].str }) { row ->
                     androidx.compose.runtime.key(startup) {
                         ThreadRow(row, onOpen = { send("sidebar.open", mapOf("id" to row["id"].str)); openThread(row["id"].str) },
-                            onHold = if (startup.readOnly) null else { { rowMenu = row } },
+                            onHold = if (startup.readOnly) null else { { rowMenu = row; rowMenuSection = null } },
                             prAction = { action, number -> send("pr.action", mapOf("id" to row["id"].str, "action" to action, "number" to number)) },
                             prOthers = { if (!startup.readOnly) prOthers = row }, prMenu = { if (!startup.readOnly) prMenu = row },
                             settleAction = if (startup.readOnly) null else { a -> send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(row["id"].str))) })
@@ -384,7 +387,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                                 selected = rid in selection,
                                 drag = dragHandler.takeUnless { startup.readOnly },
                                 onOpen = { if (!startup.readOnly && selection.isNotEmpty()) toggle(sid, rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
-                                onHold = if (startup.readOnly) null else { { rowMenu = row } },
+                                onHold = if (startup.readOnly) null else { { rowMenu = row; rowMenuSection = sid } },
                                 prAction = { action, number -> send("pr.action", mapOf("id" to rid, "action" to action, "number" to number)) },
                                 prOthers = { if (!startup.readOnly) prOthers = row }, prMenu = { if (!startup.readOnly) prMenu = row },
                             settleAction = if (startup.readOnly) null else { a -> send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(row["id"].str))) })
@@ -488,8 +491,8 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             when (a.id) {
                 "local.selectThread" -> {
                     val id = row["id"].str
-                    // The row held: its section, else the thread's first.
-                    val sid = sections.firstOrNull { sec -> sec["rows"].objects.any { it === row } }?.get("id").text
+                    // The section of the row held (kept at the hold), else the thread's first.
+                    val sid = rowMenuSection?.takeIf { held -> sections.any { it["id"].str == held } }
                         ?: sections.firstOrNull { sec -> sec["rows"].objects.any { it["id"].str == id } }?.get("id").text.orEmpty()
                     toggle(sid, id)
                 }

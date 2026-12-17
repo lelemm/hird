@@ -182,6 +182,15 @@ impl ListSelection {
         self.head_at = None;
     }
 
+    /// The order was rebuilt (a thread arrived above, the rows reordered): `moved(i)` is where
+    /// row `i` of the old order — the same section and thread — is now, if it is still listed.
+    /// The anchor and the head follow their rows; without this an index would point at another
+    /// row, and a range would start from the thread's first copy or from another thread.
+    pub fn rows_moved(&mut self, moved: impl Fn(usize) -> Option<usize>) {
+        self.anchor_at = self.anchor_at.and_then(&moved);
+        self.head_at = self.head_at.and_then(&moved);
+    }
+
     /// Keep only what is still listed (`order`): a thread that left the list — removed,
     /// archived, filtered out, or in a section that was collapsed — leaves the selection.
     pub fn retain_listed(&mut self, order: &[ThreadKey]) {

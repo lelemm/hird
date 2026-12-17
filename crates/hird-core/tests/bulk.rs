@@ -291,3 +291,25 @@ fn a_range_from_a_threads_second_copy_starts_at_that_row() {
     sel.click_at(&rows, t_in_b, Click::Range, None);
     assert_eq!(sel.in_order(&rows), [t, x, y], "in the order shown, each once");
 }
+
+/// The order is rebuilt between a click and a Shift+↓ (a new thread at the top): the anchor
+/// follows its row (section and thread), so the range still runs from T's row in b — never
+/// from the row that is now at its old index.
+#[test]
+fn a_rebuilt_order_keeps_the_anchor_on_its_row() {
+    let (t, x, y, z, new) = (threads::billing(), threads::fix(), threads::users(), threads::ci(), threads::notes());
+    let old = [t.clone(), x.clone(), y.clone(), t.clone(), z.clone()];
+    let old_sections = ["a", "a", "b", "b", "b"];
+    let mut sel = ListSelection::default();
+    sel.click_at(&old, 3, Click::Toggle, None);
+    // A thread arrives at the top of a.
+    let rows = [new.clone(), t.clone(), x.clone(), y.clone(), t.clone(), z.clone()];
+    let sections = ["a", "a", "a", "b", "b", "b"];
+    sel.rows_moved(|i| {
+        let (s, k) = (old_sections.get(i)?, old.get(i)?);
+        (0..rows.len()).find(|&j| sections[j] == *s && rows[j] == *k)
+    });
+    sel.retain_listed(&rows);
+    sel.extend(&rows, 1, None);
+    assert_eq!(sel.in_order(&rows), [t, z], "not X: the anchor stayed on T's row in b");
+}
