@@ -214,7 +214,8 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             }
         }
         // Threads | Schedules (P627).
-        if (selection.isEmpty()) ScheduleTabs(sidebar, !startup.readOnly, send)
+        // Updates (updates-gist) sits at the end of the Threads | Schedules row.
+        if (selection.isEmpty()) ScheduleTabs(sidebar, !startup.readOnly, send, trailing = if (desktops == null) ({ UpdatesButton(!startup.readOnly) }) else null)
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
         if (desktops != null) {
             DesktopList(desktops, !startup.readOnly, send, Modifier.weight(1f))

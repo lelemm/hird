@@ -79,6 +79,12 @@ class HirdMetrics(private val design: JsonElement?, val compact: Boolean) {
     val cardPadY = if (compact) dp("phone", "cardPadY", 12f) else dp("transcript", "taskPadY", 10f)
     val controlRadius = dp("radius", "control", 6f)
     val cardRadius = dp("radius", "card", 8f)
+    /** A one-pixel-ish rule between regions. */
+    val rule = dp("space", "rule", 1f)
+    /** Updates (updates-gist): the W label column and the count badge's padding. */
+    val updatesLabel = dp("updates", "label", 64f)
+    val badgePadX = dp("updates", "badgePadX", 6f)
+    val badgePadY = dp("updates", "badgePadY", 1f)
     val sheetRadius = dp("phone", "sheetRadius", 16f)
     val modalRadius = dp("radius", "modal", 12f)
 

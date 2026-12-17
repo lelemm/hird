@@ -168,6 +168,26 @@ Below the title and ID matches, **In conversations** shows the same [search resu
 as desktop. The controller splits snippets into highlighted and plain runs and supplies local
 times, machine status and **Load more**. Tapping a match opens the thread.
 
+## Updates (updates-gist)
+
+**Proposed.** **Updates**, at the end of the *Threads | Schedules* row with the count of cards,
+opens a feed of one thread at a time from **every saved hub** (no switching), each card in its
+own hub's theme. A card shows the thread (state, title, hub when several are saved, machine,
+project, branch, harness, model, age), then the agent's **gist** of its last turn — **WHAT**,
+**WHY**, **WHO**, **WHEN**, **WHERE**, only those the agent gave — and what it needs: the
+questions it asked in plain text (**Reply** opens the thread) and its pending requests as cards
+of their own (an approval with a plain allow and deny is answered in place with **Allow once** /
+**Deny**; a question or form opens the thread at it with **Answer**). Without a gist the card
+says so and shows the thread's preview. The top bar has **Close**, **Previous** and **N left**;
+the bottom bar **Keep unread** (moves on) and **Mark as read** (clears that thread's unread mark,
+then moves on; **Next** for a thread that is only waiting). The queue holds every unread thread
+and every thread with a pending request — waiting ones first, then the most recent — and keeps
+the cards it has shown, so Previous finds a card read elsewhere meanwhile. When it runs out:
+*You're all caught up*. While Updates is open the hubs not shown leave the background mode
+(P619) so their marks and gists stay current. The gist comes from the agent
+([10](10-agent-mesh.md#the-tools), `post_update`); the decision is
+[updates-gist](decisions/updates-gist.md).
+
 ## Resource coordination in the thread list
 
 Desktop and Android share the sidebar projection: resource coordinators appear in

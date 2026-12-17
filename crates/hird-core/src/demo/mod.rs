@@ -103,11 +103,13 @@ pub enum Scene {
     SidePanes,
     /// The agent asks for access to a paired browser profile.
     BrowserPermission,
+    /// Updates (updates-gist): finished workers with their agents' gists, unread.
+    Updates,
 }
 
 impl Scene {
     /// Every scene, for the demo menu.
-    pub const ALL: [Scene; 18] = [
+    pub const ALL: [Scene; 19] = [
         Scene::RequestStates,
         Scene::Permission,
         Scene::Notices,
@@ -126,7 +128,11 @@ impl Scene {
         Scene::ModeChange,
         Scene::SidePanes,
         Scene::BrowserPermission,
+        Scene::Updates,
     ];
+
+    /// The threads [`Scene::Updates`] leaves unread: finished workers whose agents left a gist.
+    pub fn updates_unread() -> Vec<ThreadKey> { vec![k(USERS), k(BILLING), k(NOTES), k(CI)] }
 
     /// Menu label.
     pub fn label(self) -> &'static str {
@@ -150,6 +156,7 @@ impl Scene {
             Scene::BrowserPermission => "Browser permission and a paired profile (users-service)",
             Scene::SidePanes => "Side panes: files, diffs, a terminal, images (users-service)",
             Scene::ManyAgents => "An orchestrator with 30 agents, most of them finished",
+            Scene::Updates => "Updates: finished agents and their gists, unread",
         }
     }
 }
@@ -2496,6 +2503,8 @@ impl Inner {
         let base = self.fleet.base;
         match scene {
             Scene::SidePanes => self.play_side_panes(),
+            // The window marks the threads unread itself ([`Scene::updates_unread`]).
+            Scene::Updates => {}
             Scene::BrowserPermission => {
                 self.play_side_panes();
                 let users = k(USERS);

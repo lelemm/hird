@@ -1,6 +1,7 @@
 import type { QuestionAnswer, QuestionRequest, RequestResponse } from "../protocol/generated/types.js";
 import type { ToolDef } from "./tools.js";
 import { RpcError } from "../protocol/rpc.js";
+import { GIST_SCHEMA } from "./gist.js";
 
 export const QUESTION_SERVER_NAME = "hird_questions";
 export const ASK_USER_QUESTIONS = "ask_user_questions";
@@ -14,7 +15,7 @@ export const QUESTION_INSTRUCTIONS = [
 
 export const QUESTION_TOOL: ToolDef = {
   name: ASK_USER_QUESTIONS,
-  description: "In Codex Default mode, show the user 1–4 questions in HIRD and wait for their answers. Give each question 2–4 options. The user can always enter a free-text Other answer. In Plan mode, use request_user_input.",
+  description: "In Codex Default mode, show the user 1–4 questions in HIRD and wait for their answers. Give each question 2–4 options. The user can always enter a free-text Other answer. Optionally pass the gist of this turn, as post_update takes it. In Plan mode, use request_user_input.",
   inputSchema: {
     type: "object",
     required: ["questions"],
@@ -44,6 +45,7 @@ export const QUESTION_TOOL: ToolDef = {
           },
         },
       },
+      gist: { ...GIST_SCHEMA, description: "Optional gist of this turn for the user's Updates screen, as post_update takes it." },
     },
   },
 };

@@ -3267,6 +3267,11 @@ impl HirdApp {
                         h.play(s);
                     }
                     self.pump_demo();
+                    if s == hird_core::demo::Scene::Updates {
+                        let unread = hird_core::demo::Scene::updates_unread().into_iter()
+                            .map(|k| (k, hird_core::state::ViewPatch { unseen: Some(true), ..Default::default() })).collect::<Vec<_>>();
+                        self.client.set_view_many(&unread);
+                    }
                     if let Some(k) = self.client.state.selected_thread().cloned() {
                         self.ui.scroll_end = true;
                         self.ui.focus_card = self.pending_card(&k, true);

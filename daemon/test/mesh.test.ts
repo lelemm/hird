@@ -1798,3 +1798,33 @@ test("fake call_user returns while ringing and delivers the outcome later withou
     await done();
   }
 });
+
+test("post_update keeps the agent's gist on the summary until the next turn (updates-gist)", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const a = await idleThread(d, c);
+    const rt = d.core.thread(a)!;
+    const posted = await call(d, a, "post_update", { what: "Fixed the login crash", why: "Users on 2.1 could not sign in", where: "branch fix-login", questions: ["Ship today?"] });
+    assert.equal(posted.isError, false, posted.text);
+    const gist = d.core.summaryOf(rt).gist!;
+    assert.equal(gist.what, "Fixed the login crash");
+    assert.equal(gist.why, "Users on 2.1 could not sign in");
+    assert.equal(gist.where, "branch fix-login");
+    assert.deepEqual(gist.questions, ["Ship today?"]);
+    assert.equal(gist.who, undefined);
+    assert.ok(gist.at);
+    // Kept across a restart of the record.
+    assert.equal(rt.record.gist?.what, "Fixed the login crash");
+    // What is required; unknown fields and oversized text are refused, and the old gist stays.
+    for (const bad of [{ why: "x" }, { what: "x", how: "y" }, { what: "x".repeat(601) }]) {
+      const r = await call(d, a, "post_update", bad);
+      assert.equal(r.isError, true);
+    }
+    assert.equal(d.core.summaryOf(rt).gist?.what, "Fixed the login crash");
+    // The next turn makes it stale.
+    await c.request("turn/start", { opId: opId(), threadId: a, input: text("/fake say again") });
+    await until(() => d.core.summaryOf(rt).gist === undefined || null, "the gist cleared by the next turn");
+  } finally {
+    await done();
+  }
+});

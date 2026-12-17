@@ -365,6 +365,11 @@ inspection executes catalog files, and neither alters a loaded revision.
   by Git (an argument, never a shell command) and must be a checkout of the same repository as
   the caller's project; it reads no file and changes neither the working directory nor any
   other thread.
+- `post_update` (and the `gist` of `ask_user_questions`) only sets the caller's own thread's
+  gist: bounded plain text (600 bytes for `what`, 400 for each other field, at most four
+  questions), no unknown fields, stamped by `hirdd`. It is shown as text, never as markup or a
+  link target, and never answers or creates a request; an agent can mislead only about itself,
+  as its own transcript already could.
 - Catalog skills are extracted beneath the calling thread's private temp directory and are
   never executed by HIRD.
 - The terminal runs the target user's own shell as that user; no change may make a terminal

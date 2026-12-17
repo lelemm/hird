@@ -2292,7 +2292,7 @@ impl Client {
                 if !self.state.threads.contains_key(&key) {
                     let title = draft.draft.text.lines().map(|l| l.trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("New thread").to_owned();
                     let now = Timestamp::new("");
-                    let summary = ThreadSummary { schedule: None,
+                    let summary = ThreadSummary { schedule: None, gist: None,
                         wake: None,
                         resource_incident: None,
                         id: thread_id,

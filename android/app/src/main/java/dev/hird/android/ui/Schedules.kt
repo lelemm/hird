@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -49,9 +50,9 @@ import kotlinx.serialization.json.JsonObject
 
 /** The two tabs, as text: the chosen one in the normal colour, the other muted. */
 @Composable
-fun ScheduleTabs(sidebar: JsonElement?, enabled: Boolean, send: (String, Any?) -> Unit) {
+fun ScheduleTabs(sidebar: JsonElement?, enabled: Boolean, send: (String, Any?) -> Unit, trailing: (@Composable () -> Unit)? = null) {
     val tabs = sidebar["scheduleTabs"].objects
-    if (tabs.isEmpty()) return
+    if (tabs.isEmpty() && trailing == null) return
     val c = LocalHird.current
     val type = LocalType.current
     val metrics = LocalMetrics.current
@@ -65,6 +66,10 @@ fun ScheduleTabs(sidebar: JsonElement?, enabled: Boolean, send: (String, Any?) -
                 .padding(horizontal = metrics.s), contentAlignment = Alignment.Center) {
                 T(tab["label"].str, type.ui, if (on) c.text else c.muted, weight = if (on) FontWeight.SemiBold else null)
             }
+        }
+        if (trailing != null) {
+            Spacer(Modifier.weight(1f))
+            trailing()
         }
     }
 }

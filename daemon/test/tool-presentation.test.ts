@@ -519,3 +519,9 @@ test("Agy: file edits, mesh calls and third-party MCP", () => {
   const third = tc(mapToolCallItem({ toolCallId: "x", name: "call_mcp_tool", kind: "other", status: "inProgress", args: { ServerName: "github", ToolName: "get_issue", Arguments: { number: 7 } } } as never, "t", CWD));
   assert.equal(third.title, "GitHub · Get issue #7");
 });
+
+test("post_update: titled by its what, redundant on success only", () => {
+  const ok = presentTool(facts({ name: "mcp__hird__post_update", input: { what: "Fixed the login crash" }, output: "Posted to the user's Updates." }))!;
+  assert.deepEqual([ok.name, ok.activeTitle, ok.title, ok.outputRedundant], ["hird.post_update", "Posting update", "Posted update · \"Fixed the login crash\"", true]);
+  assert.equal(presentTool(facts({ name: "mcp__hird__post_update", input: {}, failed: true, output: "`what` is required." }))!.outputRedundant, undefined);
+});

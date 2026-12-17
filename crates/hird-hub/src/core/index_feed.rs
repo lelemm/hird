@@ -128,6 +128,7 @@ pub(super) fn urgent(prev: Option<&ThreadSummary>, next: &ThreadSummary) -> bool
         updated_at: _,
         running_commands: _,
         // Urgent fields:
+        gist,
         schedule,
         resource_incident,
         id,
@@ -157,7 +158,8 @@ pub(super) fn urgent(prev: Option<&ThreadSummary>, next: &ThreadSummary) -> bool
         permission_mode,
         turn_active,
     } = prev;
-    schedule != &next.schedule
+    gist != &next.gist
+        || schedule != &next.schedule
         || resource_incident != &next.resource_incident
         || id != &next.id
         || instance != &next.instance
