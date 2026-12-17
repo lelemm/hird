@@ -3421,7 +3421,7 @@ mod tests {
         app.client.state.hub.attached = true;
         app.client.state.hub.transfer_candidates = Some(Ok(Vec::new()));
         app.client.state.hub.transfer_tailnet = Some(HubTailnetMachines {
-            machines: vec![HubTailnetMachine { name: "spare".into(), host: "spare.tail0.ts.net".into(), os: "linux".into(), tailscale_ssh: true }],
+            machines: vec![HubTailnetMachine { name: "spare".into(), host: "spare.tail0.ts.net".into(), os: "linux".into(), tailscale_ssh: true, node: String::new() }],
             unavailable: None,
         });
         let rows = |app: &HirdApp| {

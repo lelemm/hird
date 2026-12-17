@@ -6363,7 +6363,7 @@ pub(crate) mod tests {
                 project_clone: false, projects_folder: false,
                 worktrees: false, target_browser: false, target_browser_suggest: false,
                 worktree_base: false, schedules: false, schedule_forge_events: false,
-            remote_desktop: false,
+            remote_desktop: false, tailnet_enroll: false,
                 terminal_unavailable_reason: None,
             });
         }

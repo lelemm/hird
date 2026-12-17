@@ -468,7 +468,7 @@ impl Core {
 
     /// The **Other machines on your tailnet** group (P632): the machines Tailscale lists that
     /// no SSH target names yet. Nothing here makes one eligible; it only fills the SSH form.
-    fn tailnet_group(&self, machines: Option<Result<Vec<TailnetPeer>, String>>) -> attach::HubTailnetMachines {
+    pub(super) fn tailnet_group(&self, machines: Option<Result<Vec<TailnetPeer>, String>>) -> attach::HubTailnetMachines {
         let machines = match machines {
             Some(Ok(machines)) => machines,
             Some(Err(e)) => return attach::HubTailnetMachines { machines: Vec::new(), unavailable: Some(e) },
@@ -478,9 +478,15 @@ impl Core {
             TargetTransport::Ssh(ssh) => Some(ssh.host.as_str()),
             _ => None,
         }).collect();
+        // A machine a tailnet target already uses (by its node) is not listed either.
+        let nodes: Vec<&str> = self.settings.targets.iter().filter_map(|d| match &d.transport {
+            TargetTransport::Tailnet(t) => Some(t.node.as_str()),
+            _ => None,
+        }).collect();
         let machines = machines.into_iter()
             .filter(|m| !hosts.iter().any(|h| m.is_named_by(h)))
-            .map(|m| attach::HubTailnetMachine { host: m.host(), name: m.name, os: m.os, tailscale_ssh: m.tailscale_ssh })
+            .filter(|m| m.node.is_empty() || !nodes.contains(&m.node.as_str()))
+            .map(|m| attach::HubTailnetMachine { host: m.host(), name: m.name, os: m.os, tailscale_ssh: m.tailscale_ssh, node: m.node })
             .collect();
         attach::HubTailnetMachines { machines, unavailable: None }
     }

@@ -83,7 +83,7 @@ impl hird_hub::tailnet::Tailnet for LoopbackTailnet {
     fn machines(&self) -> hird_transport::BoxFuture<'static, Result<Vec<hird_hub::tailnet::TailnetPeer>, String>> {
         Box::pin(async {
             Ok(vec![hird_hub::tailnet::TailnetPeer {
-                name: "spare".into(), dns_name: None, addresses: vec![[127, 0, 0, 1].into()], os: "linux".into(), tailscale_ssh: true,
+                name: "spare".into(), dns_name: None, addresses: vec![[127, 0, 0, 1].into()], os: "linux".into(), tailscale_ssh: true, node: "nspare".into(),
             }])
         })
     }

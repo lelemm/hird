@@ -2513,6 +2513,7 @@ impl Core {
             thread_wake: Some(true),
             finish_notice: Some(true),
             tailnet_machines: Some(true),
+            tailnet_targets: Some(true),
             latest_family_retention: self.retention.latest_report().cloned(),
             compression: hello.compression.as_deref().and_then(hird_protocol::compress::choose).map(|a| a.name().to_owned()),
         }))
@@ -3406,6 +3407,7 @@ impl Core {
         let schedules = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Schedules));
         let schedule_forge_events = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ScheduleForgeEvents));
         let remote_desktop = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::RemoteDesktop));
+        let tailnet_enroll = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TailnetEnroll));
         let port_forward = self.preview_check(id).is_ok();
         let can_update = self.handover_on_ready(id, &info.daemon.build);
         let new = ConnectionState {
@@ -3431,6 +3433,7 @@ impl Core {
                 schedules,
                 schedule_forge_events,
                 remote_desktop,
+                tailnet_enroll,
                 terminal_unavailable_reason: info.terminal_unavailable_reason.clone(),
             }),
             update: None,
