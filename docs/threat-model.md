@@ -174,16 +174,28 @@ A change that breaks one is a finding unless the same change adds a decision tha
   bounded: at most four prove themselves at once (more are refused at the upgrade), each has
   15 s, a message before the proof may be 16 KiB, and any message 32 MiB. Any other `hirdd`
   listener stays forbidden, except the tailnet listener below.
-- **`hirdd`'s tailnet listener ([tailnet-transport](decisions/tailnet-transport.md)).** On the
-  Windows side of a PC, or on a machine whose own Tailscale node is up, `hirdd` listens on
-  port 47381, **only on the addresses `tailscale status` reports for the machine**. It runs
-  `tailscale whois` on each connection before reading a byte and accepts only the **same login**
-  as the machine's own. Shared-in nodes, tagged nodes and other users are closed at once. The
-  same pending-check limit and deadline as the hub's listener apply. `~/.hird/hubs.json` names
-  the hubs the machine serves. A same-login hub that is not listed is told which hub owns the
-  target and is given no stream. This is ownership between the user's own hubs, not a security
-  check. A WSL target is reached through the Windows side by a connection header naming the
-  distro. The listener then runs `wsl.exe` for that distro and nothing else the header names.
+- **`hirdd`'s tailnet listener ([tailnet-transport](decisions/tailnet-transport.md)).** `hirdd
+  listen` (`daemon/src/tailnet/listener.ts`) listens on port 47381, **only on the addresses
+  `tailscale status` reports for the machine** (`Self.TailscaleIPs`), never a wildcard or LAN
+  address. It re-checks them at least every 30 s. A Linux `hirdd` inside WSL does not listen,
+  because the Windows side owns the PC's addresses. It runs `tailscale whois` on each
+  connection before reading a byte and accepts only the **same login** as the machine's own
+  (case-insensitive) on an **untagged** node. Shared-in nodes, tagged nodes, other users and
+  peers whois cannot name are closed at once with no reply. What an unproven connection can
+  cost is bounded. At most 8 are checked at once and more are closed. Whois has 10 s. The header
+  has 15 s and at most 16 KiB. The hub's identity is taken from whois (`Node.StableID`), never
+  from the client. `~/.hird/hubs.json` names the hubs the machine serves. A same-login hub that
+  is not listed is told which hub owns the target (`notOwner`, with the hubs' names) and is
+  given no stream. This is ownership between the user's own hubs, not a security check. The
+  header names the target and carries stage 0's `HIRD_` variables. It is validated strictly:
+  names match `^HIRD_[A-Z0-9_]+$`, values hold no newline or `'`, there are at most 64 entries,
+  and a distro or user is non-empty, has no control characters and does not start with `-`.
+  The listener spawns exactly one child per connection, with no shell in between: stage 0
+  (`sh -c 'eval "$(dd …)"'`) on Linux and macOS, `wsl.exe -d <distro> [-u <user>] --exec sh -c
+  <stage 0>` for a WSL target on Windows, or its own `hirdd connect` for the Windows host. It
+  runs nothing else the header names. Whoever passes whois and `hubs.json` gets the same shell a
+  stage 0 over SSH gets, which is the accepted consequence of the tailnet login being the trust
+  boundary.
   `hubs.json` changes only through the add session, an approved join, or an operation from a
   hub it already lists.
 - **The hub's side of a tailnet target** (`hird_transport::tailnet`). The hub dials only the

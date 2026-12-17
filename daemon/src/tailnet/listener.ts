@@ -1,0 +1,549 @@
+// `hirdd listen`: the target side of the tailnet transport (docs/decisions/tailnet-transport.md,
+// docs/threat-model.md#network-exposure).
+//
+// It binds TCP port 47381 on exactly the addresses `tailscale status --json` reports for this
+// machine (`Self.TailscaleIPs`), never a wildcard or a LAN address, and re-checks them every
+// 30 s. Each connection is named by `tailscale whois` before a byte is read from it, and only a
+// node of this machine's own login that carries no tags is heard. The hub's identity comes from
+// whois, never from the client. `~/.hird/hubs.json` then says whether that hub owns this target
+// (ownership between the user's own hubs, not a security check). The hub sends one header line
+// naming the target on this machine, gets one reply line, and the connection becomes the stream
+// of one child: stage 0 (`sh -c 'eval "$(dd …)"'`), `wsl.exe … --exec sh -c …` for a WSL distro
+// of a Windows PC, or this installation's own `hirdd connect` for the Windows host. One
+// connection is one child; nothing else is opened (invariant 1).
+
+import { spawn as nodeSpawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as net from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
+import type { Readable, Writable } from "node:stream";
+import { run, type RunResult } from "../util/exec.js";
+
+export const TAILNET_PORT = 47381;
+/** How often the machine's Tailscale addresses are checked while Tailscale is up. */
+export const RECHECK_MS = 30_000;
+/** Back-off while Tailscale is unavailable: from 2 s, doubling, up to the re-check period. */
+const BACKOFF_MIN_MS = 2_000;
+export const MAX_PENDING = 8;
+export const WHOIS_TIMEOUT_MS = 10_000;
+export const HEADER_TIMEOUT_MS = 15_000;
+export const MAX_HEADER_BYTES = 16 * 1024;
+const MAX_ENV = 64;
+const MAX_STAGE0 = 65_536;
+/** How much of one child's standard error reaches the log. */
+const MAX_CHILD_STDERR = 16 * 1024;
+/** How long an error reply waits for the hub to close before the socket is destroyed. */
+const ERROR_LINGER_MS = 5_000;
+
+export type ErrorCode = "notOwner" | "notSetUp" | "badRequest" | "unavailable";
+export type TargetSpec = "host" | { wsl: { distro: string; user: string | null } };
+export interface Header {
+  target: TargetSpec;
+  env: Array<[string, string]>;
+  stage0Bytes: number;
+}
+
+/** Runs the `tailscale` CLI with these arguments (status, whois). */
+export type TailscaleRunner = (args: string[], timeoutMs: number) => Promise<RunResult>;
+
+/** What a spawned child must offer to be bridged. */
+export interface BridgeChild {
+  stdin: Writable | null;
+  stdout: Readable | null;
+  stderr: Readable | null;
+  kill(signal?: NodeJS.Signals): boolean;
+  once(event: "spawn", fn: () => void): unknown;
+  once(event: "error", fn: (e: Error) => void): unknown;
+  once(event: "close", fn: () => void): unknown;
+}
+export type Spawner = (program: string, args: string[], env: NodeJS.ProcessEnv) => BridgeChild;
+
+export interface ListenerConfig {
+  home: string;
+  tailscale: TailscaleRunner;
+  spawn: Spawner;
+  platform: NodeJS.Platform;
+  /** This process runs inside WSL (Linux only): Windows owns the PC's tailnet addresses. */
+  inWsl: boolean;
+  /** This installation's `hirdd connect` (Windows host target). */
+  selfConnect: { program: string; args: string[] };
+  /** `wsl.exe` (Windows only). */
+  wslExe: string;
+  env: NodeJS.ProcessEnv;
+  log: (line: string) => void;
+  port?: number;
+  recheckMs?: number;
+  whoisTimeoutMs?: number;
+  headerTimeoutMs?: number;
+  maxPending?: number;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pure parts
+
+/** `Self.TailscaleIPs` and the machine's own login from `tailscale status --json`. */
+export function parseStatus(stdout: string): { ips: string[]; login: string } | undefined {
+  let d: unknown;
+  try { d = JSON.parse(stdout); } catch { return undefined; }
+  if (!isObject(d) || !isObject(d.Self)) return undefined;
+  if (typeof d.BackendState === "string" && d.BackendState !== "Running") return undefined;
+  const ips = Array.isArray(d.Self.TailscaleIPs) ? d.Self.TailscaleIPs.filter((ip): ip is string => typeof ip === "string" && net.isIP(ip) !== 0) : [];
+  const uid = d.Self.UserID;
+  const users = isObject(d.User) ? d.User : {};
+  const user = (typeof uid === "number" || typeof uid === "string") ? users[String(uid)] : undefined;
+  const login = isObject(user) && typeof user.LoginName === "string" ? user.LoginName : "";
+  if (ips.length === 0 || !login) return undefined;
+  return { ips, login };
+}
+
+/** The peer named by `tailscale whois --json`. */
+export interface Peer { login: string; tagged: boolean; node: string; name: string }
+
+export function parseWhois(stdout: string): Peer | undefined {
+  let d: unknown;
+  try { d = JSON.parse(stdout); } catch { return undefined; }
+  if (!isObject(d) || !isObject(d.Node) || !isObject(d.UserProfile)) return undefined;
+  const login = d.UserProfile.LoginName;
+  const node = d.Node.StableID;
+  if (typeof login !== "string" || !login || typeof node !== "string" || !node) return undefined;
+  const tags = d.Node.Tags;
+  const tagged = Array.isArray(tags) ? tags.length > 0 : tags !== undefined && tags !== null;
+  const rawName = typeof d.Node.Name === "string" ? d.Node.Name : "";
+  return { login, tagged, node, name: rawName.replace(/\.$/, "") };
+}
+
+/** Only a node of this machine's own login, untagged, is heard. */
+export function admits(peer: Peer | undefined, selfLogin: string): boolean {
+  return !!peer && !peer.tagged && !!selfLogin && peer.login.toLowerCase() === selfLogin.toLowerCase();
+}
+
+/** The `whois` argument for a peer: `ip:port`, `[ipv6]:port`. */
+export function whoisAddress(ip: string, port: number): string {
+  const bare = ip.startsWith("::ffff:") && net.isIPv4(ip.slice(7)) ? ip.slice(7) : ip;
+  return net.isIPv6(bare) ? `[${bare}]:${port}` : `${bare}:${port}`;
+}
+
+const ENV_KEY = /^HIRD_[A-Z0-9_]+$/;
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f]/;
+
+function validWord(s: unknown): s is string {
+  return typeof s === "string" && s.length > 0 && s.length <= 256 && !CONTROL.test(s) && !s.startsWith("-");
+}
+
+/** The connection header, validated strictly; a string is why it was refused. */
+export function parseHeader(line: string): Header | string {
+  let d: unknown;
+  try { d = JSON.parse(line); } catch { return "the connection header is not JSON"; }
+  if (!isObject(d)) return "the connection header is not an object";
+  let target: TargetSpec;
+  if (d.target === "host") target = "host";
+  else if (isObject(d.target) && isObject(d.target.wsl) && Object.keys(d.target).length === 1) {
+    const { distro, user } = d.target.wsl;
+    if (!validWord(distro)) return "the WSL distro name is not valid";
+    if (user !== null && user !== undefined && !validWord(user)) return "the WSL user name is not valid";
+    target = { wsl: { distro, user: user ?? null } };
+  } else return "the connection header names no target";
+  const env: Array<[string, string]> = [];
+  if (d.env !== undefined) {
+    if (!isObject(d.env)) return "env is not an object";
+    const entries = Object.entries(d.env);
+    if (entries.length > MAX_ENV) return `more than ${MAX_ENV} env entries`;
+    for (const [k, v] of entries) {
+      if (!ENV_KEY.test(k)) return `env name ${JSON.stringify(k)} is not allowed`;
+      if (typeof v !== "string" || /[\n\r']/.test(v) || v.includes("\0")) return `env value of ${k} is not allowed`;
+      env.push([k, v]);
+    }
+  }
+  const n = d.stage0Bytes;
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > MAX_STAGE0) return "stage0Bytes is not an integer from 1 to 65536";
+  return { target, env, stage0Bytes: n };
+}
+
+/** The program stage 0 runs as: it reads exactly `n` bytes of the stream and evaluates them. */
+export function stage0Program(n: number): string {
+  return `eval "$(dd bs=1 count=${n} 2>/dev/null)"`;
+}
+
+export function stage0Argv(header: Header): string[] {
+  return ["-c", stage0Program(header.stage0Bytes), "hird-stage0", ...header.env.map(([k, v]) => `${k}=${v}`)];
+}
+
+/** What runs for this header on this platform, or the refusal. */
+export function plan(header: Header, cfg: Pick<ListenerConfig, "platform" | "selfConnect" | "wslExe" | "env">):
+  | { program: string; args: string[]; env: NodeJS.ProcessEnv; stage0: boolean }
+  | { error: ErrorCode; message: string } {
+  if (cfg.platform === "win32") {
+    if (header.target === "host") {
+      // Stage 0 is POSIX; the Windows host runs this installation's own bridge.
+      return { program: cfg.selfConnect.program, args: cfg.selfConnect.args, env: { ...cfg.env, ...Object.fromEntries(header.env) }, stage0: false };
+    }
+    const { distro, user } = header.target.wsl;
+    // As crates/hird-transport/src/wsl.rs: `--exec` runs sh directly, so the program is one
+    // argument and no login shell re-splits it.
+    const args = ["-d", distro, ...(user ? ["-u", user] : []), "--exec", "sh", ...stage0Argv(header)];
+    return { program: cfg.wslExe, args, env: cfg.env, stage0: true };
+  }
+  if (header.target !== "host") return { error: "badRequest", message: "this machine is not Windows and has no WSL targets" };
+  return { program: "sh", args: stage0Argv(header), env: cfg.env, stage0: true };
+}
+
+// ---------------------------------------------------------------------------------------------
+// hubs.json
+
+export interface HubEntry { node: string; name: string }
+
+export function hubsPath(home: string): string {
+  return path.join(home, "hubs.json");
+}
+
+/** The hubs this machine serves; `undefined` when the file is missing. Throws when unreadable. */
+export function readHubs(home: string): HubEntry[] | undefined {
+  let text: string;
+  try { text = fs.readFileSync(hubsPath(home), "utf8"); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw e;
+  }
+  const d: unknown = JSON.parse(text);
+  if (!isObject(d) || !Array.isArray(d.hubs)) throw new Error("hubs.json has no hubs list");
+  return d.hubs.flatMap((h): HubEntry[] => isObject(h) && typeof h.node === "string" && h.node
+    ? [{ node: h.node, name: typeof h.name === "string" && h.name ? h.name : h.node }] : []);
+}
+
+/** Writes hubs.json user-only (`0600` in a `0700` directory), atomically. */
+export function writeHubs(home: string, hubs: HubEntry[]): void {
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") fs.chmodSync(home, 0o700);
+  const file = hubsPath(home);
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ hubs }, null, 2) + "\n", { mode: 0o600 });
+  if (process.platform !== "win32") fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, file);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The listener
+
+export class TailnetListener {
+  private readonly servers = new Map<string, net.Server>();
+  private selfLogin = "";
+  private pending = 0;
+  private timer: NodeJS.Timeout | undefined;
+  private backoff = BACKOFF_MIN_MS;
+  private stopped = false;
+  private readonly children = new Set<BridgeChild>();
+  private readonly sockets = new Set<net.Socket>();
+
+  constructor(private readonly cfg: ListenerConfig) {}
+
+  private get port(): number { return this.cfg.port ?? TAILNET_PORT; }
+
+  /** Starts checking addresses and binding. Resolves after the first check. */
+  async start(): Promise<void> {
+    if (this.cfg.platform === "linux" && this.cfg.inWsl) {
+      this.cfg.log("hirdd listen: running inside WSL; the Windows side listens for this PC");
+      return;
+    }
+    await this.refresh();
+  }
+
+  /** The addresses and ports bound now. */
+  bound(): Array<{ address: string; port: number }> {
+    return [...this.servers.values()].flatMap(s => {
+      const a = s.address();
+      return a && typeof a === "object" ? [{ address: a.address, port: a.port }] : [];
+    });
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
+    for (const c of this.children) c.kill();
+    for (const s of this.sockets) s.destroy();
+    await Promise.all([...this.servers.values()].map(s => new Promise<void>(r => s.close(() => r()))));
+    this.servers.clear();
+  }
+
+  /** One check of the machine's addresses; binds new ones and closes vanished ones. */
+  async refresh(): Promise<void> {
+    if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
+    const recheck = this.cfg.recheckMs ?? RECHECK_MS;
+    const res = await this.cfg.tailscale(["status", "--json"], WHOIS_TIMEOUT_MS);
+    if (this.stopped) return;
+    const status = res.code === 0 ? parseStatus(res.stdout) : undefined;
+    let ok = !!status;
+    if (!status) {
+      this.cfg.log(`hirdd listen: Tailscale is not available (${res.failure ?? (res.code !== 0 ? `exit ${res.code}` : "not running")}); retrying`);
+      // Keep the current listeners: addresses that stopped working simply see no traffic, and
+      // they are rechecked as soon as Tailscale answers again.
+    } else {
+      this.selfLogin = status.login;
+      const want = new Set(status.ips);
+      for (const [ip, server] of this.servers) {
+        if (!want.has(ip)) {
+          this.servers.delete(ip);
+          server.close();
+          this.cfg.log(`hirdd listen: stopped listening on ${ip}`);
+        }
+      }
+      for (const ip of want) {
+        if (this.servers.has(ip)) continue;
+        if (!(await this.bind(ip))) ok = false;
+        if (this.stopped) return;
+      }
+    }
+    if (this.stopped) return;
+    const delay = ok ? recheck : Math.min(this.backoff, recheck);
+    this.backoff = ok ? BACKOFF_MIN_MS : Math.min(this.backoff * 2, recheck);
+    this.timer = setTimeout(() => void this.refresh(), delay);
+    this.timer.unref?.();
+  }
+
+  private bind(ip: string): Promise<boolean> {
+    return new Promise(resolve => {
+      const server = net.createServer({ pauseOnConnect: true }, sock => this.accept(sock));
+      const fail = (e: Error) => {
+        this.cfg.log(`hirdd listen: cannot listen on ${ip}:${this.port}: ${e.message}`);
+        server.close();
+        resolve(false);
+      };
+      server.once("error", fail);
+      server.listen({ host: ip, port: this.port, exclusive: true, ipv6Only: net.isIPv6(ip) }, () => {
+        server.off("error", fail);
+        server.on("error", e => this.cfg.log(`hirdd listen: ${ip}: ${e.message}`));
+        if (this.stopped) { server.close(); resolve(false); return; }
+        this.servers.set(ip, server);
+        this.cfg.log(`hirdd listen: listening on ${whoisAddress(ip, this.port)}`);
+        resolve(true);
+      });
+    });
+  }
+
+  private accept(sock: net.Socket): void {
+    sock.on("error", () => {});
+    if (this.pending >= (this.cfg.maxPending ?? MAX_PENDING)) {
+      sock.destroy();
+      return;
+    }
+    this.pending++;
+    this.sockets.add(sock);
+    sock.once("close", () => this.sockets.delete(sock));
+    let released = false;
+    const release = () => { if (!released) { released = true; this.pending--; } };
+    sock.once("close", release);
+    void this.check(sock, release).catch(e => {
+      this.cfg.log(`hirdd listen: ${(e as Error).message}`);
+      release();
+      sock.destroy();
+    });
+  }
+
+  private async check(sock: net.Socket, release: () => void): Promise<void> {
+    const ip = sock.remoteAddress;
+    const port = sock.remotePort;
+    if (!ip || !port) { sock.destroy(); return; }
+    const timeout = this.cfg.whoisTimeoutMs ?? WHOIS_TIMEOUT_MS;
+    const res = await withDeadline(this.cfg.tailscale(["whois", "--json", whoisAddress(ip, port)], timeout), timeout);
+    if (sock.destroyed) return;
+    const peer = res && res.code === 0 ? parseWhois(res.stdout) : undefined;
+    if (!peer || !admits(peer, this.selfLogin)) {
+      this.cfg.log(`hirdd listen: refused ${whoisAddress(ip, port)} (${peer ? (peer.tagged ? "tagged node" : "another login") : "not named by whois"})`);
+      sock.destroy();
+      return;
+    }
+    const read = await readHeaderLine(sock, this.cfg.headerTimeoutMs ?? HEADER_TIMEOUT_MS);
+    if (sock.destroyed) return;
+    if ("error" in read) {
+      this.reply(sock, { code: "badRequest", message: read.error }, release);
+      return;
+    }
+    // Ownership first, so a hub that does not own the target hears which hub does.
+    let hubs: HubEntry[] | undefined;
+    try { hubs = readHubs(this.cfg.home); } catch (e) {
+      this.reply(sock, { code: "unavailable", message: `This machine's HIRD hub list (${hubsPath(this.cfg.home)}) cannot be read: ${(e as Error).message}` }, release);
+      return;
+    }
+    const machine = os.hostname();
+    if (!hubs) {
+      this.reply(sock, { code: "notSetUp", message: `${machine} is not set up for a HIRD hub over the tailnet. Add it from the hub.` }, release);
+      return;
+    }
+    if (!hubs.some(h => h.node === peer.node)) {
+      const names = hubs.map(h => h.name);
+      const owners = names.length ? names.join(", ") : "no hub";
+      this.reply(sock, { code: "notOwner", message: `${machine} belongs to ${owners}, not to ${peer.name || peer.node}.`, hubs: names }, release);
+      return;
+    }
+    const header = parseHeader(read.line);
+    if (typeof header === "string") {
+      this.reply(sock, { code: "badRequest", message: header }, release);
+      return;
+    }
+    const p = plan(header, this.cfg);
+    if ("error" in p) {
+      this.reply(sock, { code: p.error, message: p.message }, release);
+      return;
+    }
+    let child: BridgeChild;
+    try { child = this.cfg.spawn(p.program, p.args, p.env); } catch (e) {
+      this.reply(sock, { code: "unavailable", message: `cannot start ${p.program}: ${(e as Error).message}` }, release);
+      return;
+    }
+    const started = await new Promise<Error | undefined>(resolve => {
+      child.once("spawn", () => resolve(undefined));
+      child.once("error", e => resolve(e));
+    });
+    if (started) {
+      this.reply(sock, { code: "unavailable", message: `cannot start ${p.program}: ${started.message}` }, release);
+      return;
+    }
+    if (sock.destroyed) { child.kill(); return; }
+    const os_ = this.cfg.platform === "win32" ? "windows" : this.cfg.platform === "darwin" ? "darwin" : "linux";
+    sock.write(JSON.stringify({ ok: true, os: os_, stage0: p.stage0 }) + "\n");
+    release();
+    const target = header.target === "host" ? "host" : `WSL ${header.target.wsl.distro}`;
+    this.cfg.log(`hirdd listen: ${peer.name || peer.node} connected (${target})`);
+    this.bridge(sock, child, read.rest, `${peer.name || peer.node} ${target}`);
+  }
+
+  private reply(sock: net.Socket, error: { code: ErrorCode; message: string; hubs?: string[] }, release: () => void): void {
+    release();
+    this.cfg.log(`hirdd listen: ${error.code}: ${error.message}`);
+    sock.end(JSON.stringify({ error }) + "\n");
+    setTimeout(() => sock.destroy(), ERROR_LINGER_MS).unref?.();
+  }
+
+  private bridge(sock: net.Socket, child: BridgeChild, rest: Buffer, label: string): void {
+    this.children.add(child);
+    let done = false;
+    const end = () => {
+      if (done) return;
+      done = true;
+      this.children.delete(child);
+      child.kill();
+      sock.destroy();
+    };
+    child.stdin?.on("error", () => {});
+    child.stdout?.on("error", () => {});
+    if (rest.length) child.stdin?.write(rest);
+    if (child.stdin) sock.pipe(child.stdin);
+    if (child.stdout) child.stdout.pipe(sock);
+    let logged = 0;
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (logged >= MAX_CHILD_STDERR) return;
+      const text = chunk.subarray(0, MAX_CHILD_STDERR - logged).toString("utf8");
+      logged += chunk.length;
+      for (const line of text.split(/\r?\n/)) if (line) this.cfg.log(`hirdd listen: [${label}] ${line}`);
+      if (logged >= MAX_CHILD_STDERR) this.cfg.log(`hirdd listen: [${label}] (further standard error dropped)`);
+    });
+    sock.once("close", end);
+    child.once("close", () => {
+      // Whatever the child wrote is flushed before the socket closes.
+      if (done) return;
+      done = true;
+      this.children.delete(child);
+      sock.end();
+      setTimeout(() => sock.destroy(), ERROR_LINGER_MS).unref?.();
+    });
+  }
+}
+
+/** Reads one `\n`-terminated line of at most `MAX_HEADER_BYTES`; keeps what follows it. */
+export function readHeaderLine(sock: net.Socket, timeoutMs: number): Promise<{ line: string; rest: Buffer } | { error: string }> {
+  return new Promise(resolve => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const finish = (r: { line: string; rest: Buffer } | { error: string }) => {
+      clearTimeout(timer);
+      sock.off("data", onData);
+      sock.off("end", onEnd);
+      sock.off("close", onEnd);
+      sock.pause();
+      resolve(r);
+    };
+    const onData = (chunk: Buffer) => {
+      const nl = chunk.indexOf(0x0a);
+      if (nl >= 0 && size + nl <= MAX_HEADER_BYTES) {
+        chunks.push(chunk.subarray(0, nl));
+        const raw = Buffer.concat(chunks);
+        const line = new TextDecoder("utf-8", { fatal: true });
+        try { finish({ line: line.decode(raw), rest: chunk.subarray(nl + 1) }); } catch { finish({ error: "the connection header is not UTF-8" }); }
+        return;
+      }
+      size += chunk.length;
+      chunks.push(chunk);
+      if (size > MAX_HEADER_BYTES) finish({ error: `the connection header is longer than ${MAX_HEADER_BYTES} bytes` });
+    };
+    const onEnd = () => finish({ error: "the connection ended before its header" });
+    const timer = setTimeout(() => finish({ error: "no connection header in time" }), timeoutMs);
+    sock.on("data", onData);
+    sock.once("end", onEnd);
+    sock.once("close", onEnd);
+    sock.resume();
+  });
+}
+
+function withDeadline<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+  return new Promise(resolve => {
+    const t = setTimeout(() => resolve(undefined), ms);
+    p.then(v => { clearTimeout(t); resolve(v); }, () => { clearTimeout(t); resolve(undefined); });
+  });
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Process wiring
+
+/** Linux inside WSL (Windows owns the PC's tailnet addresses). */
+export function runningInWsl(): boolean {
+  if (process.platform !== "linux") return false;
+  try { if (fs.existsSync("/proc/sys/fs/binfmt_misc/WSLInterop")) return true; } catch { /* ignore */ }
+  return os.release().toLowerCase().includes("microsoft");
+}
+
+/** The `tailscale` CLI: on PATH, else where the official installers put it. */
+export function tailscaleRunner(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): TailscaleRunner {
+  const candidates = ["tailscale"];
+  if (platform === "win32") candidates.push(path.join(env.ProgramFiles ?? "C:\\Program Files", "Tailscale", "tailscale.exe"));
+  if (platform === "darwin") candidates.push("/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale");
+  let found: string | undefined;
+  return async (args, timeoutMs) => {
+    let last: RunResult | undefined;
+    for (const program of found ? [found] : candidates) {
+      const r = await run(program, args, { env, timeoutMs, maxBytes: 8 * 1024 * 1024 });
+      if (r.failure === "ENOENT") { last = r; continue; }
+      found = program;
+      return r;
+    }
+    found = undefined;
+    return last ?? { code: null, stdout: "", stderr: "", failure: "ENOENT" };
+  };
+}
+
+export const nodeSpawner: Spawner = (program, args, env) =>
+  nodeSpawn(program, args, { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, shell: false });
+
+/** `hirdd listen`: runs until a signal. */
+export async function runListen(env: NodeJS.ProcessEnv, home: string, script: string): Promise<void> {
+  const listener = new TailnetListener({
+    home,
+    tailscale: tailscaleRunner(env),
+    spawn: nodeSpawner,
+    platform: process.platform,
+    inWsl: runningInWsl(),
+    selfConnect: { program: process.execPath, args: [...process.execArgv, script, "connect"] },
+    wslExe: path.join(env.SystemRoot ?? env.windir ?? "C:\\Windows", "System32", "wsl.exe"),
+    env,
+    log: line => { process.stderr.write(`${new Date().toISOString()} ${line}\n`); },
+  });
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+    process.on(sig, () => void listener.stop().then(() => process.exit(0)));
+  }
+  await listener.start();
+  // Inside WSL nothing is bound and no timer runs; keep the process (a service) alive anyway.
+  setInterval(() => {}, 1 << 30);
+}

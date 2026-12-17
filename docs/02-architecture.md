@@ -919,6 +919,42 @@ ssh/wsl/local child ──► hirdd connect   (a small stdio ⇄ socket bridge)
 `hirdd connect` attaches to the running daemon, starting it first if needed. This is the same
 shape Codex itself uses.
 
+**`hirdd listen` (the tailnet transport, [tailnet-transport](decisions/tailnet-transport.md)).**
+On a target reached over Tailscale, the hub dials TCP port **47381** instead of running an SSH
+or `wsl.exe` child. `hirdd listen` (`daemon/src/tailnet/listener.ts`) binds that port on exactly
+the addresses `tailscale status --json` reports in `Self.TailscaleIPs`, never a wildcard or LAN
+address. It re-checks them every 30 s and binds new ones and closes vanished ones. While
+Tailscale does not answer, it retries from 2 s, doubling up to 30 s. A Linux `hirdd` inside WSL
+does not listen, because the Windows side owns the PC's tailnet addresses. Each connection then
+goes through these steps:
+
+1. **Whois, before a byte is read.** `tailscale whois --json <ip>:<port>` (`[ipv6]:port`) must
+   name this machine's own login (`User[Self.UserID].LoginName`, case-insensitive) and an
+   untagged node. Anything else is closed with no reply. At most 8 connections are checked at
+   once and more are closed. Whois has 10 s. The hub's identity is whois's `Node.StableID` and
+   `Node.Name`, never anything the client sends.
+2. **One header line** from the hub (UTF-8 JSON, `\n`-terminated, at most 16 KiB, within 15 s):
+   `{"target":"host"|{"wsl":{"distro":…,"user":…|null}},"env":{"HIRD_…":"…"},"stage0Bytes":n}`.
+   Env names match `^HIRD_[A-Z0-9_]+$`, values hold no `\n`, `\r` or `'`, and there are at most
+   64. `stage0Bytes` is an integer from 1 to 65536. A distro or user is non-empty, has no
+   control characters and does not start with `-`.
+3. **Ownership.** `~/.hird/hubs.json` (`{"hubs":[{"node":"<StableID>","name":"…"}]}`, `0600`
+   in `0700`) must list the hub's node. A missing file gets `notSetUp`, and an unlisted hub gets
+   `notOwner` with the listed hubs' names. A malformed header gets `badRequest`.
+4. **One reply line**: `{"ok":true,"os":"linux"|"windows"|"darwin","stage0":bool}`, or
+   `{"error":{"code":"notOwner"|"notSetUp"|"badRequest"|"unavailable","message":…,"hubs":[…]}}`
+   and the connection is closed.
+5. **One child, bridged.** On Linux and macOS this is stage 0, spawned without a shell in
+   between: `sh -c 'eval "$(dd bs=1 count=<n> 2>/dev/null)"' hird-stage0 'HIRD_…=…' …`. The hub
+   then sends stage 0 and the dialogue continues as over SSH. On Windows, the host target runs
+   this installation's own `hirdd connect` (`stage0:false`, with the header's `HIRD_` variables
+   added to its environment). A WSL target runs `wsl.exe -d <distro> [-u <user>] --exec sh -c
+   <same program> hird-stage0 …`, which is `--exec` as in the WSL transport, so no login shell
+   re-splits the program. A WSL target on Linux or macOS is a `badRequest`. Socket and child are
+   piped both ways, and bytes that came after the header go to the child first. The child's
+   standard error goes to `hirdd listen`'s log, at most 16 KiB per connection. When the socket
+   closes the child is killed, and when the child ends the socket is closed.
+
 If the previous daemon is sealing inherited journals after an upgrade, the successor waits
 for its writer claim. It reports `hirdd startup sealing: N/M` on standard error while it waits.
 The wait scales with the remaining work and caps at 35 seconds, leaving room to initialize
