@@ -1,7 +1,9 @@
 # Agent call ring wait
 
-- **Status:** Proposed (owner, 2026-12-16: ring for about 15 minutes, configurable in the hub's
-  settings from 1 minute to 1 hour; the agent does not block on the call).
+- **Status:** Confirmed (owner, 2026-12-16: ring for about 15 minutes, configurable in the hub's
+  settings from 1 minute to 1 hour; the agent does not block on the call. 2026-12-17: the
+  details below, including admission without an attached phone, no notice after a `hirdd`
+  restart, the fixed choices 1–60 min and the two 45-second limits).
 
 Supersedes the 45-second ring of [agent-initiated-voip-calls](agent-initiated-voip-calls.md).
 An agent that waits longer for the user usually gains more than one that gives up: the phone

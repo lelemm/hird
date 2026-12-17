@@ -1,6 +1,6 @@
 # Android battery optimizations
 
-- **Status:** Proposed
+- **Status:** Confirmed (owner, 2026-12-17: every detail below, including the 90 s foreground keepalive, the 5-minute reattach cap with a 30-minute fallback while offline, the background deferral set and pausing WebViews).
 
 Follow-up to [P620](P620.md), [P703](P703.md), and [P711](P711.md) eliminating the remaining background CPU wakeups, Tailscale/cellular radio wakeups, redundant background view rebuilds, and Android IPC/WebView drain without breaking wire compatibility or delaying urgent notifications (`NeedsAttention`, `call_user`, `finishNotice`, exhausted orchestration budgets).
 
