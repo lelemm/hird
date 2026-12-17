@@ -41,6 +41,7 @@ fn project(id: &str, name: &str) -> Project {
         icon_repo_identity: None,
         folder_missing: None,
         created_at: Timestamp::new("2026-01-01T00:00:00Z"),
+        renamed_at: None,
         discovery: None,
         default_tier: None,
     }

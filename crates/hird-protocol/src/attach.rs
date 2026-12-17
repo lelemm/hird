@@ -500,6 +500,17 @@ pub mod names {
     pub const RATE_LIMITS_GET: &str = "hub/rateLimits/get";
     /// Hub → window notification: those accounts changed ([`RateLimitsResult`]).
     pub const RATE_LIMITS_CHANGED: &str = "hub/rateLimits/changed";
+    /// Hub → window notification: something about a project's one name the user is told once —
+    /// a later rename replaced another, or a rename the hub sent is uncertain or was refused
+    /// (cross-machine-projects) ([`HubProjectNameNotice`]).
+    pub const PROJECT_NAME_NOTICE: &str = "hub/projects/nameNotice";
+}
+
+/// `hub/projects/nameNotice` params: one window-wide notice, as a sentence.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubProjectNameNotice {
+    pub text: String,
 }
 
 /// Largest edge the hub will produce for an inline upload preview.

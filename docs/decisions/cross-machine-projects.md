@@ -35,6 +35,13 @@ every machine, and an agent may have HIRD clone the project onto a machine that 
 - A registration created later, or one that joins the identity on Change Folder, takes the
   project's name.
 - The name stays on the target, so `hirdd` knows it without the hub (MCP, identity block).
+- *Proposed (implementation, slice 1):* "later" is decided by a `renamedAt` that `hirdd` stamps
+  on `project/rename` (optional on `Project`; from an older `hirdd`, the time the hub saw the
+  new name). The migration runs over the registrations the hub knows at its first start with
+  this change; a target it first sees afterwards joins and takes the project's name. A rename
+  the hub sent whose answer never came is shown as uncertain and not sent again; notices
+  (replaced, uncertain, refused) are kept until a window has shown them
+  (`hub/projects/nameNotice`).
 
 ## Sidebar
 

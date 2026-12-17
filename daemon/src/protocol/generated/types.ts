@@ -5361,6 +5361,13 @@ export interface Project {
    */
   name: string;
   /**
+   * When `project/rename` last changed the name on this target (cross-machine-projects).
+   * The hub uses it so that, of two registrations of one project renamed while apart, the
+   * later rename wins. Absent until the project is renamed, and from an older `hirdd`
+   * (the hub then uses the time it saw the new name).
+   */
+  renamedAt?: Timestamp | null;
+  /**
    * Where the folder sits in a git repository, when it is in one (noted when the project
    * is created, refreshed when the target starts).
    */

@@ -30,6 +30,12 @@ pub struct Project {
     pub folder_missing: Option<bool>,
     /// Creation time.
     pub created_at: Timestamp,
+    /// When `project/rename` last changed the name on this target (cross-machine-projects).
+    /// The hub uses it so that, of two registrations of one project renamed while apart, the
+    /// later rename wins. Absent until the project is renamed, and from an older `hirdd`
+    /// (the hub then uses the time it saw the new name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_at: Option<Timestamp>,
     /// Whether `hirdd` discovers conversations HIRD did not start in this project (P428).
     /// Always sent by a `hirdd` that has `project/setDiscovery`; absent from an older one,
     /// which then offers no way to change it.
