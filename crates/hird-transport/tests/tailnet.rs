@@ -243,3 +243,31 @@ async fn with_stage0_the_hub_installs_and_hands_over_as_over_ssh() {
     drop(stream);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// Against a real `hirdd listen` on another machine of the tailnet, run on demand:
+/// `HIRD_E2E_TAILNET_ADDR=<its Tailscale IP> HIRD_E2E_TAILNET_HOME=<a scratch HIRD_HOME there>
+/// [HIRD_E2E_TAILNET_NODE=<node.js there>] cargo test -p hird-transport --test tailnet -- --ignored`.
+/// The listener must list this machine's node in `<scratch home>/hubs.json`. Stage 0 installs the
+/// echo daemon into the scratch home only, and the stream after the hand-over must echo back.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "needs a real hirdd listener on another tailnet machine"]
+async fn end_to_end_against_a_real_listener() {
+    let addr: IpAddr = std::env::var("HIRD_E2E_TAILNET_ADDR").expect("HIRD_E2E_TAILNET_ADDR").parse().unwrap();
+    let home = std::env::var("HIRD_E2E_TAILNET_HOME").expect("HIRD_E2E_TAILNET_HOME");
+    let mut c = TailnetConfig::new("e2e", TailnetTarget::Host, Arc::new(Fixed(Ok(vec![addr]))), Some(DaemonBundle::new("0.0.9", ECHO_DAEMON.to_vec())));
+    c.env.push(("HIRD_HOME".into(), home));
+    if let Ok(node) = std::env::var("HIRD_E2E_TAILNET_NODE") {
+        c.env.push(("HIRD_NODE".into(), node));
+    }
+    let mut stream = TailnetConnector::new(c).connect(&ConnectCtx::default()).await.expect("connects and runs stage 0");
+    let payload: Vec<u8> = (0..=255u8).cycle().take(100_000).collect();
+    let mut back = vec![0u8; payload.len()];
+    let writer = async {
+        stream.writer.write_all(&payload).await.unwrap();
+        stream.writer.flush().await.unwrap();
+    };
+    let reader = tokio::time::timeout(Duration::from_secs(60), stream.reader.read_exact(&mut back));
+    let ((), read) = tokio::join!(writer, reader);
+    read.expect("echo in time").unwrap();
+    assert_eq!(back, payload, "binary-clean across machines");
+}
