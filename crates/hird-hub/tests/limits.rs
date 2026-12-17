@@ -141,3 +141,31 @@ fn a_target_that_answers_with_no_reports_is_known_and_the_windows_are_told() {
     assert!(get(&c, false).accounts.is_empty());
     assert!(changes(&c.drain()).iter().any(|x| x.known.contains(&id)), "hub/rateLimits/changed says so");
 }
+
+#[test]
+fn a_target_without_rate_limits_or_whose_ask_fails_is_known() {
+    let home = Home::new();
+    // No instance there reports limits (an older hirdd, or a harness without them).
+    let plain = FakeDaemon::new("plain");
+    plain.set_providers(vec![json!({ "instance": "pi_x", "kind": "x", "displayName": "X", "backend": "sdk", "store": { "key": null },
+        "status": "ready", "capabilities": ["threadList"], "revision": 1 })]);
+    // Its instances do, but reading them fails.
+    let broken = FakeDaemon::new("broken");
+    broken.set_providers(vec![provider("pi_claude", "claude")]);
+    broken.fail_rate_limits();
+    home.fakes.add(&plain);
+    home.fakes.add(&broken);
+    let hub = home.start();
+    let c = hub.client();
+    let p = c.add_target("plain").id;
+    let b = c.add_target("broken").id;
+    c.wait_status(&p, ConnectionStatus::Connected);
+    c.wait_status(&b, ConnectionStatus::Connected);
+    wait_until("both known", || {
+        let known = get(&c, false).known;
+        known.contains(&p) && known.contains(&b)
+    });
+    assert!(plain.rate_limit_asks().is_empty(), "nothing to ask there");
+    assert_eq!(broken.rate_limit_asks(), vec![false]);
+}
+

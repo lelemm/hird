@@ -26,8 +26,8 @@ pub(crate) struct LimitsState {
     capable: HashSet<TargetId>,
     /// When each target was last asked to refresh.
     asked: HashMap<TargetId, Instant>,
-    /// Targets that answered `provider/rateLimits` since the hub started (with or without
-    /// reports): their limits are known, even when they have none.
+    /// Targets whose limits are known since the hub started: they answered `provider/rateLimits`
+    /// (with or without reports), the ask failed, or no instance there reports limits.
     answered: HashSet<TargetId>,
 }
 
@@ -67,6 +67,8 @@ impl Core {
             self.limits_ask(id, false);
         } else {
             self.limits.capable.remove(id);
+            // No instance there has limits to report (or an older `hirdd`): they are known.
+            self.limits_known(id);
         }
     }
 
@@ -78,13 +80,24 @@ impl Core {
 
     /// The target's answer to `provider/rateLimits`.
     pub(super) fn limits_answered(&mut self, id: &TargetId, outcome: Result<Value, ErrorObject>) {
-        let Ok(result) = outcome.and_then(|w| self.decode_typed::<ProviderRateLimits>(id, w)) else { return };
+        let Ok(result) = outcome.and_then(|w| self.decode_typed::<ProviderRateLimits>(id, w)) else {
+            // Nothing more will come from this ask: what is known is what there is.
+            self.limits_known(id);
+            return;
+        };
         let ProviderRateLimitsResult { instances } = result;
         let first = self.limits.answered.insert(id.clone());
         let changed = self.limits.book.replace_target(id, instances);
         // A first answer makes the target's limits known, even when it changed nothing.
         if changed || first {
             self.limits_changed(changed);
+        }
+    }
+
+    /// The target's limits are known from now on; the windows are told the first time.
+    fn limits_known(&mut self, id: &TargetId) {
+        if self.limits.answered.insert(id.clone()) {
+            self.limits_changed(false);
         }
     }
 

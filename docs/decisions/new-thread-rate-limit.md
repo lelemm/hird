@@ -20,7 +20,8 @@ every ready one, is at its limit.
   Send is refused with the reason until another is picked. Only the default skips limited
   instances; a draft takes the default as its own as soon as it is drawn once the hub
   knows its target's limits (`RateLimitsResult.known`: the target answered since the hub
-  started, or values were kept), and before any harness-specific setting, so its settings, images, skills and Plan never move to another
+  started, its ask failed, none of its instances reports limits, or values were kept; `hirdd`
+  answers only after a read still on its way, up to five seconds), and before any harness-specific setting, so its settings, images, skills and Plan never move to another
   harness.
 - A schedule draft is not blocked: it runs later, when the limit may have reset.
 - Open threads keep working as before; this only affects choosing where a new one starts.
