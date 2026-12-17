@@ -53,7 +53,7 @@ fn clone_card(ui: &mut egui::Ui, v: &View<'_>, key: &ThreadKey, item: &hird_prot
         ui.label(&c.text);
         if let (Some(sent), Some(total)) = (c.sent, c.total) && total > 0 {
             #[allow(clippy::cast_precision_loss, reason = "a progress fraction")]
-            ui.add(egui::ProgressBar::new(sent as f32 / total as f32));
+            crate::dialog_ui::progress(ui, &p, Some(sent as f64 / total as f64));
         }
         if c.cancellable {
             let cancel = crate::ux::small_button(ui, &p, "Cancel");
@@ -866,11 +866,16 @@ fn permission_body(
     let mut decision = None;
     let mut focused = false;
     let decisions = [PermissionDecision::Allow, PermissionDecision::Deny, PermissionDecision::AlwaysAllow];
-    let buttons = [
+    let mut buttons = [
         GroupButton::new(Primary, "Allow", Some("Enter")),
         GroupButton::new(Quiet, "Deny", Some("Esc")),
         GroupButton::new(Quiet, "Always allow in this chat", None),
     ];
+    // Allowing waits for what the clone still needs (a projects folder, another folder name).
+    if blocked.is_some() {
+        buttons[0].enabled = false;
+        buttons[2].enabled = false;
+    }
     let group = ux::action_group(ui, &p, &buttons, Some((0, 1)), None);
     if v.ui.focus_card.as_ref() == Some(&item.id) && focus_actions(ui, &group.decisions) {
         v.ui.focus_card = None;

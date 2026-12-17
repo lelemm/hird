@@ -72,6 +72,7 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("tags-settings", "tags-settings"),
     ("browser-permission", "browser-permission"),
     ("clone-permission", "clone-permission"),
+    ("clone-card", "clone-card"),
     ("clone-projects-folder", "clone-projects-folder"),
     ("wake-active", "wake-active"),
     ("wake-ended", "wake-ended"),
@@ -1364,7 +1365,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         }
         return;
     }
-    if id == "clone-permission" {
+    if id == "clone-permission" || id == "clone-card" {
         // cross-machine-projects: the permission prompt asks to clone hird onto gpu-box (no
         // projects folder there yet), and a clone onto devbox is being sent.
         setup(app, "03");
@@ -1374,7 +1375,8 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         }
         app.pump_demo();
         app.open(&threads::orchestrator(), None);
-        app.ui.scroll_end = true;
+        app.ui.scroll_to = Some(if id == "clone-card" { "c3" } else { "request:r-clone" }.into());
+        app.ui.scroll_end = false;
         return;
     }
     if id == "clone-projects-folder" {
@@ -1383,7 +1385,14 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         app.ui.settings = true;
         app.ui.settings_page = Page::Targets;
         for t in &mut app.client.state.targets {
-            if let Some(d) = t.entry.state.daemon.as_mut() { d.projects_folder = true; }
+            let d = t.entry.state.daemon.get_or_insert_with(|| hird_protocol::attach::DaemonSummary {
+                build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false,
+                file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: true,
+                target_browser: false, target_browser_suggest: false, worktree_base: true, schedules: false,
+                schedule_forge_events: false, remote_desktop: false, project_clone: true, projects_folder: true,
+                terminal_unavailable_reason: None,
+            });
+            d.projects_folder = true;
         }
         app.client.state.projects_folders.insert("devbox".into(), Some("~/src".into()));
         app.client.state.projects_folders.insert("local".into(), None);

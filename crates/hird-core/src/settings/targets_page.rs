@@ -866,7 +866,8 @@ pub fn targets_page(
             None => continue,
         };
         row.caption = Some(match row.caption.take() {
-            Some(c) if !c.is_empty() => format!("{c} · {folder}"),
+            // First, so a long caption's ellipsis never hides it.
+            Some(c) if !c.is_empty() => format!("{folder} · {c}"),
             _ => folder,
         });
         row.actions.insert(0, ActionView::new(A::ProjectsFolder, "Projects folder…"));
