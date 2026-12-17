@@ -429,6 +429,7 @@ export class ServerConnection implements ConnectionView {
     const threadFamilyDelete = threadFamilyRetention && Array.isArray(p.clientFeatures) && p.clientFeatures.includes("threadFamilyDelete");
     this.dialect.setThreadFamilyRetention(threadFamilyRetention, threadFamilyDelete);
     this.dialect.projectIconRead = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("projectIconRead");
+    this.dialect.meshProjects = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("meshProjects");
     this.dialect.requestDismiss = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("requestDismiss");
     this.dialect.threadWake = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("threadWake");
     if (Array.isArray(p.clientFeatures) && p.clientFeatures.includes("indexPatches")) {

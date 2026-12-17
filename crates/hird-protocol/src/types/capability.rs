@@ -16,6 +16,10 @@ open_enum! {
         ImageGeneration = "imageGeneration",
         ProjectIconGenerate = "projectIconGenerate",
         ProjectIconRead = "projectIconRead",
+        /// The hub answers the mesh's cross-machine project questions (cross-machine-projects):
+        /// `projectThreads`, `listTargets.project`, and the `project` filter of `findThreads`
+        /// and `searchText`. Offered by the hub in `clientFeatures`.
+        MeshProjects = "meshProjects",
         /// This target supports loopback web previews.
         PortForward = "portForward",
         /// This target's `hirdd` supports the `hubHost/*` hub transfer methods.

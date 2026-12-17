@@ -554,6 +554,20 @@ impl Core {
                         || selector.name.as_ref().is_some_and(|name| folded(name) != folded(&b.project_name)) { continue; }
                     matches.push(ProjectIconMatch { target: target.clone(), id: b.registration.project_id.clone(), name: b.project_name.clone() });
                 }
+                // A name resolves to its repository identity (cross-machine-projects): every
+                // registration of a matched identity joins, whatever its own name, so one project
+                // on several machines is one match set, never an ambiguity.
+                if selector.name.is_some() {
+                    let keys: HashSet<&str> = matches.iter()
+                        .filter_map(|m| catalog.bindings.iter().find(|b| b.registration.target == m.target && b.registration.project_id == m.id))
+                        .map(|b| b.icon_key.as_str()).filter(|k| is_repo_key(k)).collect();
+                    for b in &catalog.bindings {
+                        let target = &b.registration.target;
+                        if !keys.contains(b.icon_key.as_str()) || !targets.contains(target) || selector.target.as_ref().is_some_and(|t| t != target)
+                            || matches.iter().any(|m| &m.target == target && m.id == b.registration.project_id) { continue; }
+                        matches.push(ProjectIconMatch { target: target.clone(), id: b.registration.project_id.clone(), name: b.project_name.clone() });
+                    }
+                }
                 matches.sort_by(|a, b| (&a.target, &a.id).cmp(&(&b.target, &b.id)));
                 resolve(&catalog, &p, matches, Instant::now())
             })();
@@ -601,6 +615,9 @@ impl Core {
 
 fn folded(name: &str) -> String { name.to_lowercase() }
 
+/** An icon key of a repository identity (P481), shared by its registrations on every target. */
+fn is_repo_key(key: &str) -> bool { key.starts_with("repo:") }
+
 fn empty_result(code: &str) -> ProjectIconResolveResult {
     ProjectIconResolveResult { matches: Vec::new(), total: 0, cursor: None, handle: None, revision: None, monogram: None,
         variants: Vec::new(), error_code: Some(code.into()) }
@@ -616,10 +633,12 @@ fn resolve(catalog: &a::HubProjectIconListResult, p: &ProjectIconResolveParams, 
         Some((b, state))
     };
     let first = entry(&matches[0]);
-    let same_active = first.is_some_and(|(b, state)| matches!(state, a::ProjectIconState::Set { .. })
-        && matches.iter().all(|m| entry(m).is_some_and(|(other, _)| other.icon_key == b.icon_key)));
+    let same_key = first.is_some_and(|(b, _)| matches.iter().all(|m| entry(m).is_some_and(|(other, _)| other.icon_key == b.icon_key)));
+    let same_active = same_key && first.is_some_and(|(_, state)| matches!(state, a::ProjectIconState::Set { .. }));
+    // One repository identity is one project, with or without artwork (cross-machine-projects).
+    let same_identity = same_key && first.is_some_and(|(b, _)| is_repo_key(&b.icon_key));
     let total = matches.len().min(u32::MAX as usize) as u32;
-    if matches.len() > 1 && !same_active {
+    if matches.len() > 1 && !same_active && !same_identity {
         // Bind paging to the caller, exact selector, and full candidate set (including names).
         let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&(&p.caller, &p.project, &matches)).unwrap_or_default()));
         let start = match &p.cursor {
@@ -741,6 +760,20 @@ mod tests {
         assert!(next.cursor.is_none());
         p.caller = Address::new(&TargetId::new("other"), &ThreadId::new("thread"));
         assert!(resolve(&catalog, &p, matches, Instant::now()).is_err());
+    }
+
+    #[test]
+    fn one_repository_identity_on_several_targets_is_one_project_even_without_artwork() {
+        let matches = vec![key(1), key(2)];
+        let mut catalog = catalog(&matches);
+        for b in &mut catalog.bindings { b.icon_key = "repo:abc".into(); }
+        catalog.states.clear();
+        catalog.states.insert("repo:abc".into(), a::ProjectIconState::NeverSet { asset_revision: "r1".into() });
+        let (r, handle) = resolve(&catalog, &request(), matches, Instant::now()).unwrap();
+        assert_eq!(r.error_code, None, "not ambiguous across machines");
+        assert_eq!(r.total, 2);
+        assert_eq!(r.monogram.as_deref(), Some("E"));
+        assert!(handle.is_none());
     }
 
     #[test]

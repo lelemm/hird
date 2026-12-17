@@ -118,6 +118,7 @@ pub(crate) fn message(id: &str, from: &Address, to: &Address, kind: MeshMessageK
         root: None,
         delivery: None,
         report_reminder: None,
+        sender_project: None,
     }
 }
 

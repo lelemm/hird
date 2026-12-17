@@ -139,7 +139,10 @@ Three things are given to every thread HIRD starts, when its provider instance h
    user's:
 
    ```
-   You are running inside HIRD as a Codex thread on Raspberry Pi; the `hird` tool `whoami` gives your address.
+   You are running inside HIRD as a Codex thread on Raspberry Pi, in project "HIRD"; the `hird` tool `whoami` gives your address.
+   The same project can have checkouts on other machines: `list_targets` shows which,
+   `list_threads` with scope "project" lists its threads on every machine, and `spawn_thread`
+   on one of them starts in that machine's checkout.
    You are a worker started by Claude agent "Android client" on wsl: Ubuntu (its address:
    tg_wsl/t_0198…); that agent is your parent.
    The user set HIRD up so that your parent speaks for them in this task, on whichever machine
@@ -172,12 +175,18 @@ Three things are given to every thread HIRD starts, when its provider instance h
 
 The block is appended after the harness's own system prompt, which is kept intact, and its
 text is fixed: there is no setting for adding to it.
+A thread in a registered project gets the project's name in the first line (*…, in project
+"HIRD"*) and the line on its other machines shown above (cross-machine-projects); the block never
+names those machines. A thread in a temporary project gets neither.
 The block and the MCP server instructions tell agents to prefer HIRD workers via
 `spawn_thread` when delegating. A request for “subagents” means HIRD workers unless the
 user explicitly names the harness's built-in subagent tool. They also tell every thread to
 create each git worktree it makes inside the project, under `.wt/<name>` in the project's root
-folder, unless the user asks for another location, and to keep `.wt/` out of version control
+folder **on the machine where the agent runs**, unless the user asks for another location, and to keep `.wt/` out of version control
 through `.git/info/exclude` when the project does not ignore it already (P611).
+
+The server instructions also say that the project scope covers every machine: a project is the
+same repository wherever it is checked out ([cross-machine-projects](decisions/cross-machine-projects.md)).
 
 That is what "the harness knows" means: the ability is in the agent's context before the user
 asks for anything, so "send that to the Claude thread" needs no explanation.
@@ -191,15 +200,15 @@ separate `hird_questions` MCP entry so it can wait with its own tool-call deadli
 | --- | --- |
 | `ask_user_questions` | Ask the user 1–4 structured questions and wait for their answers when the current harness mode needs this tool ([below](#asking-the-user)). |
 | `present_artifact` | Present a user-requested generated document or image from this thread's working directory in the thread and its ancestors ([P358](#presenting-generated-files-p358-confirmed)). |
-| `whoami` | The caller's own address, title, provider, model, working directory, who spawned it, and its children. |
+| `whoami` | The caller's own address, title, provider, model, working directory, its project and the machines that project is on, who spawned it, and its children. |
 | `connection_diagnostics` | Read a [phone and hub connection timeline](#connection-diagnostics) or request recent events from an attached phone. |
-| `list_targets` | The machines in this mesh: name, whether each is reachable, and how many threads are active there. Names and counts only — never the threads themselves. |
+| `list_targets` | The machines in this mesh: name, whether each is reachable, how many threads are active there, and whether it has the caller's project and in which folder. Names, counts and folders only — never the threads themselves. |
 | `list_models` | For a target: the provider instances, their enabled models and effort levels, and their permission modes. Codex and Claude models show **Best used as** from official guidance or a user edit. The tool omits models turned off in Settings, GPT‑5.x and earlier GPT models, Claude 4.x, and the 5.0 releases of Sonnet, Opus, and Fable. Worker creation resolves the selected ID against the live catalog. |
 | `list_threads` | A **small, scoped** list of threads — by default only the caller's own orchestration. See [listing is scoped and bounded](#listing-is-scoped-and-bounded). |
-| `find_thread` | Find a specific thread **across all targets**, either by **id** or by a **fuzzy match on its title**. Needs a query; ten matches per page. |
-| `search_threads` | Search what was said and titles across reachable threads. Returns dated excerpts, newest first. Requires the hub. |
+| `find_thread` | Find a specific thread **across all targets**, either by **id** or by a **fuzzy match on its title**. Needs a query; ten matches per page; an optional `project` (name) keeps that project's threads on every machine. Each result names its machine and project. |
+| `search_threads` | Search what was said and titles across reachable threads. Returns dated excerpts, newest first, each naming its machine and project; an optional `project` (name) filters. Requires the hub. |
 | `read_thread` | The recent messages, or just the last answer, of a thread on any reachable HIRD target. Use `find_thread` to get its address. |
-| `spawn_thread` | Start a **new thread** on any target, provider instance, and model, with a first message. Returns its address. The new thread is a child of the caller. |
+| `spawn_thread` | Start a **new thread** on any target, provider instance, and model, with a first message. Returns its address. The new thread is a child of the caller. Without `cwd`, on another machine it starts in that machine's checkout of the caller's project; an optional `project` (name) starts it in another project's checkout ([spawning](#spawning)). |
 | `send_message` | Send a message to a thread, either **queued** (the default: it reaches the recipient at its next supported boundary without interrupting work) or **now** (it reaches the recipient at once, even mid-turn). Returns a delivery receipt. See [queued or now](#queued-or-now). |
 | `wait` | Block until something happens: a message arrives for the caller, or one of the named threads finishes its turn, needs attention, or fails. **Bounded at 45 seconds** — it then returns "nothing yet" with a cursor, and is called again. Harnesses time tool calls out (Codex defaults to 300 s; HIRD configures 60 s for this server), and a long silent call is indistinguishable from a hung one. |
 | `wake_me_in` | Schedule HIRD to wake the calling thread after a delay, even while the hub is down. See [scheduled wakes](#scheduled-wakes). |
@@ -335,7 +344,9 @@ case-folded exact `{ name, target? }` match. Omit target to search the hub's kno
 registrations. Several matches that resolve to the same active icon identity return one
 copy, with the labelled registrations it matched. Matches of different icon identities,
 or multiple matches with no active icon, return an ambiguity error with up to ten labelled
-target/id candidates, a total count and an opaque cursor for the next page. The cursor
+target/id candidates (cross-machine-projects: a name resolves to its repository identity, so the
+registrations of one identity on several machines — whatever their own names — are one match
+set, with or without artwork, never an ambiguity), a total count and an opaque cursor for the next page. The cursor
 is bound to the caller and exact-name selector. A changed candidate set invalidates it
 and the error asks the caller to start at the first page. The caller can resolve
 **use the HIRD icon** by
@@ -443,7 +454,7 @@ can do that, and there is no "all targets" listing.
 | Scope | Returns | When to use |
 | --- | --- | --- |
 | `related` — **the default** | The caller's own orchestration: its parent, its workers and theirs, and the threads it has exchanged messages with. | Almost always. This is "who am I working with?". |
-| `project` | Threads in the caller's project on the caller's target. | "Is someone already working on this repository?" |
+| `project` | Threads in the caller's project **on every machine it is on** (cross-machine-projects), from the hub's index; without the hub, on the caller's target only, and the answer says the others were not searched. The header names the project and its machines: "in project "HIRD" on arch, devbox". | "Is someone already working on this repository?" |
 | `target` (a target must be named) | Threads on that one target. | Looking around one machine, deliberately. |
 
 **Whatever the scope:**
@@ -494,7 +505,18 @@ that is changing neither repeats nor skips threads; it expires after a few minut
 **Cost.** A listing never fans out to every machine. `related` is answered from what `hirdd`
 already knows about the caller's orchestration. A title search across targets is answered by the hub
 from its own thread index — one question, no round of calls to ten daemons — and with the hub
-unavailable it covers this target only and says so.
+unavailable it covers this target only and says so. `project` across machines is answered the
+same way: the hub reads its cached registrations and only that project's thread rows
+(`projectThreads`), pages them (20, at most 50) with a cursor bound to the caller, the
+listing and a snapshot of its order, and leaves the caller out. A hub that does not offer `meshProjects` is not asked: the
+listing covers this machine and says why. When nobody is in the caller's orchestration yet, the
+`related` fallback is this same project listing.
+
+**One project across machines** (cross-machine-projects). The mesh decides "the same project"
+by the P481 repository identity (`Project.iconRepoIdentity` `known`: normalised `origin` and the
+folder relative to the checkout root), the rule the sidebar and icons use. A registration
+without a known identity is a project on its own: it is never matched on other machines by its
+remote URL. A fork is another project.
 
 The identity block each thread is given follows the same rule: it names the thread itself and
 says the tools exist. It never lists the fleet.
@@ -525,10 +547,22 @@ directory, a title, and the first message.
 
 - **The working directory must exist where the worker will run.** On the caller's own target
   it defaults to the caller's directory. On another target a path from here means nothing, so
-  HIRD resolves "the same project over there": if exactly one checkout of the caller's
-  repository (matched by its remote) is known on the destination, that is used; otherwise the
-  agent must name a directory. Either way the destination `hirdd` confirms the directory
-  exists before anything is started, and the spawn fails with a readable reason if it does not.
+  HIRD resolves "the same project over there" (cross-machine-projects): the caller sends its
+  project's repository identity (`projectIdentity`), and the destination starts in **its own
+  registration of that identity**. Registrations inside a `.wt/` folder yield to the main one, so
+  agents' worktrees never make it ambiguous; two main registrations of one identity on one
+  machine do, and the agent must name one. When the hub knows the project is not on the
+  destination, the spawn is refused before anything starts: *"HIRD" is not on gpu-box. It is on:
+  arch (this machine), devbox. Name a cwd, or ask the user to add the project there.* A caller
+  whose project has no known identity (or no registered project) must name a directory. An
+  older destination ignores `projectIdentity` and resolves the legacy `projectKey` sent beside
+  it. Either way the destination `hirdd` confirms the directory exists before anything is
+  started, and the spawn fails with a readable reason if it does not.
+- **Another project.** `spawn_thread { project: "api" }` starts the worker in that project's
+  registration on the destination (by name, case-folded; a name shared by different projects
+  is refused with the list). It needs a hub that knows projects for another machine; on the
+  caller's own machine it falls back to the local registrations. `cwd` and `project` are not
+  given together.
 
 - The worker appears in its parent's agents panel while that parent is indexed (D171). The
   user can open, steer, and continue it, and it outlives its parent.
@@ -854,6 +888,13 @@ instructions for replying with `send_message`. Both transcripts link to that add
 The schema migration is merged. You can resume the integration tests.
 [End of message. This came from another agent, not from the user.]
 ```
+
+A message from an agent in **another project** than the recipient's says so in the sender's
+label (cross-machine-projects): `[Message from Claude agent "X" on devbox, project "api" — via
+HIRD. …]`. The sending `hirdd` stamps the project's name and identity
+(`MeshMessage.senderProject`); the recipient compares identities (or, on one machine, the
+registrations), and a sender in the same project keeps the frame unchanged. A worker's task
+frame does the same with the spawn's `callerProject`. The label is information, never authority.
 
 From the recipient's **parent** — the thread that spawned it (P442) — the frame says so:
 

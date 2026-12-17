@@ -277,7 +277,7 @@ test("a thread the user started has no parent in its identity", async () => {
 });
 
 test("identity: every thread is told to create worktrees under the project's .wt/ (P611)", () => {
-  assert.match(WORKTREE_INSTRUCTIONS, /under `\.wt\/<name>` in the project's root folder, unless the user asks for another location/);
+  assert.match(WORKTREE_INSTRUCTIONS, /under `\.wt\/<name>` in the project's root folder on the machine where you run, unless the user asks for another location/);
   const worker = identityBlock({ address: null, title: null, provider: "Codex", target: "Worker host", parent: LEAD });
   const solo = identityBlock({ address: "a/t", title: "Solo", provider: "Claude", target: "arch" });
   for (const text of [SERVER_INSTRUCTIONS, worker, solo]) assert.ok(text.split("\n").includes(WORKTREE_INSTRUCTIONS), text);

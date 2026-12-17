@@ -34,11 +34,17 @@ import type {
   MeshMessage,
   MeshPeer,
   MeshPermissionAction,
+  MeshProjectInfo,
+  MeshProjectLabel,
+  MeshProjectSelector,
   MeshQuery,
   MeshQueryParams,
   MeshThreadFilter,
   MeshThreadInfo,
   ModeInfo,
+  Project,
+  ProjectIconRepoIdentity,
+  ProjectThreadsReply,
   ProviderDescriptor,
   Receipt,
   ReceiptReason,
@@ -49,6 +55,7 @@ import type {
   ThreadHold,
   ThreadState,
   ThreadSummary,
+  TargetCount,
   TranscriptEntry,
   TurnId,
   TurnOrigin,
@@ -176,6 +183,36 @@ function isActive(s: ThreadSummary, now: number): boolean {
   if (s.state === "running" || s.state === "waiting" || s.state === "needsAttention") return true;
   if (s.originKind === "programmatic") return false;
   return now - Date.parse(s.updatedAt) <= ACTIVE_WINDOW_MS;
+}
+
+type KnownIdentity = Extract<ProjectIconRepoIdentity, { state: "known" }>;
+
+/** A P481 repository identity when it is `known` (cross-machine-projects); otherwise none. */
+function knownIdentity(i: ProjectIconRepoIdentity | null | undefined): KnownIdentity | null {
+  return i && i.state === "known" && typeof i.origin === "string" && typeof i.relativeFolder === "string" ? i : null;
+}
+
+/** Two registrations are one project when their known identities are equal. */
+function sameIdentity(a: ProjectIconRepoIdentity | null | undefined, b: ProjectIconRepoIdentity | null | undefined): boolean {
+  const x = knownIdentity(a);
+  const y = knownIdentity(b);
+  return !!x && !!y && x.origin === y.origin && x.relativeFolder === y.relativeFolder;
+}
+
+/** Whether `child` is `folder` or inside it. */
+function within(folder: string, child: string): boolean {
+  const rel = path.relative(folder, child);
+  return rel === "" || (!!rel && !rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/** A checkout HIRD's agents made inside another one (`.wt/<name>`, P611). */
+function inWorktreeFolder(folder: string): boolean {
+  return folder.split(/[\\/]+/).includes(".wt");
+}
+
+/** `arch, devbox` — the machines of a project, this one marked. */
+function machineList(names: string[]): string {
+  return names.length ? names.join(", ") : "no machine";
 }
 
 function words(s: string): string[] {
@@ -570,15 +607,94 @@ export class Mesh implements CoreMeshHooks {
     return `${who}${title} on ${p.targetName ?? "another machine"}`;
   }
 
-  private line(info: MeshThreadInfo, lastKnown = false): string {
+  private line(info: MeshThreadInfo, lastKnown = false, withProject = false): string {
     const p = info.peer;
     const model = p.model ? ` / ${p.model}` : "";
-    return `- ${p.address} "${p.title ?? "Untitled"}" — ${info.state}${lastKnown ? " (last known)" : ""} · ${p.provider ?? "?"}${model} · ${p.targetName ?? "?"}`;
+    return `- ${p.address} "${p.title ?? "Untitled"}" — ${info.state}${lastKnown ? " (last known)" : ""} · ${p.provider ?? "?"}${model} · ${p.targetName ?? "?"}${withProject ? this.projectNote(info) : ""}`;
+  }
+
+  /** ` · project "HIRD"` for a listing that spans projects (a temporary project is its folder). */
+  private projectNote(info: MeshThreadInfo): string {
+    const ref = info.project;
+    if (!ref?.displayName) return "";
+    return ref.kind === "temporary" ? ` · no project (${safeLabel(clip(ref.path, 160))})` : ` · project "${safeLabel(clip(ref.displayName, 120))}"`;
   }
 
   private infoOf(rt: ThreadRuntime): MeshThreadInfo {
     const s = this.core.summaryOf(rt);
     return { peer: this.peerOf(rt), state: s.state, ...(s.spawnedBy ? { spawnedBy: s.spawnedBy } : {}), cwd: s.cwd, ...(s.project ? { project: s.project } : {}) };
+  }
+
+  // ── Projects across machines (docs/decisions/cross-machine-projects.md) ─────────────
+
+  /** The registered project a thread is in, if any (a temporary project is none). */
+  private projectOf(rt: ThreadRuntime): Project | null {
+    const ref = this.core.summaryOf(rt).project;
+    if (!ref || ref.kind === "temporary" || !ref.id) return null;
+    return this.core.projects.get(ref.id) ?? null;
+  }
+
+  /** The registration whose folder holds `folder` most closely (a worker's new cwd). */
+  private projectAt(folder: string): Project | null {
+    let best: Project | null = null;
+    for (const p of this.core.projects.list()) {
+      if (within(p.folder, folder) && (!best || p.folder.length > best.folder.length)) best = p;
+    }
+    return best;
+  }
+
+  private labelOfProject(p: Project | null): MeshProjectLabel | null {
+    if (!p) return null;
+    const identity = knownIdentity(p.iconRepoIdentity);
+    return { name: p.name, ...(identity ? { identity } : {}) };
+  }
+
+  /**
+   * The suffix a frame's sender label gets when the sender is in another project than the
+   * recipient: `, project "api"`. Same project (by registration on one target, or by known
+   * identity across targets), an unknown project on either side, or none: nothing.
+   */
+  private projectSuffix(sender: { local: Project | null } | { remote: MeshProjectLabel | null | undefined }, recipient: Project | null): string {
+    if (!recipient) return "";
+    if ("local" in sender) {
+      const p = sender.local;
+      if (!p || p.id === recipient.id || sameIdentity(p.iconRepoIdentity, recipient.iconRepoIdentity)) return "";
+      return `, project "${safeLabel(clip(p.name, 120))}"`;
+    }
+    const label = sender.remote;
+    if (!label || typeof label.name !== "string" || !label.name.trim()) return "";
+    if (sameIdentity(label.identity, recipient.iconRepoIdentity)) return "";
+    return `, project "${safeLabel(clip(label.name.trim(), 120))}"`;
+  }
+
+  /** Whether the hub answers the mesh's cross-machine project questions. */
+  private hubKnowsProjects(): boolean {
+    return !!this.hub && !this.hub.isClosed && this.hub.view.features.allows("meshProjects");
+  }
+
+  /**
+   * A project's registrations on every machine, from the hub's index (`listTargets` with a
+   * project). `null` when the hub is not reachable or cannot say.
+   */
+  private async projectsOnMachines(rt: ThreadRuntime, project: MeshProjectSelector): Promise<{ projects: MeshProjectInfo[]; targets: TargetCount[] } | null> {
+    if (!this.hubKnowsProjects()) return null;
+    try {
+      const r = (await this.hubQuery(this.addressOf(rt.id), this.selfId(), { tool: "listTargets", project })) as { targets?: TargetCount[]; projects?: MeshProjectInfo[] | null };
+      return Array.isArray(r.projects) ? { projects: r.projects, targets: r.targets ?? [] } : null;
+    } catch (e) {
+      if (e instanceof RpcError) return null;
+      throw e;
+    }
+  }
+
+  /** `arch (this machine), devbox` — the machines a project is on. */
+  private machinesOf(info: MeshProjectInfo): string[] {
+    const out: string[] = [];
+    for (const c of info.checkouts) {
+      const name = `${c.targetName}${this.isSelfTarget(c.target) ? " (this machine)" : ""}`;
+      if (!out.includes(name)) out.push(name);
+    }
+    return out;
   }
 
   // ── Attachment: tickets and the provider hooks ─────────────────────────────────────
@@ -629,7 +745,9 @@ export class Mesh implements CoreMeshHooks {
     });
     // A fork's `native` is its source: the fork is another thread, with no parent of its own.
     const rt = req.native && req.phase !== "fork" ? this.core.threadByNative(instanceId, req.native) : undefined;
+    const project = rt ? this.projectOf(rt) : req.cwd ? this.projectAt(req.cwd) : null;
     const identity = identityBlock({
+      project: project?.name ?? null,
       address: rt ? this.addressOf(rt.id) : null,
       timeZone: await this.refreshUserTimeZone(),
       title: rt ? this.core.summaryOf(rt).title : null,
@@ -1143,7 +1261,7 @@ export class Mesh implements CoreMeshHooks {
           break;
         }
         case "whoami":
-          text = this.whoami(rt);
+          text = await this.whoami(rt);
           break;
         case "connection_diagnostics":
           return await connectionDiagnostics(a, query => this.hubQuery(this.addressOf(rt.id), this.selfId(), query));
@@ -1283,7 +1401,7 @@ export class Mesh implements CoreMeshHooks {
     return e.message;
   }
 
-  private whoami(rt: ThreadRuntime): string {
+  private async whoami(rt: ThreadRuntime): Promise<string> {
     const s = this.core.summaryOf(rt);
     const tm = this.store.peekThread(rt.id);
     const lines = [
@@ -1292,12 +1410,26 @@ export class Mesh implements CoreMeshHooks {
       `Provider: ${this.providerName(rt.record.instance)} (instance ${rt.record.instance})${s.model ? `, model ${s.model}` : ""}`,
       `Machine: ${this.selfName()}${this.store.state.self ? "" : " (the hub has not attached yet)"}`,
       `Working directory: ${rt.record.cwd}`,
+      ...(await this.projectLines(rt)),
       `Spawned by: ${tm?.spawnedBy ? `${tm.spawnedBy} (${this.labelOf(tm.spawnedBy)}) — your parent; it speaks for the user in your task` : "nobody (started by a person or outside HIRD)"}`,
       `Workers: ${tm && tm.children.length > 0 ? tm.children.map((c) => `${c} (${this.labelOf(c)})`).join("; ") : "none"}`,
       `Orchestration root: ${this.rootOf(rt)}`,
       `Agents setting of this chat: ${rt.committedRecord.agents ?? "ask"}`,
     ];
     return lines.join("\n");
+  }
+
+  /** `whoami`'s project lines: its name and the machines it is on (cross-machine-projects). */
+  private async projectLines(rt: ThreadRuntime): Promise<string[]> {
+    const project = this.projectOf(rt);
+    if (!project) return ["Project: none (a temporary project: this folder is not in a project the user added)"];
+    const head = `Project: "${project.name}" (here at ${project.folder})`;
+    const identity = knownIdentity(project.iconRepoIdentity);
+    if (!identity) return [head, `Project machines: ${this.selfName()} only (its repository has no identity HIRD can match on other machines)`];
+    const found = await this.projectsOnMachines(rt, { identity });
+    const info = found?.projects[0];
+    if (!info) return [head, `Project machines: ${this.selfName()} (this machine); other machines unknown: ${this.hub && !this.hub.isClosed ? "the HIRD hub cannot tell" : "the HIRD hub is not reachable"}`];
+    return [head, `Project machines: ${machineList(this.machinesOf(info))}`];
   }
 
   private async hubQuery(caller: Address, target: string, query: MeshQuery): Promise<Record<string, unknown>> {
@@ -1416,11 +1548,27 @@ export class Mesh implements CoreMeshHooks {
   }
 
   private async listTargets(rt: ThreadRuntime): Promise<string> {
+    const project = this.projectOf(rt);
+    const identity = knownIdentity(project?.iconRepoIdentity);
     if (this.hub && !this.hub.isClosed) {
       try {
-        const r = (await this.hubQuery(this.addressOf(rt.id), this.selfId(), { tool: "listTargets" })) as { targets?: Array<{ id: string; name: string; reachable: boolean; activeThreads: number }> };
-        const rows = (r.targets ?? []).map((t) => `- ${t.name}${this.isSelfTarget(t.id) ? " (this machine)" : ""} — ${t.reachable ? "reachable" : "not reachable"} · ${t.activeThreads} active thread${t.activeThreads === 1 ? "" : "s"}`);
-        return [`${rows.length} machine${rows.length === 1 ? "" : "s"} in this mesh:`, ...rows].join("\n");
+        // Also where the caller's project is, on each machine (cross-machine-projects).
+        const ask = identity && this.hubKnowsProjects();
+        const r = (await this.hubQuery(this.addressOf(rt.id), this.selfId(), { tool: "listTargets", ...(ask ? { project: { identity } } : {}) })) as { targets?: Array<{ id: string; name: string; reachable: boolean; activeThreads: number }>; projects?: MeshProjectInfo[] | null };
+        const info = ask && Array.isArray(r.projects) ? r.projects[0] ?? { name: project!.name, checkouts: [] } : null;
+        const where = (id: string): string => {
+          if (!project) return "";
+          if (info) {
+            const here = info.checkouts.filter((c) => c.target === id).map((c) => c.folder);
+            return here.length ? ` · has project "${project.name}" at ${here.join(", ")}` : ` · does not have project "${project.name}"`;
+          }
+          return this.isSelfTarget(id) ? ` · has project "${project.name}" at ${project.folder}` : "";
+        };
+        const rows = (r.targets ?? []).map((t) => `- ${t.name}${this.isSelfTarget(t.id) ? " (this machine)" : ""} — ${t.reachable ? "reachable" : "not reachable"} · ${t.activeThreads} active thread${t.activeThreads === 1 ? "" : "s"}${where(t.id)}`);
+        const note = !project ? []
+          : !identity ? [`Your project "${project.name}" has no repository identity HIRD can match on other machines; it is only on this machine.`]
+          : !info ? ["(The HIRD hub cannot say which other machines have your project.)"] : [];
+        return [`${rows.length} machine${rows.length === 1 ? "" : "s"} in this mesh:`, ...rows, ...note].join("\n");
       } catch (e) {
         if (!(e instanceof RpcError)) throw e;
       }
@@ -1604,10 +1752,45 @@ export class Mesh implements CoreMeshHooks {
     }
     if (scope === "project") {
       const mine = this.core.summaryOf(rt).project;
+      const project = this.projectOf(rt);
+      const identity = knownIdentity(project?.iconRepoIdentity);
+      const localCursor = typeof a.cursor === "string" && this.snapshots.has(a.cursor.split(".")[0] ?? "");
+      let note = "";
+      // The project on every machine it is on, from the hub's index (cross-machine-projects).
+      if (project && identity && !localCursor) {
+        if (this.hubKnowsProjects()) {
+          try {
+            const filter: MeshThreadFilter = {
+              ...(query ? { text: query } : {}),
+              ...(state ? { state: state as ThreadState } : {}),
+              includeInactive,
+              limit: Math.max(1, Math.min(typeof a.limit === "number" ? Math.floor(a.limit) : PAGE_DEFAULT, PAGE_MAX)),
+              ...(typeof a.cursor === "string" && a.cursor ? { cursor: a.cursor } : {}),
+            };
+            const r = (await this.hubQuery(this.addressOf(rt.id), this.selfId(), { tool: "projectThreads", project: { identity }, filter, ...(provider ? { provider } : {}) })) as Partial<ProjectThreadsReply>;
+            const threads = r.threads ?? [];
+            await Promise.all(threads.map((th) => this.remember(th.peer, th.state)));
+            const machines = (r.targets ?? []).length ? (r.targets ?? []).join(", ") : this.selfName();
+            const where = `in project "${r.name ?? project.name}" on ${machines}`;
+            const total = r.total ?? threads.length;
+            if (total === 0) return `No threads match ${where}.`;
+            const lines = [`${threads.length} of ${total} ${where}:`, ...threads.map((x) => this.line(x, x.peer.reachable === false))];
+            if (r.cursor) lines.push(`More: pass cursor "${r.cursor}" for the next page — or narrow with query, state, or provider first.`);
+            return lines.join("\n");
+          } catch (e) {
+            if (!(e instanceof RpcError)) throw e;
+            if (typeof a.cursor === "string" && a.cursor) throw e;
+            note = `\n(Only ${this.selfName()} was searched: the HIRD hub did not answer (${e.message}). Your project's threads on other machines were not searched.)`;
+          }
+        } else {
+          note = `\n(Only ${this.selfName()} was searched: ${this.hub && !this.hub.isClosed ? "the HIRD hub cannot list a project across machines" : "the HIRD hub is not reachable"}. Your project's threads on other machines were not searched.)`;
+        }
+      }
       const sameProject = (s: ThreadSummary) => !!mine && !!s.project && (mine.id && s.project.id ? s.project.id === mine.id : s.project.path === mine.path);
       const rows = this.localRows((other, s) => other.id !== rt.id && sameProject(s));
       const p = this.page(this.filterRows(rows, { query, state, includeInactive, provider }), key, "", a.limit, a.cursor);
-      return this.renderPage(p, `in your project (${mine?.path ?? rt.record.cwd}) on ${this.selfName()}`);
+      const name = project ? `project "${project.name}"` : `your project (${mine?.path ?? rt.record.cwd})`;
+      return this.renderPage(p, `in ${name} on ${this.selfName()}`) + note;
     }
     if (scope === "target") {
       const t = typeof a.target === "string" && a.target.trim() ? a.target.trim() : null;
@@ -1635,7 +1818,7 @@ export class Mesh implements CoreMeshHooks {
       if (r.cursor) lines.push(`More: pass cursor "${r.cursor}" for the next page — or narrow with query or state first.`);
       return lines.join("\n");
     }
-    throw new ToolError('scope must be "related" (your orchestration), "project" (threads in your project on this machine), or "target" (one named machine).');
+    throw new ToolError('scope must be "related" (your orchestration), "project" (threads in your project on every machine it is on), or "target" (one named machine).');
   }
 
   /** `listThreads` for another target's caller (`mesh/query`). */
@@ -1662,15 +1845,18 @@ export class Mesh implements CoreMeshHooks {
     const name = typeof a.target === "string" ? a.target.trim() : "";
     const onlyTarget = name ? this.targetIdOf(name) : null;
     if (name && !onlyTarget) throw new ToolError(`There is no machine called ${name} in this mesh.`);
+    const project = typeof a.project === "string" && a.project.trim() ? a.project.trim() : null;
+    if (project && !this.hubKnowsProjects()) throw new ToolError("search_threads cannot filter by project now: the HIRD hub is not reachable or is too old to know projects across machines. Search without project.");
     const page = (await this.hubQuery(this.addressOf(rt.id), this.selfId(), {
       tool: "searchText", query, prefix: a.prefix === true,
       ...(onlyTarget ? { onlyTarget } : {}),
+      ...(project ? { project } : {}),
       ...(typeof a.cursor === "string" ? { cursor: a.cursor } : {}),
     })) as Partial<SearchTextReply>;
     const results = page.results ?? [];
     await Promise.all(results.map(({ thread }) => this.remember(thread.peer, thread.state)));
-    const lines = results.map(({ thread: { peer }, at, kind, snippet }) =>
-      `- ${peer.address} "${safeLabel(clip(peer.title || "Untitled", 160))}" · ${safeLabel(peer.targetName ?? "?")} · ${at} (${kind})\n> ${neutralise(snippet).replaceAll("\n", "\n> ")}`);
+    const lines = results.map(({ thread, at, kind, snippet }) =>
+      `- ${thread.peer.address} "${safeLabel(clip(thread.peer.title || "Untitled", 160))}" · ${safeLabel(thread.peer.targetName ?? "?")}${this.projectNote(thread)} · ${at} (${kind})\n> ${neutralise(snippet).replaceAll("\n", "\n> ")}`);
     if (!lines.length) lines.push("No matches on this page.");
     for (const missed of page.notSearched ?? []) lines.push(`Not searched: ${safeLabel(missed.target)} (${missed.reason}).`);
     if (page.cursor) lines.push(`More: repeat the search with cursor "${page.cursor}".`);
@@ -1684,13 +1870,16 @@ export class Mesh implements CoreMeshHooks {
     if (typeof a.target === "string" && a.target.trim() && !onlyTarget) throw new ToolError(`There is no machine called ${a.target} in this mesh.`);
     const state = typeof a.state === "string" ? (a.state as ThreadState) : null;
     const provider = typeof a.provider === "string" && a.provider.trim() ? a.provider.trim() : null;
-    if (this.hub && !this.hub.isClosed) {
+    const project = typeof a.project === "string" && a.project.trim() ? a.project.trim() : null;
+    // An older hub would ignore the filter: only a hub that knows projects is asked with one.
+    if (this.hub && !this.hub.isClosed && (!project || this.hubKnowsProjects())) {
       try {
         const r = (await this.hubQuery(this.addressOf(rt.id), this.selfId(), {
           tool: "findThreads",
           query,
           ...(onlyTarget ? { onlyTarget } : {}),
           ...(state ? { state } : {}),
+          ...(project ? { project } : {}),
           ...(typeof a.cursor === "string" ? { cursor: a.cursor } : {}),
         })) as Partial<FindThreadsReply>;
         const self = this.addressOf(rt.id);
@@ -1698,14 +1887,14 @@ export class Mesh implements CoreMeshHooks {
         await Promise.all(results.map(result => this.remember(result.thread.peer, result.thread.state)));
         const total = Math.max(results.length, (r.total ?? 0) - ((r.results ?? []).length - results.length));
         const unanswered = r.unansweredTargets ?? [];
-        const where = unanswered.length
+        const where = (unanswered.length
           ? "in the available results"
-          : onlyTarget ? `on ${this.targetNameOf(onlyTarget)}` : "across all machines";
+          : onlyTarget ? `on ${this.targetNameOf(onlyTarget)}` : "across all machines") + (project ? ` in project "${safeLabel(project)}"` : "");
         const lines = [total === 0
           ? `No thread matches "${query}" ${!onlyTarget && !unanswered.length ? "on any machine" : where}.`
           : `${results.length} of ${total} match${total === 1 ? "" : "es"} for "${query}" ${where}:`];
         if (r.ambiguous) lines.push("This id prefix matches several threads — ask the user which one is meant; do not guess.");
-        for (const x of results) lines.push(`${this.line(x.thread, x.thread.peer.reachable === false)} (matched by ${x.matched}${x.exact ? ", exact" : ""})`);
+        for (const x of results) lines.push(`${this.line(x.thread, x.thread.peer.reachable === false, true)} (matched by ${x.matched}${x.exact ? ", exact" : ""})`);
         if (r.cursor) lines.push(`More: pass cursor "${r.cursor}" for the next ten.`);
         for (const target of unanswered) lines.push(`${target} did not answer.`);
         return lines.join("\n");
@@ -1716,17 +1905,28 @@ export class Mesh implements CoreMeshHooks {
     // The hub is unavailable: this target only, and say so.
     if (onlyTarget && !this.isSelfTarget(onlyTarget)) throw new ToolError(`${this.targetNameOf(onlyTarget)} did not answer. The HIRD hub is not reachable.`);
     const found = this.findLocal(query, state);
-    found.rows = found.rows.filter((r) => this.ofProvider(r, provider) && r.peer.address !== this.addressOf(rt.id));
-    const key = JSON.stringify(["find", query, state, provider]);
+    // Here, a project is this machine's registrations of that name and of their identities.
+    const named = project ? this.localProjectIds(project) : null;
+    found.rows = found.rows.filter((r) => this.ofProvider(r, provider) && r.peer.address !== this.addressOf(rt.id) && (!named || (!!r.project?.id && named.has(r.project.id))));
+    const key = JSON.stringify(["find", query, state, provider, project]);
     const p = this.page(found.rows, key, "", FIND_PAGE, a.cursor);
     const others = onlyTarget ? [] : this.store.state.roster.filter((r) => !this.isSelfTarget(r.id));
-    const note = ["(Only this machine was searched: the HIRD hub is not reachable.)", ...others.map((r) => `${r.name} did not answer.`)].join("\n");
+    const why = project && this.hub && !this.hub.isClosed && !this.hubKnowsProjects() ? "the HIRD hub cannot filter by project" : "the HIRD hub is not reachable";
+    const note = [`(Only this machine was searched: ${why}.)`, ...others.map((r) => `${r.name} did not answer.`)].join("\n");
     if (p.total === 0) return `No thread on ${this.selfName()} matches "${query}". ${note}`;
     const lines = [`${p.rows.length} of ${p.total} match${p.total === 1 ? "" : "es"} for "${query}" on ${this.selfName()} ${note}`];
     if (found.ambiguous) lines.push("This id prefix matches several threads — ask the user which one is meant; do not guess.");
-    lines.push(...p.rows.map((r) => this.line(r)));
+    lines.push(...p.rows.map((r) => this.line(r, false, true)));
     if (p.next) lines.push(`More: pass cursor "${p.next}" for the next ten.`);
     return lines.join("\n");
+  }
+
+  /** This target's registrations of the projects called `name` (case-folded exact match). */
+  private localProjectIds(name: string): Set<string> {
+    const wanted = name.trim().toLowerCase();
+    const all = this.core.projects.list();
+    const hits = all.filter((p) => p.name.trim().toLowerCase() === wanted);
+    return new Set(all.filter((p) => hits.some((h) => h.id === p.id || sameIdentity(h.iconRepoIdentity, p.iconRepoIdentity))).map((p) => p.id));
   }
 
   /** The hub's matching, over this target's threads only. */
@@ -2300,6 +2500,77 @@ export class Mesh implements CoreMeshHooks {
     return [...found];
   }
 
+  /**
+   * This target's registrations of a project identity (cross-machine-projects), folders that
+   * exist. A registration inside another one's `.wt/` (an agent's worktree that the user also
+   * added) yields to the main one, so worktrees never make the choice ambiguous.
+   */
+  private checkoutsOfIdentity(identity: KnownIdentity): string[] {
+    const found = [...new Set(this.core.projects.list().filter((p) => sameIdentity(p.iconRepoIdentity, identity) && fs.existsSync(p.folder)).map((p) => p.folder))];
+    const main = found.filter((f) => !inWorktreeFolder(f));
+    return main.length ? main : found;
+  }
+
+  /** `<name> is not on <machine>. It is on: a, b. …` (cross-machine-projects). */
+  private notOnMachine(name: string, machine: string, on: string[]): string {
+    return `${name} is not on ${machine}.${on.length ? ` It is on: ${on.join(", ")}.` : ""} Name a cwd, or ask the user to add the project there.`;
+  }
+
+  /**
+   * Where a spawn without `cwd` starts (cross-machine-projects): in the destination's
+   * registration of the caller's project, or of the project `project` names.
+   * Local: a folder. Remote: the identity (and the legacy key) the destination resolves, or a
+   * folder when the project has no identity.
+   */
+  private async spawnPlace(rt: ThreadRuntime, targetId: string, local: boolean, projectIn: string | null):
+    Promise<{ cwd: string } | { identity: KnownIdentity; name: string }> {
+    const machine = local ? this.selfName() : this.targetNameOf(targetId);
+    if (!projectIn) {
+      if (local) return { cwd: rt.record.cwd };
+      const mine = this.projectOf(rt);
+      const identity = knownIdentity(mine?.iconRepoIdentity);
+      if (!mine) throw new ToolError(`Name a working directory on ${machine} (cwd): your thread is not in a project the user added, so HIRD cannot find "the same project" there.`);
+      if (!identity) throw new ToolError(`Name a working directory on ${machine} (cwd): your project "${mine.name}" has no repository identity HIRD can match on other machines.`);
+      const found = await this.projectsOnMachines(rt, { identity });
+      const info = found?.projects[0];
+      if (info && !info.checkouts.some((c) => c.target === targetId)) throw new ToolError(this.notOnMachine(`"${mine.name}"`, machine, this.machinesOf(info)));
+      return { identity, name: mine.name };
+    }
+    // Another project, by name.
+    const found = await this.projectsOnMachines(rt, { name: projectIn });
+    if (!found) {
+      if (!local) throw new ToolError(`spawn_thread cannot find project "${projectIn}" on ${machine} now: the HIRD hub is not reachable or is too old to know projects across machines. Name a cwd there instead.`);
+      const ids = this.localProjectIds(projectIn);
+      const folders = this.core.projects.list().filter((p) => ids.has(p.id) && fs.existsSync(p.folder)).map((p) => p.folder);
+      const main = folders.filter((f) => !inWorktreeFolder(f));
+      const pick = main.length ? main : folders;
+      if (pick.length === 1) return { cwd: pick[0]! };
+      if (pick.length === 0) throw new ToolError(`There is no project called "${projectIn}" on ${machine}. Name a cwd, or ask the user to add the project there.`);
+      throw new ToolError(`Several projects called "${projectIn}" are on ${machine} (${pick.join(", ")}): name one as cwd.`);
+    }
+    if (found.projects.length === 0) throw new ToolError(`There is no project called "${projectIn}" in this mesh. list_targets shows where your own project is; name a cwd for any other folder.`);
+    if (found.projects.length > 1) {
+      const list = found.projects.slice(0, 10).map((g) => `"${g.name}" on ${machineList(this.machinesOf(g))}`).join("; ");
+      throw new ToolError(`Several projects are called "${projectIn}": ${list}. Name a cwd instead.`);
+    }
+    const info = found.projects[0]!;
+    const here = info.checkouts.filter((c) => c.target === targetId);
+    if (here.length === 0) throw new ToolError(this.notOnMachine(`"${info.name}"`, machine, this.machinesOf(info)));
+    const identity = knownIdentity(info.identity);
+    if (local || !identity) {
+      if (local && identity) {
+        const folders = this.checkoutsOfIdentity(identity);
+        if (folders.length === 1) return { cwd: folders[0]! };
+        if (folders.length > 1) throw new ToolError(`Several checkouts of "${info.name}" are on ${machine} (${folders.join(", ")}): name one as cwd.`);
+      }
+      const main = here.filter((c) => !inWorktreeFolder(c.folder));
+      const pick = main.length ? main : here;
+      if (pick.length > 1) throw new ToolError(`Several checkouts of "${info.name}" are on ${machine} (${pick.map((c) => c.folder).join(", ")}): name one as cwd.`);
+      return { cwd: pick[0]!.folder };
+    }
+    return { identity, name: info.name };
+  }
+
   private async projectKeyOf(rt: ThreadRuntime): Promise<string | null> {
     const s = this.core.summaryOf(rt);
     if (s.project?.crossTargetKey) return s.project.crossTargetKey;
@@ -2372,6 +2643,10 @@ export class Mesh implements CoreMeshHooks {
       throw new ToolError(`${this.targetNameOf(targetId!)} cannot be reached: the HIRD hub is not available, and a spawn on another machine cannot be queued. Threads on this machine can still be spawned.`);
     }
     const root = this.rootOf(rt);
+    const cwdIn = typeof a.cwd === "string" && a.cwd.trim() ? a.cwd.trim() : null;
+    const projectIn = typeof a.project === "string" && a.project.trim() ? a.project.trim() : null;
+    if (cwdIn && projectIn) throw new ToolError("Pass either cwd or project, not both.");
+    const place = cwdIn ? { cwd: cwdIn } : await this.spawnPlace(rt, targetId ?? this.selfId(), local, projectIn);
     const instanceIn = typeof a.instance === "string" && a.instance.trim() ? a.instance.trim() : null;
     const modelIn = typeof a.model === "string" && a.model.trim() ? a.model.trim() : null;
     if (local && modelIn) {
@@ -2399,8 +2674,10 @@ export class Mesh implements CoreMeshHooks {
         instance: instanceIn,
         model: modelIn,
         effort: typeof a.effort === "string" ? a.effort : null,
-        cwd: typeof a.cwd === "string" && a.cwd.trim() ? a.cwd.trim() : rt.record.cwd,
+        cwd: "cwd" in place ? place.cwd : rt.record.cwd,
         projectKey: null,
+        projectIdentity: null,
+        callerProject: this.labelOfProject(this.projectOf(rt)),
         title,
         text,
         detached: a.detached === true,
@@ -2413,14 +2690,18 @@ export class Mesh implements CoreMeshHooks {
       });
       return `Started ${this.labelOf(reply.thread.address)}.\nAddress: ${reply.thread.address}\n${reply.modeNote}\n${a.detached === true ? "It is detached: you will get a passive turn notice." : "Its final answer to this task will come back to you once, as a result: call wait to receive it."}`;
     }
-    const projectKey = typeof a.cwd === "string" && a.cwd.trim() ? null : await this.projectKeyOf(rt);
+    // An older destination resolves the checkout from the legacy key; a current one from the
+    // identity. Only the caller's own project has a key to send.
+    const projectKey = "identity" in place && !projectIn ? await this.projectKeyOf(rt) : null;
+    const callerProject = this.labelOfProject(this.projectOf(rt));
     const r = (await this.hubQuery(caller, targetId!, {
       tool: "spawnThread",
       instance: instanceIn ?? "",
       ...(modelIn ? { model: modelIn } : {}),
       ...(typeof a.effort === "string" ? { effort: a.effort } : {}),
-      ...(typeof a.cwd === "string" && a.cwd.trim() ? { cwd: a.cwd.trim() } : {}),
+      ...("cwd" in place ? { cwd: place.cwd } : { projectIdentity: place.identity }),
       ...(projectKey ? { projectKey } : {}),
+      ...(callerProject ? { callerProject } : {}),
       title,
       text,
       detached: a.detached === true,
@@ -2454,6 +2735,10 @@ export class Mesh implements CoreMeshHooks {
     effort: string | null;
     cwd: string | null;
     projectKey: string | null;
+    /** The project's identity (cross-machine-projects): its registration here is the cwd. */
+    projectIdentity: KnownIdentity | null;
+    /** The caller's project, for the task's frame. */
+    callerProject: MeshProjectLabel | null;
     title: string;
     text: string;
     detached: boolean;
@@ -2474,7 +2759,15 @@ export class Mesh implements CoreMeshHooks {
     const d = this.resolveInstance(this.localDescriptors(), p.instance, p.callerRt?.record.instance ?? null);
     const model = this.resolveModel(d, p.model);
     let cwd = p.cwd;
+    if (!cwd && p.projectIdentity) {
+      const found = this.checkoutsOfIdentity(p.projectIdentity);
+      const name = sameIdentity(p.callerProject?.identity, p.projectIdentity) && p.callerProject?.name ? `"${p.callerProject.name}"` : "The project";
+      if (found.length === 1) cwd = found[0]!;
+      else if (found.length === 0) throw new RpcError("invalid_params", this.notOnMachine(name, this.selfName(), []));
+      else throw new RpcError("invalid_params", `Several checkouts of ${name} are on ${this.selfName()} (${found.join(", ")}): name one as cwd.`);
+    }
     if (!cwd) {
+      // From an older caller: the legacy remote key.
       const found = p.projectKey ? await this.checkoutsOf(p.projectKey) : [];
       if (found.length === 1) cwd = found[0]!;
       else if (found.length === 0) throw new RpcError("invalid_params", `No checkout of the caller's repository is known on ${this.selfName()}: name a working directory there (cwd).`);
@@ -2503,7 +2796,8 @@ export class Mesh implements CoreMeshHooks {
     }
     const message: MeshMessage = { id: randomId("m_", 12), from: this.normalise(p.caller), to: "", kind: "message", text: p.text, sentAt: nowIso(), seq: 1, root: this.normalise(p.root), ...(p.reportReminder ? { reportReminder: true } : {}) };
     // The caller becomes this worker's `spawnedBy`: its parent, acting for the user (P442).
-    const input: MeshInputMessage = { id: message.id, kind: "message", from: message.from, fromLabel: this.labelOf(message.from), text: p.text, task: true, fromParent: true };
+    const senderProject = p.callerRt ? { local: this.projectOf(p.callerRt) } : { remote: p.callerProject };
+    const input: MeshInputMessage = { id: message.id, kind: "message", from: message.from, fromLabel: this.labelOf(message.from) + this.projectSuffix(senderProject, this.projectAt(cwd)), text: p.text, task: true, fromParent: true };
     const received = { id: `recv:${message.id}`, turnId: "", status: "completed", kind: "meshReceived", from: this.peerFor(message.from), message } as unknown as Item;
     // Which mode it runs in, and why, is in its own transcript too (D146).
     const modeNotice = { id: `notice:mode:${message.id}`, turnId: "", status: "completed", kind: "notice", noticeKind: "info", text: `This worker ${choice.note.charAt(0).toLowerCase()}${choice.note.slice(1)}` } as unknown as Item;
@@ -2679,6 +2973,8 @@ export class Mesh implements CoreMeshHooks {
     const id = p.id ?? randomId("m_", 12);
     const sentAt = nowIso();
     const at = Date.now();
+    // The sender's project, stamped here like the sender (a label for the recipient's frame).
+    const senderProject = p.fromRt && p.kind !== "notice" ? this.labelOfProject(this.projectOf(p.fromRt)) : null;
     let transcript: ReturnType<Core["reserveMeshSent"]> | undefined;
     let added: { record: ReadOnly<MessageRecord>; recipient?: ThreadRuntime; duplicate?: true };
     try {
@@ -2691,7 +2987,7 @@ export class Mesh implements CoreMeshHooks {
         const message: MeshMessage = { id, from, to, ...(senderSkipsApprovals !== undefined ? { senderSkipsApprovals } : {}),
           kind: p.kind, text: p.text, sentAt, seq: draft.nextSeq(from, to), ...(p.inReplyTo ? { inReplyTo: p.inReplyTo } : {}),
           ...(p.root ? { root: this.normalise(p.root) } : {}), ...(p.now ? { delivery: "now" as const } : {}),
-          ...(p.reportReminder ? { reportReminder: true } : {}) };
+          ...(p.reportReminder ? { reportReminder: true } : {}), ...(senderProject ? { senderProject } : {}) };
         const recipient = this.localOf(to);
         let record: MessageRecord;
         const refusal = this.deleteRefusal(to);
@@ -2915,7 +3211,17 @@ export class Mesh implements CoreMeshHooks {
 
   private inputOf(r: ReadOnly<MessageRecord>): MeshInputMessage {
     const m = r.message;
-    return { id: m.id, kind: m.kind, from: m.from, ...(m.kind === "notice" && (wakes(m) || m.id.startsWith(RESOURCE_NOTICE_PREFIX)) ? { wake: true } : {}), ...(this.isFromParent(r) ? { fromParent: true } : {}), fromLabel: this.labelOf(m.from), text: m.text, senderSkipsApprovals: m.senderSkipsApprovals ?? undefined };
+    return { id: m.id, kind: m.kind, from: m.from, ...(m.kind === "notice" && (wakes(m) || m.id.startsWith(RESOURCE_NOTICE_PREFIX)) ? { wake: true } : {}), ...(this.isFromParent(r) ? { fromParent: true } : {}), fromLabel: this.labelOf(m.from) + this.senderProjectSuffix(r), text: m.text, senderSkipsApprovals: m.senderSkipsApprovals ?? undefined };
+  }
+
+  /** `, project "api"` when an agent's message comes from another project than its recipient's. */
+  private senderProjectSuffix(r: ReadOnly<MessageRecord>): string {
+    const m = r.message;
+    if (m.kind === "notice") return "";
+    const recipient = this.localOf(m.to);
+    if (!recipient) return "";
+    const sender = this.localOf(m.from);
+    return this.projectSuffix(sender ? { local: this.projectOf(sender) } : { remote: m.senderProject as MeshProjectLabel | null | undefined }, this.projectOf(recipient));
   }
 
   /**
@@ -3107,7 +3413,7 @@ export class Mesh implements CoreMeshHooks {
     const tm = this.store.peekThread(rt.id);
     const intro =
       !tm?.introduced && rt.record.originKind !== "hird"
-        ? identityBlock({ timeZone: this.userTimeZone, address: this.addressOf(rt.id), title: this.core.summaryOf(rt).title, provider: this.providerName(rt.record.instance), target: this.selfName(), parent: this.identityParent(this.parentOf(rt)) })
+        ? identityBlock({ timeZone: this.userTimeZone, address: this.addressOf(rt.id), title: this.core.summaryOf(rt).title, provider: this.providerName(rt.record.instance), target: this.selfName(), project: this.projectOf(rt)?.name ?? null, parent: this.identityParent(this.parentOf(rt)) })
         : null;
     const inputs = recs.map((r) => this.inputOf(r));
     const items = recs.filter((r) => !reportNotice(r.message)).map((r) => this.receivedItem(r, ""));
@@ -4220,6 +4526,8 @@ export class Mesh implements CoreMeshHooks {
           effort: typeof q.effort === "string" ? q.effort : null,
           cwd: typeof q.cwd === "string" ? q.cwd : null,
           projectKey: typeof q.projectKey === "string" ? q.projectKey : null,
+          projectIdentity: knownIdentity(q.projectIdentity as ProjectIconRepoIdentity | null | undefined),
+          callerProject: q.callerProject && typeof q.callerProject === "object" && typeof (q.callerProject as MeshProjectLabel).name === "string" ? q.callerProject as MeshProjectLabel : null,
           title: typeof q.title === "string" && q.title ? q.title : "Worker",
           text: String(q.text ?? ""),
           detached: q.detached === true,

@@ -34,7 +34,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde_json::Value;
 use hird_protocol::attach::ConnectionState;
 use hird_protocol::{
-    DiscoveryCaps, Epoch, Item, ItemBody, JournalPosition, Project, ProviderDescriptor, Seq, SyncToken, TargetFacts, TargetId, ThreadEvent,
+    DiscoveryCaps, Epoch, Item, ItemBody, JournalPosition, Project, ProjectId, ProviderDescriptor, Seq, SyncToken, TargetFacts, TargetId, ThreadEvent,
     ThreadEventParams, ThreadId, ThreadState, ThreadSummary,
 };
 
@@ -921,6 +921,7 @@ impl Cache {
         targets: &[TargetId],
         params: &FindParams,
         cursor_rows: Option<&[(TargetId, ThreadId)]>,
+        only: Option<&std::collections::HashSet<(TargetId, ThreadId)>>,
     ) -> Result<(Vec<RankedHit>, bool, HashMap<(TargetId, ThreadId), ThreadSummary>), CacheError> {
         if let Some(keys) = cursor_rows {
             let mut summaries = HashMap::with_capacity(keys.len());
@@ -944,8 +945,12 @@ impl Cache {
             .iter()
             .filter_map(|t| indexes.get(t).map(|idx| (t, idx)))
             .collect();
-        let (hits, ambiguous) = crate::find::search_indexes(&refs, params);
+        let (mut hits, ambiguous) = crate::find::search_indexes(&refs, params);
         drop(guard);
+        // A `project` filter keeps only that project's threads, before the page is taken.
+        if let Some(only) = only {
+            hits.retain(|(t, th, ..)| only.contains(&(t.clone(), th.clone())));
+        }
         let page_size = params.limit.map_or(crate::find::PAGE_MAX, |l| (l as usize).clamp(1, crate::find::PAGE_MAX));
         let mut summaries = HashMap::with_capacity(page_size.min(hits.len()));
         if !hits.is_empty() {
@@ -962,6 +967,29 @@ impl Cache {
             }
         }
         Ok((hits, ambiguous, summaries))
+    }
+
+    /// The target's cached threads in one registered project (cross-machine-projects); only
+    /// those rows are decoded.
+    pub(crate) fn threads_of_project(&self, target: &TargetId, project: &ProjectId) -> Result<Vec<ThreadSummary>, CacheError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT summary FROM threads WHERE target_id = ?1 AND json_extract(summary, '$.project.id') = ?2",
+        )?;
+        let rows = stmt.query_map(params![target.as_str(), project.as_str()], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(serde_json::from_str(&row?)?);
+        }
+        Ok(out)
+    }
+
+    /// The ids of the target's cached threads in one registered project.
+    pub(crate) fn thread_ids_of_project(&self, target: &TargetId, project: &ProjectId) -> Result<Vec<ThreadId>, CacheError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT thread_id FROM threads WHERE target_id = ?1 AND json_extract(summary, '$.project.id') = ?2",
+        )?;
+        let rows = stmt.query_map(params![target.as_str(), project.as_str()], |r| r.get::<_, String>(0))?;
+        Ok(rows.map(|r| r.map(ThreadId::new)).collect::<Result<_, _>>()?)
     }
 
     /// Count of cached threads per state for one target (avoids decoding full summaries).

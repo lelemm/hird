@@ -211,6 +211,8 @@ pub(crate) enum CoreEvent {
     TextReady { reply: text_search::Reply, result: Value },
     /// The cached index of every target, for an agent's `findThreads` / `listTargets`.
     MeshIndexError { source: TargetId, generation: u64, peer_id: RpcId, detail: String },
+    /// A mesh query answered whole on the store worker (`listTargets`, `projectThreads`).
+    MeshIndexAnswer { source: TargetId, generation: u64, peer_id: RpcId, outcome: Result<Value, ErrorObject> },
     MeshIndexReady {
         source: TargetId,
         generation: u64,
@@ -1279,6 +1281,9 @@ impl Core {
             CoreEvent::TextReady { reply, result } => self.reply_text(reply, Ok(result)),
             CoreEvent::MeshIndexError { source, generation, peer_id, detail } => {
                 self.respond_peer(&source, generation, peer_id, names::MESH_QUERY, Err(err(ErrorCode::InternalError, detail)));
+            }
+            CoreEvent::MeshIndexAnswer { source, generation, peer_id, outcome } => {
+                self.respond_peer(&source, generation, peer_id, names::MESH_QUERY, outcome);
             }
             CoreEvent::MeshIndexReady { source, generation, peer_id, query, hits, ambiguous, summaries, states, labels, unanswered } => {
                 self.on_mesh_index(&source, generation, peer_id, &query, hits, ambiguous, &summaries, &states, &labels, unanswered);
@@ -5115,8 +5120,10 @@ impl Core {
             return;
         }
         // Questions about the whole fleet are answered here, from the hub's own index.
-        if matches!(params.query, hird_protocol::MeshQuery::FindThreads(_) | hird_protocol::MeshQuery::ListTargets(_)) {
-            self.mesh_index_query(source, generation, peer_id, params.query.clone());
+        if matches!(params.query,
+            hird_protocol::MeshQuery::FindThreads(_) | hird_protocol::MeshQuery::ListTargets(_) | hird_protocol::MeshQuery::ProjectThreads(_))
+        {
+            self.mesh_index_query(source, generation, peer_id, params.caller.clone(), params.query.clone());
             return;
         }
         let dest = params.target.clone();
@@ -5223,8 +5230,9 @@ impl Core {
         });
     }
 
-    /// An agent's `findThreads` or `listTargets`: read the cached index off the core thread.
-    fn mesh_index_query(&mut self, source: &TargetId, generation: u64, peer_id: RpcId, query: hird_protocol::MeshQuery) {
+    /// An agent's `findThreads`, `listTargets` or `projectThreads`: read the cached index off
+    /// the core thread.
+    fn mesh_index_query(&mut self, source: &TargetId, generation: u64, peer_id: RpcId, caller: hird_protocol::Address, query: hird_protocol::MeshQuery) {
         let targets: Vec<(TargetId, Option<TargetName>, bool)> = self
             .settings
             .targets
@@ -5233,7 +5241,8 @@ impl Core {
             .collect();
         let source = source.clone();
         // A search uses the in-memory index and loads only the page's summaries; a target listing
-        // aggregates state counts in SQLite without decoding summaries.
+        // aggregates state counts in SQLite without decoding summaries; a project listing decodes
+        // only that project's rows.
         let now = Instant::now();
         let find_req = match &query {
             hird_protocol::MeshQuery::FindThreads(q) => {
@@ -5248,17 +5257,34 @@ impl Core {
             let mut unanswered = Vec::new();
             let mut states = Vec::new();
             let mut search_targets = Vec::new();
+            // Every target's registrations, for anything about a project (cross-machine-projects).
+            let wants_projects = match &query {
+                hird_protocol::MeshQuery::FindThreads(q) => q.project.is_some(),
+                hird_protocol::MeshQuery::ListTargets(q) => q.project.is_some(),
+                hird_protocol::MeshQuery::ProjectThreads(_) => true,
+                _ => false,
+            };
+            let mut fleet = Vec::new();
             for (t, name, reachable) in &targets {
+                if wants_projects {
+                    fleet.push(crate::mesh::TargetProjects {
+                        target: t.clone(),
+                        name: name.clone().unwrap_or_else(|| TargetName::new(t.as_str())),
+                        reachable: *reachable,
+                        projects: s.cache.projects(t).unwrap_or_default(),
+                    });
+                }
                 if matches!(&query, hird_protocol::MeshQuery::FindThreads(q) if q.only_target.as_ref().is_some_and(|only| only != t)) {
                     continue;
                 }
-                if matches!(query, hird_protocol::MeshQuery::FindThreads(_)) {
-                    if !reachable {
-                        unanswered.push(t.clone());
+                match &query {
+                    hird_protocol::MeshQuery::FindThreads(_) => {
+                        if !reachable {
+                            unanswered.push(t.clone());
+                        }
+                        search_targets.push(t.clone());
                     }
-                    search_targets.push(t.clone());
-                } else {
-                    match s.cache.thread_state_counts(t) {
+                    hird_protocol::MeshQuery::ListTargets(_) => match s.cache.thread_state_counts(t) {
                         Ok(counts) => {
                             for (st, n) in counts {
                                 for _ in 0..n {
@@ -5269,13 +5295,68 @@ impl Core {
                         Err(e) => {
                             return Some(CoreEvent::MeshIndexError { source, generation, peer_id, detail: e.to_string() });
                         }
-                    }
+                    },
+                    _ => {}
                 }
                 let providers = s.cache.providers(t).unwrap_or_default();
                 labels.push((t.clone(), crate::mesh::TargetLabels { name: name.clone(), reachable: *reachable, providers }));
             }
+            let label = |t: &TargetId| labels.iter().find(|(id, _)| id == t).map(|(_, l): &(TargetId, crate::mesh::TargetLabels)| l.clone());
+            match &query {
+                hird_protocol::MeshQuery::ListTargets(q) => {
+                    let named: Vec<(TargetId, TargetName, bool)> =
+                        labels.iter().map(|(id, l)| (id.clone(), l.name.clone().unwrap_or_else(|| TargetName::new(id.as_str())), l.reachable)).collect();
+                    let mut reply = crate::mesh::targets_reply(&named, &states);
+                    reply.projects = q.project.as_ref().map(|sel| crate::mesh::project_groups(&fleet, sel));
+                    let outcome = Ok(to_value(&hird_protocol::MeshQueryResult::ListTargets(reply)));
+                    return Some(CoreEvent::MeshIndexAnswer { source, generation, peer_id, outcome });
+                }
+                hird_protocol::MeshQuery::ProjectThreads(q) => {
+                    let groups = crate::mesh::project_groups(&fleet, &q.project);
+                    if groups.len() > 1 {
+                        let names: Vec<String> = groups
+                            .iter()
+                            .take(10)
+                            .map(|g| format!("{} ({})", g.name, g.checkouts.iter().map(|c| c.target_name.as_str()).collect::<Vec<_>>().join(", ")))
+                            .collect();
+                        let e = err(ErrorCode::InvalidParams, format!("Several projects have that name: {}.", names.join("; ")));
+                        return Some(CoreEvent::MeshIndexAnswer { source, generation, peer_id, outcome: Err(e) });
+                    }
+                    let mut threads = Vec::new();
+                    if q.filter.cursor.as_deref().is_none_or(str::is_empty) {
+                        for c in groups.first().map(|g| g.checkouts.as_slice()).unwrap_or_default() {
+                            match s.cache.threads_of_project(&c.target, &c.project_id) {
+                                Ok(rows) => threads.extend(rows.into_iter().map(|r| (c.target.clone(), r))),
+                                Err(e) => return Some(CoreEvent::MeshIndexError { source, generation, peer_id, detail: e.to_string() }),
+                            }
+                        }
+                    }
+                    let cache = &s.cache;
+                    let current = |t: &TargetId, th: &ThreadId| cache.thread_summary(t, th).ok().flatten();
+                    let outcome = crate::mesh::project_threads_page(
+                        &mut s.project_listings, &caller, q, groups.first(), move || threads, &current, &label, chrono::Utc::now(), Instant::now(),
+                    )
+                        .map(|reply| to_value(&hird_protocol::MeshQueryResult::ProjectThreads(reply)))
+                        .map_err(|e| err(ErrorCode::InvalidParams, e.to_string()));
+                    return Some(CoreEvent::MeshIndexAnswer { source, generation, peer_id, outcome });
+                }
+                _ => {}
+            }
+            // `find_thread`'s `project`: only the threads of that project's registrations.
+            let only = match &query {
+                hird_protocol::MeshQuery::FindThreads(q) => q.project.as_deref().map(|name| {
+                    let mut only = HashSet::new();
+                    for (t, project) in crate::mesh::registrations_named(&fleet, name) {
+                        for th in s.cache.thread_ids_of_project(&t, &project).unwrap_or_default() {
+                            only.insert((t.clone(), th));
+                        }
+                    }
+                    only
+                }),
+                _ => None,
+            };
             let (hits, ambiguous, summaries) = if let Some((params, cursor_rows)) = find_req {
-                match s.cache.search_threads(&search_targets, &params, cursor_rows.as_deref()) {
+                match s.cache.search_threads(&search_targets, &params, cursor_rows.as_deref(), only.as_ref()) {
                     Ok(res) => res,
                     Err(e) => {
                         log(format!("cannot search the mesh index: {e}"));
@@ -5306,7 +5387,10 @@ impl Core {
     ) {
         if let hird_protocol::MeshQuery::FindThreads(q) = query {
             let params = crate::mesh::find_params(q);
+            // A `project` filter is answered from the cached index only: a live lookup by id
+            // cannot tell the project of a thread the index does not hold.
             if params.cursor.is_none()
+                && q.project.is_none()
                 && crate::find::looks_like_exact_id(&params.query)
                 && hits.is_empty()
             {
@@ -5345,7 +5429,7 @@ impl Core {
         let targets: Vec<TargetId> = self.targets.keys().cloned().collect();
         let cursor_rows = params.cursor.as_ref().map(|_| self.finder.cursor_rows(&params, Instant::now()));
         self.worker.submit(move |s| {
-            match s.cache.search_threads(&targets, &params, cursor_rows.as_deref()) {
+            match s.cache.search_threads(&targets, &params, cursor_rows.as_deref(), None) {
                 Ok((hits, ambiguous, summaries)) => Some(CoreEvent::FindReady { client, id, params, hits, ambiguous, summaries }),
                 Err(e) => Some(CoreEvent::Reply { client, id, outcome: Err(err(ErrorCode::InternalError, e.to_string())) }),
             }

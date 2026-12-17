@@ -25,6 +25,8 @@ pub(crate) struct Stores {
     pub(crate) drafts: DraftStore,
     pub(crate) relay: RelayQueue,
     pub(crate) retention: Option<Result<crate::retention_journal::RetentionJournal, String>>,
+    /// `projectThreads` cursors (cross-machine-projects).
+    pub(crate) project_listings: crate::mesh::ProjectListings,
 }
 
 impl Stores {

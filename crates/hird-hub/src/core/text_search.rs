@@ -17,6 +17,9 @@ pub(super) struct Params {
     prefix: bool,
     target: Option<TargetId>,
     cursor: Option<String>,
+    /// Only threads of the project with this name, on every target (mesh only).
+    #[serde(default)]
+    project: Option<String>,
 }
 
 impl From<&SearchTextQuery> for Params {
@@ -26,6 +29,7 @@ impl From<&SearchTextQuery> for Params {
             prefix: q.prefix,
             target: q.only_target.clone(),
             cursor: q.cursor.clone(),
+            project: q.project.clone().filter(|p| !p.trim().is_empty()),
         }
     }
 }
@@ -310,10 +314,25 @@ impl Core {
         let reply = search.reply;
         let mesh = matches!(reply, Reply::Mesh(..));
         let hits = search.next.page(mesh);
+        let project = search.params.project.clone();
         let cursor = self.searches.save(search.params, reply.owner(), search.next);
         let names: HashMap<_, _> = self.targets.iter().map(|(id, t)| (id.clone(), t.def.name.clone())).collect();
         self.worker.submit(move |s| {
-            let rows = hits.into_iter().map(|(target, hit)| {
+            // `search_threads`' `project`: keep the page's threads of that project's registrations
+            // on every target (cross-machine-projects). A page may then hold fewer than ten.
+            let only: Option<HashSet<(TargetId, hird_protocol::ProjectId)>> = project.as_deref().map(|name| {
+                let fleet: Vec<_> = names
+                    .iter()
+                    .map(|(id, n)| crate::mesh::TargetProjects {
+                        target: id.clone(),
+                        name: n.clone(),
+                        reachable: true,
+                        projects: s.cache.projects(id).unwrap_or_default(),
+                    })
+                    .collect();
+                crate::mesh::registrations_named(&fleet, name).into_iter().collect()
+            });
+            let rows = hits.into_iter().filter_map(|(target, hit)| {
                 // An adopted or just-created thread can precede its index update. No invented
                 // provider, path, or write access. Use the match time for both required dates.
                 let summary = s.cache.thread_summary(&target, &hit.thread).ok().flatten().unwrap_or_else(|| {
@@ -323,7 +342,13 @@ impl Core {
                     }))
                     .expect("minimal summary")
                 });
-                (target, summary, hit)
+                if let Some(only) = &only {
+                    let project = summary.project.as_ref().and_then(|p| p.id.clone());
+                    if !project.is_some_and(|p| only.contains(&(target.clone(), p))) {
+                        return None;
+                    }
+                }
+                Some((target, summary, hit))
             });
             let result = if mesh {
                 to_value(&hird_protocol::MeshQueryResult::SearchText(crate::mesh::text_reply(
@@ -403,6 +428,7 @@ mod tests {
             prefix: false,
             target: None,
             cursor: None,
+            project: None,
         };
         let mut pager = Searches::default();
         let mut next = Continuation::default();

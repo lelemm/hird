@@ -269,7 +269,7 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
     let reason = runtime.block_on(async move {
         let listener = server::Listener::bind(&paths.socket())?;
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let worker = worker::Worker::start(worker::Stores { cache, drafts, relay, retention, project_icons }, tx.clone())?;
+        let worker = worker::Worker::start(worker::Stores { cache, drafts, relay, retention, project_icons, project_listings: Default::default() }, tx.clone())?;
         let core_handles_signals = config.handle_signals;
         let tailnet = config.tailnet.clone();
         let tailscale_port = config.tailscale_port;
