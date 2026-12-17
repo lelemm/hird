@@ -785,7 +785,7 @@ pub(crate) struct MenuRow {
     pub checkable: bool,
     /// Its stable action id: anchored as `menu.item.<anchor>`.
     pub anchor: Option<String>,
-    /// A submenu (P607): the row shows `›`, opens these entries beside it, and chooses nothing
+    /// A submenu (P607): the row (no mark at its end) opens these entries beside it, and chooses nothing
     /// itself. Only [`menu_body_path`] reports a choice inside it.
     pub submenu: Vec<Entry>,
     /// Its submenu is open when the menu opens (the model picker's current harness).
