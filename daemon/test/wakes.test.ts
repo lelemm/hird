@@ -434,7 +434,7 @@ for (const form of ["user input", "Claude peer notice"] as const) {
       throw new InputOutcomeUnknown("The acknowledgement was lost");
     };
 
-    const wake = await s.schedule({ duration: 60, quantity: 2 });
+    const wake = await s.schedule({ duration: 60, quantity: 1 });
     s.clock.advanceTo(at(wake.nextFireAt));
     try {
       await reached.promise;
@@ -465,6 +465,53 @@ for (const form of ["user input", "Claude peer notice"] as const) {
     assert.ok(items.some(i => i.id === `wake-schedule:${wake.id}` && cardState(i) === "uncertain"));
   });
 }
+
+test("an unconfirmed wake is not sent again and the schedule goes on; two in a row end it", async t => {
+  const s = await setup(t);
+  await untilIdle(s.d, s.threadId);
+  const fake = fakeOf(s.d);
+  let attempts = 0;
+  const start = fake.startTurn.bind(fake);
+  fake.startTurn = (id, input, overrides) => {
+    if (input.origin === "mesh") attempts++;
+    return start(id, input, overrides);
+  };
+  const unconfirmed = new Set<number>();
+  fake.afterAccept = () => {
+    if (unconfirmed.has(attempts)) throw new InputOutcomeUnknown("Claude Code held the message for review");
+  };
+  const warnings = async () => (await itemsOf(s.c, s.threadId))
+    .flatMap(i => i.kind === "notice" && i.noticeKind === "warning" && /could not confirm/.test(i.text) ? [i.text] : []);
+  const fire = async (ordinal: number) => {
+    const due = at(await until(() => s.current()?.nextFireAt, `wake ${ordinal} deadline`));
+    s.clock.advanceTo(due);
+    await until(() => attempts === ordinal, `wake ${ordinal} handed over`);
+    await untilIdle(s.d, s.threadId);
+    return due;
+  };
+
+  unconfirmed.add(1).add(3).add(4);
+  const wake = await s.schedule({ duration: 60, quantity: 5 });
+  const first = await fire(1);
+  const kept = await until(() => s.current()?.remaining === 4 ? s.current() : undefined, "the schedule goes on");
+  assert.equal(kept.id, wake.id);
+  assert.equal(at(kept.nextFireAt), first + 60_000, "the next wake is one interval after the unconfirmed one");
+  assert.match((await warnings())[0]!, /wake 1 of 5 .* will not be sent again/);
+  assert.equal(attempts, 1, "the unconfirmed wake is not sent again");
+
+  await fire(2);
+  await until(() => s.current()?.remaining === 3 && s.current()?.nextFireAt, "a confirmed wake advances as usual");
+  await fire(3);
+  await until(() => s.current()?.remaining === 2 && s.current()?.nextFireAt, "a confirmed wake in between resets the count");
+  await fire(4);
+  await until(() => s.current() === undefined, "the second unconfirmed wake in a row ends the schedule");
+  assert.equal(attempts, 4);
+  const notes = await warnings();
+  assert.equal(notes.length, 3);
+  assert.match(notes.at(-1)!, /second wake in a row\. The wake schedule ended/);
+  const items = await itemsOf(s.c, s.threadId);
+  assert.ok(items.some(i => i.id === `wake-schedule:${wake.id}` && cardState(i) === "uncertain"));
+});
 
 test("a completed wake keeps its next anchor after advance-write failure and separate journal acknowledgements", async t => {
   const s = await setup(t);

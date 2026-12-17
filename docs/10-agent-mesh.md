@@ -265,8 +265,13 @@ that received the previous wake. This keeps at most one wake due at a time.
 while a wake is pending. If it restarts with an overdue deadline, it delivers one
 wake and uses the usual turn-end anchor for the next delay. If the daemon cannot
 prove whether a wake reached the harness during a restart or other interrupted
-handoff, it records the uncertainty in the transcript and ends that schedule.
-The harness receives a system wake attributed to HIRD. In the chat, the wake
+handoff, it records the uncertainty in the transcript and never sends that wake
+again. The schedule goes on with its next wake, due one interval later; it ends
+when that was its last wake or when the previous wake was unconfirmed too
+(*Proposed*, [wake-uncertain-continues](decisions/wake-uncertain-continues.md)).
+The harness receives a system wake attributed to HIRD. A harness that checks a
+peer sender's permission class (Claude Code) is given the thread's own class for
+its wake, so a session that bypasses permissions does not hold it for review. In the chat, the wake
 opens its turn with a clock divider that links to the original schedule. The
 schedule card stays above the composer while active and records the outcome at the
 original call after it ends.

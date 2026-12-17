@@ -26,6 +26,11 @@ interface Schedule {
   turnId?: string;
   /** Not the thread's own `wake_me_in`: HIRD resumes it when its usage limit resets (P630). */
   reason?: "limitReset";
+  /**
+   * The previous wake's handoff could not be confirmed and the schedule went on without it
+   * (wake-uncertain-continues). A second unconfirmed handoff in a row ends the schedule.
+   */
+  afterUncertain?: true;
 }
 
 /** `superseded`: another turn started before a limit-reset wake was due (P630). */
@@ -243,7 +248,7 @@ export class Wakes {
     if (wake.remaining === 1) this.save(rt.id, undefined, [this.update(rt.id, wake, "finished")]);
     else {
       const at = Date.parse(endedAt);
-      const next = { ...wake, handoff: undefined, turnId: undefined,
+      const next = { ...wake, handoff: undefined, turnId: undefined, afterUncertain: undefined,
         remaining: wake.remaining - 1, due: (Number.isFinite(at) ? at : this.clock.now()) + wake.intervalMs };
       this.save(rt.id, next);
       this.arm(rt.id, next.due - this.clock.now());
@@ -373,14 +378,35 @@ export class Wakes {
     }
   }
 
+  /**
+   * HIRD cannot tell whether this wake reached the harness. It is never sent again (invariant
+   * 10) and the warning stays in the thread. The schedule goes on to its next wake one interval
+   * from now, unless this was its last wake or the previous handoff was unconfirmed too: then it
+   * ends (wake-uncertain-continues).
+   */
   private async uncertain(rt: ThreadRuntime, wake: Schedule): Promise<void> {
+    const ends = wake.remaining <= 1 || wake.afterUncertain === true || wake.reason === "limitReset";
+    const k = wake.total - wake.remaining + 1;
+    const next = ends ? undefined : { ...wake, handoff: undefined, turnId: undefined, afterUncertain: true as const,
+      remaining: wake.remaining - 1, due: this.clock.now() + wake.intervalMs };
+    const text = !ends
+      ? `HIRD could not confirm whether scheduled wake ${k} of ${wake.total} reached the harness. It will not be sent again; the schedule goes on with the next wake.`
+      : wake.afterUncertain
+        ? "HIRD could not confirm whether the scheduled wake reached the harness, for the second wake in a row. The wake schedule ended."
+        : "HIRD could not confirm whether the scheduled wake reached the harness. The wake schedule ended.";
     await this.core.journalMeshNotice(rt, {
       id: `${itemId(wake)}:uncertain`, turnId: "", status: "completed", kind: "notice",
-      noticeKind: "warning",
-      text: "HIRD could not confirm whether the scheduled wake reached the harness. The wake schedule ended.",
+      noticeKind: "warning", text,
       details: { type: "wakeUncertain", scheduleId: wake.id },
     });
-    if (this.schedules.get(rt.id) === wake) this.end(rt, "uncertain");
+    if (this.schedules.get(rt.id) !== wake) return;
+    if (!next) {
+      this.end(rt, "uncertain");
+      return;
+    }
+    this.save(rt.id, next);
+    this.arm(rt.id, next.due - this.clock.now());
+    this.publish(rt);
   }
 
   private dispatch(rt: ThreadRuntime, wake: Schedule): void {
@@ -393,7 +419,7 @@ export class Wakes {
       text: `HIRD: ${text}`,
       details: { type: "wakeDelivery", scheduleId: wake.id, ordinal: k, total: wake.total, ...(wake.reason ? { reason: wake.reason } : {}) },
     };
-    const source: MeshInputMessage = { id: item.id, from: "hird", fromLabel: "HIRD", kind: "notice", wake: true, text };
+    const source: MeshInputMessage = { id: item.id, from: "hird", fromLabel: "HIRD", kind: "notice", wake: true, ownWake: true, text };
     const intent = { ...wake, handoff: true as const };
     const handle = this.core.enqueueAgentInput(id, {
       input: [{ type: "text", text: scheduledWakeFrame(item.id, item.text) }],

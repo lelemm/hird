@@ -591,6 +591,14 @@ confirmed.
   while a request waits for the user and never answers one. One wake per limit, at the reset
   time the harness reported; a missing or past time schedules nothing, so a wrong time cannot
   loop. It opens no listener and adds no remote command.
+- **A wake's sender class (wake-uncertain-continues).** Claude Code holds a peer message that
+  asserts no permission class in a session that bypasses permissions. For a scheduled or
+  limit-reset wake only — HIRD's fixed text, sent on the thread's own behalf, marked `ownWake`
+  by `hirdd` and never by an agent — the Claude provider asserts the session's own class, so
+  the hold does not apply. An agent's message keeps its own sender's class (or none), so no
+  agent text can pass the hold this way; a `crossSessionInbound: "hold"` setting still holds a
+  wake. An unconfirmed wake is shown and never re-sent; the schedule goes on to its next wake
+  and ends after two unconfirmed wakes in a row, so a lasting failure cannot repeat unseen.
 - **Full-text search (P631, built in hirdd).** The derived plaintext index at
   `$HIRD_HOME/search/said.sqlite` (0600) has the same owner and sensitivity as the
   journal. Its directory (0700) also protects WAL and shared memory files. It can
