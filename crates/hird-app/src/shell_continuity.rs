@@ -2375,6 +2375,9 @@ fn shell_settings_selectors_apply_a_different_model_effort_and_mode() {
     let id = app.client.state.new_threads.last().unwrap().id;
     let before = app.ui.applied.len();
     click(&ctx, &mut app, hit(&ctx, "composer.controls.model").center(), PointerButton::Primary);
+    // Another harness's models are in its submenu: hovering its row opens it.
+    frame(&ctx, &mut app, vec![Event::PointerMoved(hit(&ctx, "menu.item.composer.model.claude").center())]);
+    settle(&ctx, &mut app);
     click(&ctx, &mut app, hit(&ctx, "menu.item.model:[claude,haiku-5]").center(), PointerButton::Primary);
     assert!(since(&app, before).iter().any(|a| matches!(a, Action::DraftModel(draft, instance, model)
         if *draft == id && instance.as_str() == "claude" && model.as_str() == "haiku-5")));

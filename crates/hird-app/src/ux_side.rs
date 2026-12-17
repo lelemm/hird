@@ -991,11 +991,14 @@ fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: R
     let external = entries.iter().any(|e| matches!(e, Entry::Item(r) if r.cursor));
     let nested = !external && entries.iter().any(|e| matches!(e, Entry::Item(r) if !r.submenu.is_empty()));
     let mut sub = if nested { Submenu::load(ui.ctx(), id) } else { Submenu::default() };
-    if nested && Submenu::fresh(ui.ctx(), id)
+    // The click that opened the menu would count as one outside the submenu: it opens on the
+    // first frame without a click.
+    if nested && !sub.initial && !ui.input(|i| i.pointer.any_click())
         && let Some(i) = entries.iter().position(|e| matches!(e, Entry::Item(r) if r.open_submenu)).filter(|&i| opens_submenu(entries, i))
     {
         sub.open(i, false);
     }
+    sub.initial |= nested && !ui.input(|i| i.pointer.any_click());
     // Keys for an open submenu are taken before the menu's own keyboard sees them.
     let child_nav = if nested { sub.keys_before(ui, id, entries) } else { None };
     let (enabled, checked) = menu_choices(entries);
@@ -1052,6 +1055,8 @@ struct Submenu {
     /// Where it was drawn last frame (for the pointer moving towards it).
     rect: Option<Rect>,
     pass: u64,
+    /// The row marked `open_submenu` has had its chance to open since the menu opened.
+    initial: bool,
 }
 
 impl Submenu {
@@ -1059,12 +1064,6 @@ impl Submenu {
         let stored: Self = ctx.data(|d| d.get_temp(id.with("submenu"))).unwrap_or_default();
         // A menu closed for a frame opens again with no submenu.
         if stored.pass + 1 < ctx.cumulative_pass_nr() { Self::default() } else { stored }
-    }
-
-    /// The menu was not shown last frame: it is opening now.
-    fn fresh(ctx: &egui::Context, id: egui::Id) -> bool {
-        let stored: Option<Self> = ctx.data(|d| d.get_temp(id.with("submenu")));
-        stored.is_none_or(|s| s.pass + 1 < ctx.cumulative_pass_nr())
     }
 
     fn store(mut self, ctx: &egui::Context, id: egui::Id) {
@@ -1077,7 +1076,7 @@ impl Submenu {
 
     fn open(&mut self, row: usize, keys: bool) {
         if self.row != Some(row) || keys {
-            *self = Self { row: Some(row), keys, fresh: keys, rect: None, pass: self.pass };
+            *self = Self { row: Some(row), keys, fresh: keys, rect: None, pass: self.pass, initial: self.initial };
         }
     }
 
