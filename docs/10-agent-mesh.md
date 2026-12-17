@@ -557,11 +557,15 @@ directory, a title, and the first message.
   registration of that identity**. Registrations inside a `.wt/` folder yield to the main one, so
   agents' worktrees never make it ambiguous; two main registrations of one identity on one
   machine do, and the agent must name one. When the hub knows the project is not on the
-  destination, the spawn is refused before anything starts: *"HIRD" is not on gpu-box. It is on:
-  arch (this machine), devbox. Name a cwd, or ask the user to add the project there.* A caller
+  destination, HIRD can **clone it there** ([below](#cloning-the-project-onto-another-machine)):
+  `spawn_thread` returns at once with *Preparing HIRD on gpu-box …*, and the worker starts once
+  the project is there. When it cannot (the destination's `hirdd` is older, the project is not on
+  the caller's machine either, or its checkout has no `origin`), the spawn is refused before
+  anything starts: *"HIRD" is not on gpu-box. It is on: arch (this machine), devbox. Name a cwd,
+  or ask the user to add the project there. HIRD cannot clone it there: …* A caller
   whose project has no known identity (or no registered project) must name a directory. An
   older destination ignores `projectIdentity` and resolves the legacy `projectKey` sent beside
-  it. Either way the destination `hirdd` confirms the directory exists before anything is
+  it (sent only for a project at its checkout's root: an older destination starts there). Either way the destination `hirdd` confirms the directory exists before anything is
   started, and the spawn fails with a readable reason if it does not.
 - **Another project.** `spawn_thread { project: "api" }` starts the worker in that project's
   registration on the destination (by name, case-folded; a name shared by different projects
@@ -590,6 +594,64 @@ already carries state changes from every target. A daemon sees its own harness s
 and reports their waiting state directly (D188). Older daemon summaries omit
 `reportsToParent`, so the window leaves the parent's mark as reported until it has a
 worker summary that confirms automatic result delivery.
+
+### Cloning the project onto another machine
+
+(cross-machine-projects, slice 4.) A spawn onto a machine that lacks the caller's project — or
+the project `project` names, when it is registered on the caller's machine — goes this way:
+
+1. **Ask what is there.** The caller's `hirdd` asks the destination (`mesh/query`
+   `cloneCheck`, read-only): its **projects folder** (a target setting, Settings → Targets,
+   empty by default), whether a registration of the identity appeared meanwhile (then the
+   worker simply starts there), and what `<projects folder>/<repository name>` holds. A
+   destination whose `hirdd` lacks `meshClone` is refused here, in words.
+2. **Return at once.** `spawn_thread` answers *Preparing ‹project› on ‹machine›: …* and does not
+   wait. The clone is a **job** journaled on the caller's target (`<home>/mesh/clone-jobs.json`)
+   that never times out (invariant 8); a `meshClone` item in the caller's transcript shows how it
+   goes and offers **Cancel** while the destination clones or the bundle is sent.
+3. **Permission, in the existing prompt.** No prompt when the orchestration may already clone
+   — the user turned on **Allow cloning this project onto other machines** in a `meshPermission`
+   prompt of it, or its root chat is set to **Agents: allow** (within the same budget) — and the
+   destination has a projects folder and the folder is free. Otherwise the `meshPermission`
+   prompt is raised again **for that clone** (non-blocking: no turn waits on it), with the
+   clone in it: what goes where, the toggle, the projects folder when the machine has none
+   (with that machine's folder picker; the choice becomes its projects folder), and another
+   folder name when the folder holds something else. **Deny** clones nothing; the agent is told
+   in words and the orchestration stays allowed. A worker whose root is on another machine is
+   asked in its own thread (its root's toggle is not known there).
+4. **Clone there, in order** (`cloneStart`, then `cloneStatus` every few seconds):
+   (1) the destination's `gh`/`az` sign-in, as Create project's clone (P615) — a GitHub project
+   whose `origin` is an SSH URL is cloned over its HTTPS form and `origin` set back; (2) its own
+   git credentials, never interactive (`GIT_TERMINAL_PROMPT=0`, SSH `BatchMode=yes`); (3) when
+   neither reaches `origin`, **the caller's machine is the source**: its `hirdd` makes
+   `git bundle create --all` of its checkout and sends it in chunks of at most 96 KiB
+   (`cloneChunk`) through the hub, over the connections that already exist (invariant 1); the
+   destination clones the bundle (LFS smudge skipped) and points `origin` back at the original
+   URL, so the P481 identity matches. A folder already there that is the same repository is
+   registered without cloning. In a monorepo the registration is `<clone>/<relative folder>`.
+   The new registration takes the project's name and joins the identity.
+5. **Start the worker** with the ordinary `spawnThread` in the new registration, under the same
+   budget (a used-up budget waits for **Continue**) and mode rules, and record it as the
+   caller's child.
+6. **Tell the caller** with a notice (its next turn, or `wait`): where the project was cloned,
+   the worker's address, and **what it does not have** — commits of the caller's branch that
+   are not pushed (a clone from the forge); no access to `origin` from that machine (a bundle;
+   the worker's task is framed with a notice from HIRD saying so, so it does not retry
+   `git push`); LFS objects and submodules a bundle does not carry. A failure, a cancel, or an
+   outcome that cannot be told is a notice too.
+
+Every clone query carries the job's id as its operation id: asking again reports the same clone,
+never a second one. The worker's start carries none, so it is never sent twice: when hirdd stops
+while it is out, or its answer is lost, the job says it cannot tell (invariant 10). The
+destination journals each clone (`<home>/mesh-clones.json`); one that hirdd stopped in the
+middle of is reported as failed (nothing left) or uncertain (a folder left), never run again.
+git clones into the clone's own staging folder beside the destination
+(`.<name>.hird-clone-<operation>`), and the finished clone is moved into `<projects folder>/
+<name>` only while that is free. When another clone of the same project got there first, the
+later one registers what is there; anything else there fails it, untouched. Cancel stops git
+there and removes only that staging folder — never the destination. Once the clone is in place
+(being added as a project) a cancel is not taken: the caller keeps saying it is stopping, follows
+it to the end, and reports what happened (the project is there; the worker is not started).
 
 ### Launch hook
 
@@ -1423,8 +1485,14 @@ chat starts on **ask**.
   on local, devbox, gpu-box; message CI integration on devbox") and shows the **budget** it
   will work within — agent-started turns, threads, hours — each editable before answering.
   **Allow** covers the rest of that orchestration, including everything its workers do, up to
-  that budget. **Deny** returns an error the agent can read, and it carries on alone.
-- **Allow.** No prompt. The orchestration runs within the default budget.
+  that budget. **Deny** returns an error the agent can read, and it carries on alone. The prompt
+  also offers **Allow cloning this project onto other machines** (cross-machine-projects): on,
+  the orchestration may clone its project onto a machine that lacks it without asking again;
+  off, such a clone raises the prompt again, for that clone
+  ([cloning](#cloning-the-project-onto-another-machine)).
+- **Allow.** No prompt. The orchestration runs within the default budget. Cloning its project
+  onto another machine is covered too (*Proposed*); the prompt still asks for a projects folder
+  the machine lacks.
 
 Either way, when the budget runs out the work pauses and asks to continue; nothing is
 cancelled. Replying to a thread that messaged you needs no permission — a worker reporting
@@ -1471,7 +1539,8 @@ item kinds, no version bump.
 | `mesh/deliveryReceipt` (recipient target → hub) | The recipient reports the harness outcome. The hub checks which target held the mailbox and stores the receipt before acknowledging it. |
 | `mesh/receipt` (hub → source target) | A queued message was later delivered, or failed. This is what moves a *sent* item's receipt from "queued" to "delivered". |
 | `mesh/usage` (target → hub → the root's target) | Agent-started turns and spawns counted against a root, reported from wherever they happened. |
-| A `meshPermission` request, and a per-thread `agents` setting (`ask` / `allow`) | The permission prompt and the composer toggle. |
+| A `meshPermission` request, and a per-thread `agents` setting (`ask` / `allow`) | The permission prompt and the composer toggle. The request's `offerClone` and `clone`, and the answer's `allowClone`, `projectsFolder` and `folderName` (cross-machine-projects). |
+| `mesh/query` `cloneCheck`, `cloneStart`, `cloneChunk`, `cloneStatus` (feature `meshClone`); item kind `meshClone`; `mesh/cloneCancel` | Cloning the project onto a machine that lacks it, for a worker ([above](#cloning-the-project-onto-another-machine)). |
 | `mesh/policy` | Read and change limits and default budgets. |
 | `mesh/budget` (and a notice item) | An orchestration's budget ran out; **Continue** grants more. The result says what is used and how many messages are held back. |
 | `mesh/budget/changed` (target → host, relayed to every window) | A root's budget ran out, was freed, or started or stopped holding messages back (D164). |

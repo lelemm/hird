@@ -85,6 +85,31 @@ pub(super) fn show(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
     let focus = ui.memory(|mem| mem.focused());
     ui.data_mut(|data| data.insert_temp(Id::unique("settings.lastTargetFocus"), focus));
     confirmation(ui, app, actions);
+    projects_folder_editor(ui, app);
+}
+
+/// Settings → Targets › Projects folder… (cross-machine-projects): the folder, typed or
+/// chosen with the machine's folder picker; Save sends it (`target/setProjectsFolder`).
+fn projects_folder_editor(ui: &Ui, app: &mut HirdApp) {
+    let Some((target, folder)) = app.ui.projects_folder_edit.clone() else { return };
+    let machine = app.client.state.target_name(&target).to_string();
+    let view = model::projects_folder_dialog(&machine, &folder);
+    for event in ux_dialog::show(ui.ctx(), &app.p, &view) {
+        match event {
+            ux_dialog::Event::Edit(name, text) if name == "folder" => app.ui.projects_folder_edit = Some((target.clone(), text)),
+            ux_dialog::Event::Press(name, _) if name == "browse" => {
+                crate::folder_picker::ensure_home(app, &target);
+                crate::folder_picker::open(app, &target, if folder.trim().is_empty() { "~" } else { &folder }, crate::folder_picker::PickerFor::ProjectsFolderSetting);
+            }
+            ux_dialog::Event::Action(name) if name == "save" => {
+                app.client.set_projects_folder(&target, &folder);
+                app.ui.projects_folder_edit = None;
+            }
+            ux_dialog::Event::Action(name) if name == "cancel" => app.ui.projects_folder_edit = None,
+            _ => {}
+        }
+    }
+    crate::folder_picker::show(ui.ctx(), app, crate::folder_picker::PickerFor::ProjectsFolderSetting);
 }
 
 fn section_header(ui: &mut Ui, app: &mut HirdApp, section: &Section) {
@@ -430,6 +455,10 @@ fn target_action(
         }
         ActionId::Retry => actions.push(Action::Retry(target.clone())),
         ActionId::UpdateDaemon => actions.push(Action::UpdateDaemon(target.clone())),
+        ActionId::ProjectsFolder => {
+            let current = app.client.state.projects_folders.get(target).cloned().flatten().unwrap_or_default();
+            app.ui.projects_folder_edit = Some((target.clone(), current));
+        }
         ActionId::SetUp => {
             if let Some(entry) = app.client.state.target(target)
                 && let TargetTransport::Ssh(transport) = &entry.entry.transport

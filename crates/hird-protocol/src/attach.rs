@@ -1682,6 +1682,9 @@ pub struct DaemonSummary {
     /// The daemon can clone a repository into a new project (`project/clone`).
     #[serde(default)]
     pub project_clone: bool,
+    /// The daemon keeps a projects folder (`target/projectsFolder`, cross-machine-projects).
+    #[serde(default)]
+    pub projects_folder: bool,
     /// The daemon lists and creates a project's worktrees (`worktree/list`,
     /// `worktree/create`, P609).
     #[serde(default)]

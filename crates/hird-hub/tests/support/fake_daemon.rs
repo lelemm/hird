@@ -93,6 +93,8 @@ struct State {
     receipts: Vec<MeshReceiptParams>,
     rosters: Vec<MeshRosterParams>,
     queries: u64,
+    /// The last `mesh/query` query this daemon was asked.
+    last_query: Option<Value>,
     peer_answers: HashMap<i64, Result<Value, ErrorObject>>,
     page_items: usize,
     deliver_fails: bool,
@@ -633,6 +635,11 @@ impl FakeDaemon {
 
     pub fn queries(&self) -> u64 {
         self.lock().queries
+    }
+
+    /// The last `mesh/query` query (its `query` object) this daemon was asked.
+    pub fn last_query(&self) -> Option<Value> {
+        self.lock().last_query.clone()
     }
 
     /// A conversation beyond the discovery caps: not listed, found only by `thread/lookup`.
@@ -1517,6 +1524,14 @@ impl FakeDaemon {
             }
             names::MESH_QUERY => {
                 s.queries += 1;
+                let query = params.get("query").cloned().unwrap_or(Value::Null);
+                s.last_query = Some(query.clone());
+                // A clone query (cross-machine-projects): its status, the chunk counted as received.
+                if let Some(tool) = query["tool"].as_str().filter(|t| t.starts_with("clone") && *t != "cloneCheck") {
+                    let received = query["offset"].as_u64().unwrap_or(0)
+                        + query["data"].as_str().map_or(0, |d| (d.len() / 4 * 3) as u64);
+                    return Ok(json!({ "tool": tool, "opId": query["opId"], "state": "needsBundle", "received": received }));
+                }
                 Ok(
                     serde_json::to_value(MeshQueryResult::ListThreads(ListThreadsReply {
                         threads: vec![],

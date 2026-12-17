@@ -589,10 +589,48 @@ it; a hub that answers them offers the client feature `meshProjects` in `initial
 - `findThreads.project` and `searchText.project` keep only that project's threads.
 - `SpawnThreadQuery.projectIdentity`: the destination starts in its own registration of that
   identity (`.wt/` registrations yield to the main one). `projectKey` is still sent beside it for
-  an older destination, which ignores the new field. `callerProject` labels the caller's
+  an older destination, which ignores the new field — only for a project at its checkout's
+  root, since an older destination would start at the root. `callerProject` labels the caller's
   project for the worker's task frame.
 - `MeshMessage.senderProject`: the sender's project (name and known identity), stamped by the
   sending `hirdd`; the recipient names it in the frame when it is another project.
+
+### Cloning a project for a worker (cross-machine-projects)
+
+Two daemon features, announced in `initialize` and reported to windows in `DaemonSummary`:
+
+- **`projectsFolder`**: `target/projectsFolder` (`Empty` → `ProjectsFolderResult { folder? }`)
+  reads the target's projects folder; `target/setProjectsFolder { opId, folder? }` sets it (an
+  existing folder, `~` allowed) or, empty, clears it; `target/projectsFolderChanged` carries the
+  new value to every window. `DaemonSummary.projectsFolder`; the hub refuses both methods with
+  `capability_missing` for a target without it.
+- **`meshClone`**: four `mesh/query` variants the caller's `hirdd` sends to the destination
+  through the hub, each answered at once:
+  - `cloneCheck { identity, folderName }` → `{ projectsFolder?, registered?, existing:
+    none|same|different, path? }` (read-only);
+  - `cloneStart { opId, identity, url, name, folderName, projectsFolder? }` → `CloneStatusReply`;
+    a repeated `opId` reports the same clone; `projectsFolder` (the user's choice in the prompt)
+    is saved first;
+  - `cloneChunk { opId, offset, total, data }` → `CloneStatusReply`: the next bundle bytes,
+    base64, at most `CLONE_CHUNK_MAX` (96 KiB) raw — the hub refuses a larger chunk; a chunk at
+    an offset already received is acknowledged without being written twice, one beyond it is
+    not taken (`received` says where to go on from);
+  - `cloneStatus { opId, cancel? }` → `CloneStatusReply { opId, state: running | needsBundle |
+    done | failed | cancelled | uncertain, step?, via?: registered|gh|az|git|bundle, folder?,
+    error?, received }`.
+  The hub routes them only to a target that announces `meshClone` (else `capability_missing`),
+  with the read deadline (each is idempotent by its operation id; the caller asks again later).
+  `mesh/cloneCancel { opId, threadId, cloneId }` (window → the caller's target) is **Cancel** on
+  the item kind `meshClone` (`MeshCloneItem`: `cloneId`, `project`, `target`, `targetName`,
+  `phase`, `text`, `sent?`, `total?`, `cancellable`), which the caller's target adds to the
+  calling thread and updates in place.
+- The `meshPermission` request gains `offerClone` (the toggle) and `clone` (`MeshCloneAsk`:
+  `project`, `target`, `targetName`, `folderName`, `projectsFolder?`, `askFolder`, `conflict?`);
+  the answer gains `allowClone`, `projectsFolder` and `folderName`. An older window answers
+  without them (no toggle). A prompt with `clone` holds no turn (`blocking: false`).
+- `SpawnThreadQuery.checkoutNote`: what `hirdd` tells the worker about its checkout (a project
+  cloned from a bundle cannot reach `origin` there), framed as a notice from HIRD before the
+  task. Written by `hirdd`, never by an agent.
 
 ### Connection diagnostics (P701)
 

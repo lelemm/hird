@@ -243,7 +243,8 @@ test("spawn_thread on another machine sends the project identity, and says where
     try {
       const missing = await call(d, me, "spawn_thread", { target: "gpu", text: "/fake say x" });
       assert.equal(missing.isError, true);
-      assert.equal(missing.text, `"App" is not on gpu. It is on: arch (this machine), devbox. Name a cwd, or ask the user to add the project there.`);
+      // gpu cannot be asked to clone it (this fake hub answers no clone query): refused in words.
+      assert.ok(missing.text.startsWith(`"App" is not on gpu. It is on: arch (this machine), devbox. Name a cwd, or ask the user to add the project there. HIRD cannot clone it there: `), missing.text);
       assert.ok(!hub.queries.some((q) => q.tool === "spawnThread"), "nothing was started");
 
       const ok = await call(d, me, "spawn_thread", { target: "devbox", text: "/fake say x" });

@@ -3381,6 +3381,7 @@ impl Core {
         let file_view = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::FileView));
         let budget_time_limit = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::BudgetTimeLimit));
         let project_clone = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectClone));
+        let projects_folder = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectsFolder));
         let worktrees = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees));
         let target_browser = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TargetBrowser));
         let target_browser_suggest = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TargetBrowserSuggest));
@@ -3405,6 +3406,7 @@ impl Core {
                 terminal,
                 budget_time_limit,
                 project_clone,
+                projects_folder,
                 worktrees,
                 target_browser,
                 target_browser_suggest,
@@ -4811,6 +4813,14 @@ impl Core {
         if method == names::PROJECT_SET_DEFAULT_TIER && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectDefaultTier)) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd cannot keep a project's default mode; update it first.")));
         }
+        if matches!(method, names::TARGET_PROJECTS_FOLDER | names::TARGET_SET_PROJECTS_FOLDER)
+            && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectsFolder))
+        {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd has no projects folder; update it first.")));
+        }
+        if method == names::MESH_CLONE_CANCEL && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::MeshClone)) {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd cannot clone projects for workers; update it first.")));
+        }
         if method == names::PROJECT_CLONE && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectClone)) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd cannot clone repositories; update it first.")));
         }
@@ -5201,9 +5211,18 @@ impl Core {
             self.respond_peer(source, generation, peer_id, names::MESH_QUERY, Err(err(ErrorCode::TargetUnknown, format!("no target {dest}"))));
             return;
         }
+        // Cloning a project for a worker (cross-machine-projects): only to a destination that
+        // can, and a chunk of the bundle only up to its bound.
+        if let Some(e) = self.clone_query_refused(&dest, &params.query) {
+            self.respond_peer(source, generation, peer_id, names::MESH_QUERY, Err(e));
+            return;
+        }
         let deadline = matches!(params.query,
             hird_protocol::MeshQuery::ListThreads(_) | hird_protocol::MeshQuery::ReadThread(_)
-                | hird_protocol::MeshQuery::ListModels(_) | hird_protocol::MeshQuery::ThreadStates(_))
+                | hird_protocol::MeshQuery::ListModels(_) | hird_protocol::MeshQuery::ThreadStates(_)
+                // Each is idempotent by its operation id: the caller asks again later.
+                | hird_protocol::MeshQuery::CloneCheck(_) | hird_protocol::MeshQuery::CloneStart(_)
+                | hird_protocol::MeshQuery::CloneChunk(_) | hird_protocol::MeshQuery::CloneStatus(_))
             .then(|| Instant::now() + MESH_QUERY_TIMEOUT);
         let pending = Pending::MeshQuery { source: source.clone(), generation, peer_id: peer_id.clone(), deadline };
         if !self.send::<MeshQuery>(&dest, params, pending) {
@@ -5212,6 +5231,26 @@ impl Core {
             return;
         }
         self.flush(&dest);
+    }
+
+    /// Why a clone query to `dest` is refused here, if it is: the destination does not announce
+    /// `meshClone`, or a `cloneChunk` carries more than [`hird_protocol::CLONE_CHUNK_MAX`] bytes.
+    fn clone_query_refused(&self, dest: &TargetId, query: &hird_protocol::MeshQuery) -> Option<ErrorObject> {
+        use hird_protocol::MeshQuery as Q;
+        if !matches!(query, Q::CloneCheck(_) | Q::CloneStart(_) | Q::CloneChunk(_) | Q::CloneStatus(_)) {
+            return None;
+        }
+        if let Q::CloneChunk(c) = query
+            && c.data.len() > hird_protocol::CLONE_CHUNK_MAX.div_ceil(3) * 4
+        {
+            return Some(err(ErrorCode::InvalidParams, format!("a bundle chunk carries at most {} bytes", hird_protocol::CLONE_CHUNK_MAX)));
+        }
+        let conn = self.targets.get(dest).and_then(|t| t.conn.as_ref())?;
+        if conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::MeshClone)) {
+            return None;
+        }
+        let name = self.targets.get(dest).map_or(dest.as_str(), |t| t.def.name.as_str());
+        Some(err(ErrorCode::CapabilityMissing, format!("{name}'s hirdd cannot clone a project for a worker; update it first.")))
     }
 
     fn mesh_no_answer(&self, dest: &TargetId) -> ErrorObject {

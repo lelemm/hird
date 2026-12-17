@@ -240,6 +240,10 @@ enum Call {
     ProjectCreate { target: TargetId, for_draft: Option<u64> },
     /// `project/clone`: the operation, to follow it in [`AppState::project_clones`].
     ProjectClone { target: TargetId, for_draft: Option<u64>, op: OpId },
+    /// `target/projectsFolder` or `target/setProjectsFolder` (cross-machine-projects).
+    ProjectsFolder { target: TargetId, set: bool },
+    /// `mesh/cloneCancel`.
+    MeshCloneCancel,
     /// `worktree/list` for a project (window-unique id).
     WorktreeList(String),
     /// `worktree/create` from the New worktree dialog of `draft`.
@@ -2051,6 +2055,12 @@ impl Client {
                 }
                 self.state.project_clones.insert(op, crate::state::CloneStatus::Done);
             }
+            Call::ProjectsFolder { target, .. } => {
+                if let Ok(r) = serde_json::from_value::<hird_protocol::ProjectsFolderResult>(result) {
+                    self.state.projects_folders.insert(target, r.folder.map(|f| f.to_string()));
+                }
+            }
+            Call::MeshCloneCancel => {}
             Call::WorktreeList(project) => {
                 let list = serde_json::from_value::<hird_protocol::WorktreeListResult>(result).map(|r| r.worktrees).unwrap_or_default();
                 self.state.worktrees.insert(project, list);
@@ -3112,6 +3122,8 @@ impl Client {
                 self.state.fs_reloading.remove(&(target.clone(), path.clone()));
                 self.state.fs_listings.insert((target, path), FsListingState::Failed(error.message.clone()));
             }
+            Call::ProjectsFolder { set: true, .. } => self.error(None, format!("The projects folder was not changed: {}", error.message)),
+            Call::MeshCloneCancel => self.error(None, format!("The clone was not cancelled: {}", error.message)),
             // Shown in the dialog that started it; never sent again by itself (invariant 10).
             Call::ProjectClone { op, .. } => {
                 let unknown = error.code == ErrorCode::OutcomeUnknown;
@@ -3547,6 +3559,11 @@ impl Client {
                     self.state.set_projects(&target, r.projects);
                 }
             }
+            m::TARGET_PROJECTS_FOLDER_CHANGED => {
+                if let Ok(r) = serde_json::from_value::<hird_protocol::ProjectsFolderResult>(n.params) {
+                    self.state.projects_folders.insert(target, r.folder.map(|f| f.to_string()));
+                }
+            }
             m::FORGE_PRS_CHANGED => self.on_forge_changed(&target, n.params),
             m::SCHEDULE_CHANGED => self.on_schedule_changed(&target, n.params),
             // Exhausted or freed (D164): what the window shows of a budget is always current.
@@ -3584,6 +3601,9 @@ impl Client {
         }
         self.routed(target, m::PROVIDER_LIST, json!({}), Call::Providers(target.clone()));
         self.routed(target, m::PROJECT_LIST, json!({}), Call::Projects(target.clone()));
+        if self.state.target(target).and_then(|t| t.entry.state.daemon.as_ref()).is_some_and(|d| d.projects_folder) {
+            self.routed(target, m::TARGET_PROJECTS_FOLDER, json!({}), Call::ProjectsFolder { target: target.clone(), set: false });
+        }
         self.load_schedules(target);
         self.sync(target);
     }
@@ -5272,6 +5292,42 @@ impl Client {
         let params = json!({ "opId": op, "url": url, "parent": parent, "folderName": folder_name, "name": name });
         self.state.project_clones.insert(op.clone(), crate::state::CloneStatus::Running);
         self.routed(target, m::PROJECT_CLONE, params, Call::ProjectClone { target: target.clone(), for_draft, op: op.clone() });
+    }
+
+    /// Sets (or, with an empty `folder`, clears) a target's projects folder (cross-machine-projects,
+    /// Settings → Targets). The answer, and `target/projectsFolderChanged`, update
+    /// [`AppState::projects_folders`]; a refusal is a notice.
+    pub fn set_projects_folder(&mut self, target: &TargetId, folder: &str) {
+        let op = self.op_id();
+        let folder = folder.trim();
+        let params = if folder.is_empty() { json!({ "opId": op }) } else { json!({ "opId": op, "folder": folder }) };
+        self.routed(target, m::TARGET_SET_PROJECTS_FOLDER, params, Call::ProjectsFolder { target: target.clone(), set: true });
+    }
+
+    /// **Cancel** on a `meshClone` item: asks the thread's target to stop that clone.
+    pub fn cancel_mesh_clone(&mut self, key: &ThreadKey, clone_id: &str) {
+        let op = self.op_id();
+        let params = json!({ "opId": op, "threadId": key.thread, "cloneId": clone_id });
+        self.routed(&key.target, m::MESH_CLONE_CANCEL, params, Call::MeshCloneCancel);
+    }
+
+    /// **Clone onto ‹machine›…** (cross-machine-projects, for the new-thread draft): clones the
+    /// repository at `url` into `target`'s projects folder as `folder_name` and makes it the
+    /// project `name` there — a user action, with no agents' permission. It uses the target's own
+    /// sign-in (`project/clone`); follow it with `op` in [`AppState::project_clones`]. Refused,
+    /// with the reason, when the target has no projects folder (ask for one, and save it with
+    /// [`Self::set_projects_folder`], first) or cannot clone.
+    #[allow(clippy::too_many_arguments, reason = "the clone's details")]
+    pub fn clone_onto_machine(&mut self, target: &TargetId, op: &OpId, url: &str, folder_name: &str, name: &str, for_draft: Option<u64>) -> Result<(), String> {
+        let daemon = self.state.target(target).and_then(|t| t.entry.state.daemon.as_ref());
+        if !daemon.is_some_and(|d| d.project_clone) {
+            return Err(format!("{} cannot clone repositories; update its hirdd.", self.state.target_name(target)));
+        }
+        let Some(Some(parent)) = self.state.projects_folders.get(target).cloned() else {
+            return Err(format!("{} has no projects folder yet.", self.state.target_name(target)));
+        };
+        self.clone_project(target, op, url, &parent, folder_name, name, for_draft);
+        Ok(())
     }
 
     /// Clears the clones nobody follows any more: a dialog closed while its clone ran says how

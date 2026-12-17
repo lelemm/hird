@@ -5458,7 +5458,9 @@ ${plan.markdown}` : p.feedback!;
   async raiseMeshRequest(threadId: string, requestId: string, request: RaisedRequest): Promise<void> {
     const rt = await this.requireThread(threadId);
     // A schedule proposal and a browser permission hold nothing (P627, P680, P600): no turn waits on them.
-    const blocking = request.requestKind !== "scheduleProposal" && request.requestKind !== "browserPermission";
+    // A clone's permission prompt holds nothing either: spawn_thread returned at once (cross-machine-projects).
+    const blocking = request.requestKind !== "scheduleProposal" && request.requestKind !== "browserPermission"
+      && !(request.requestKind === "meshPermission" && !!(request as { clone?: unknown }).clone);
     await this.recordProviderRequest(rt, { type: "requestRaised", thread: rt.record.native, turnId: rt.activeTurn ?? "", requestId, request, blocking });
   }
 

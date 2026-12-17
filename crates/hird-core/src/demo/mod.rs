@@ -103,13 +103,15 @@ pub enum Scene {
     SidePanes,
     /// The agent asks for access to a paired browser profile.
     BrowserPermission,
+    /// cross-machine-projects: an agent's spawn needs a project cloned onto another machine.
+    CloneOntoMachine,
     /// Updates (updates-gist): finished workers with their agents' gists, unread.
     Updates,
 }
 
 impl Scene {
     /// Every scene, for the demo menu.
-    pub const ALL: [Scene; 19] = [
+    pub const ALL: [Scene; 20] = [
         Scene::RequestStates,
         Scene::Permission,
         Scene::Notices,
@@ -128,6 +130,7 @@ impl Scene {
         Scene::ModeChange,
         Scene::SidePanes,
         Scene::BrowserPermission,
+        Scene::CloneOntoMachine,
         Scene::Updates,
     ];
 
@@ -154,6 +157,7 @@ impl Scene {
             Scene::QueueWhileRunning => "billing-service is working; two messages wait in its queue",
             Scene::ModeChange => "Permission modes across running workers",
             Scene::BrowserPermission => "Browser permission and a paired profile (users-service)",
+            Scene::CloneOntoMachine => "A worker's project is cloned onto a machine that lacks it",
             Scene::SidePanes => "Side panes: files, diffs, a terminal, images (users-service)",
             Scene::ManyAgents => "An orchestrator with 30 agents, most of them finished",
             Scene::Updates => "Updates: finished agents and their gists, unread",
@@ -2474,7 +2478,7 @@ impl Inner {
         let users = k(USERS);
         for t in &mut self.fleet.targets {
             if t.id == users.target {
-                t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: true, file_view: true, file_bytes: true, terminal: true, budget_time_limit: false, worktrees: true, target_browser: true, target_browser_suggest: true, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, project_clone: false, terminal_unavailable_reason: None });
+                t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: true, file_view: true, file_bytes: true, terminal: true, budget_time_limit: false, worktrees: true, target_browser: true, target_browser_suggest: true, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, project_clone: false, projects_folder: false, terminal_unavailable_reason: None });
             }
         }
         self.targets_changed();
@@ -2546,7 +2550,7 @@ impl Inner {
         t.state = ConnectionState {
             status,
             detail: detail.map(str::to_owned),
-            daemon: older.map(|b| DaemonSummary { build: b.to_owned(), older: true, schema_hash_matches: true, can_update: true, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: false, target_browser: false, target_browser_suggest: false, worktree_base: false, schedules: false, schedule_forge_events: false, remote_desktop: false, project_clone: false, terminal_unavailable_reason: None }),
+            daemon: older.map(|b| DaemonSummary { build: b.to_owned(), older: true, schema_hash_matches: true, can_update: true, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: false, target_browser: false, target_browser_suggest: false, worktree_base: false, schedules: false, schedule_forge_events: false, remote_desktop: false, project_clone: false, projects_folder: false, terminal_unavailable_reason: None }),
             update: None,
         };
         if let Some(e) = enabled {
@@ -2562,6 +2566,35 @@ impl Inner {
             Scene::SidePanes => self.play_side_panes(),
             // The window marks the threads unread itself ([`Scene::updates_unread`]).
             Scene::Updates => {}
+            Scene::CloneOntoMachine => {
+                let orch = k(ORCH);
+                let t = "o-t0";
+                self.emit_now(&orch, ThreadEvent::ItemCompleted(ItemEvent { item: done("c1", t, agent("I'll run the GPU benchmarks on gpu-box.")) }));
+                let mut body = crate::permission::body(
+                    &["Start a thread on gpu-box (Claude, opus): \"Run the GPU benchmarks\""],
+                    crate::permission::BudgetFields { agent_turns: 100, hours: 12 },
+                );
+                if let hird_protocol::RequestBody::MeshPermission(m) = &mut body {
+                    m.offer_clone = true;
+                    m.clone = Some(hird_protocol::MeshCloneAsk {
+                        project: "hird".into(), target: TargetId::new("gpu-box"), target_name: "gpu-box".into(),
+                        folder_name: "hird".into(), projects_folder: None, ask_folder: true, conflict: None,
+                    });
+                }
+                let req = ItemBody::Request(hird_protocol::RequestItem {
+                    dismiss_stops_turn: None, dismissible: None, request_id: "r-clone".into(),
+                    blocking: false, state: RequestState::Pending, resolution: None, body,
+                });
+                self.emit_now(&orch, ThreadEvent::ItemStarted(ItemEvent { item: item("c2", t, ItemStatus::InProgress, req) }));
+                let clone = ItemBody::MeshClone(hird_protocol::MeshCloneItem {
+                    clone_id: "cl-demo".into(), project: "hird".into(), target: TargetId::new("devbox"), target_name: "devbox".into(),
+                    phase: hird_protocol::MeshClonePhase::Sending,
+                    text: "devbox cannot reach the repository's origin: sending it from this machine.".into(),
+                    sent: Some(46 << 20), total: Some(128 << 20), cancellable: true,
+                });
+                self.emit_now(&orch, ThreadEvent::ItemStarted(ItemEvent { item: item("c3", t, ItemStatus::InProgress, clone) }));
+                self.set_state_now(&orch, ThreadState::NeedsAttention);
+            }
             Scene::BrowserPermission => {
                 self.play_side_panes();
                 let users = k(USERS);
@@ -2720,7 +2753,7 @@ impl Inner {
                 }
                 // This hirdd can change the time limit (Capability::BudgetTimeLimit).
                 if let Some(t) = self.fleet.targets.iter_mut().find(|t| Some(&t.id) == root.target().as_ref()) {
-                    t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: true, worktrees: true, target_browser: false, target_browser_suggest: false, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, project_clone: false, terminal_unavailable_reason: None });
+                    t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: true, worktrees: true, target_browser: false, target_browser_suggest: false, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, project_clone: false, projects_folder: false, terminal_unavailable_reason: None });
                 }
                 self.targets_changed();
                 // What the root's target says when its budget changes (D164).

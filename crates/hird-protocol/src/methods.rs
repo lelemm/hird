@@ -658,6 +658,12 @@ catalogue! {
         /// Clone a repository into a new folder and create a project there (`projectClone`).
         ProjectClone = "project/clone" as PROJECT_CLONE:
             t::ProjectCloneParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;
+        /// The target's projects folder (`projectsFolder`, cross-machine-projects).
+        TargetProjectsFolder = "target/projectsFolder" as TARGET_PROJECTS_FOLDER:
+            t::Empty => t::ProjectsFolderResult, HostToDaemon, request Control, response Control;
+        /// Set or clear the target's projects folder (`projectsFolder`).
+        TargetSetProjectsFolder = "target/setProjectsFolder" as TARGET_SET_PROJECTS_FOLDER:
+            t::SetProjectsFolderParams => t::ProjectsFolderResult, HostToDaemon, request Control, response Control, op;
         /// Rename a project.
         ProjectRename = "project/rename" as PROJECT_RENAME:
             t::ProjectRenameParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;
@@ -775,6 +781,9 @@ catalogue! {
         /// Read or continue an orchestration's budget.
         MeshBudgetMethod = "mesh/budget" as MESH_BUDGET:
             t::MeshBudgetParams => t::MeshBudgetResult, HostToDaemon, request Control, response Control, op;
+        /// Cancel a clone for a worker (`meshClone` item, cross-machine-projects).
+        MeshCloneCancel = "mesh/cloneCancel" as MESH_CLONE_CANCEL:
+            t::MeshCloneCancelParams => t::Empty, HostToDaemon, request Control, response Control, op;
         /// Target → hub → the root's target: spending counted against a root on another target.
         MeshUsage = "mesh/usage" as MESH_USAGE:
             t::MeshUsageParams => t::MeshUsageResult, Both, request Control, response Control;
@@ -835,6 +844,9 @@ catalogue! {
         /// The project list changed (created, renamed, deleted); carries every project.
         ProjectUpdated = "project/updated" as PROJECT_UPDATED:
             t::ProjectListResult, DaemonToHost, Control;
+        /// The target's projects folder changed (`projectsFolder`). The hub relays it.
+        TargetProjectsFolderChanged = "target/projectsFolderChanged" as TARGET_PROJECTS_FOLDER_CHANGED:
+            t::ProjectsFolderResult, DaemonToHost, Control;
         /// A schedule was saved, ran, was paused or deleted (P627). The hub relays it.
         ScheduleChanged = "schedule/changed" as SCHEDULE_CHANGED:
             t::ScheduleChangedParams, DaemonToHost, Control;

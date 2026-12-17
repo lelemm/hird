@@ -96,6 +96,9 @@ export interface RootState {
   remote: Record<string, { agentTurns: number; threadsSpawned: number }>;
   lastHumanAt: number;
   granted: boolean;
+  /** The user allowed cloning the project onto other machines for this orchestration
+   * (cross-machine-projects). */
+  cloneGranted?: boolean;
   denied?: boolean;
   pendingRequest?: string | null;
   /** Last journal-backed permission decision applied to this root. */

@@ -71,6 +71,9 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("tags-dialog-filter", "tags-dialog-filter"),
     ("tags-settings", "tags-settings"),
     ("browser-permission", "browser-permission"),
+    ("clone-permission", "clone-permission"),
+    ("clone-card", "clone-card"),
+    ("clone-projects-folder", "clone-projects-folder"),
     ("wake-active", "wake-active"),
     ("wake-ended", "wake-ended"),
     ("wake-divider", "wake-divider"),
@@ -1362,6 +1365,39 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         }
         return;
     }
+    if id == "clone-permission" || id == "clone-card" {
+        // cross-machine-projects: the permission prompt asks to clone hird onto gpu-box (no
+        // projects folder there yet), and a clone onto devbox is being sent.
+        setup(app, "03");
+        if let Some(h) = app.demo.clone() {
+            h.play(Scene::CloneOntoMachine);
+            h.drain();
+        }
+        app.pump_demo();
+        app.open(&threads::orchestrator(), None);
+        app.ui.scroll_to = Some(if id == "clone-card" { "c3" } else { "request:r-clone" }.into());
+        app.ui.scroll_end = false;
+        return;
+    }
+    if id == "clone-projects-folder" {
+        // Settings → Targets: each connected target's projects folder.
+        setup(app, "03");
+        app.ui.settings = true;
+        app.ui.settings_page = Page::Targets;
+        for t in &mut app.client.state.targets {
+            let d = t.entry.state.daemon.get_or_insert_with(|| hird_protocol::attach::DaemonSummary {
+                build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false,
+                file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: true,
+                target_browser: false, target_browser_suggest: false, worktree_base: true, schedules: false,
+                schedule_forge_events: false, remote_desktop: false, project_clone: true, projects_folder: true,
+                terminal_unavailable_reason: None,
+            });
+            d.projects_folder = true;
+        }
+        app.client.state.projects_folders.insert("devbox".into(), Some("~/src".into()));
+        app.client.state.projects_folders.insert("local".into(), None);
+        return;
+    }
     if id == "browser-permission" {
         setup(app, "03");
         browser_permission_fixture(app);
@@ -1387,7 +1423,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
                 file_view: false, file_bytes: false,
                 terminal: false,
                 budget_time_limit: false,
-                project_clone: false,
+                project_clone: false, projects_folder: false,
                 worktrees: false, target_browser: false, target_browser_suggest: false,
                 worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
@@ -1807,7 +1843,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
             if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == local) {
                 let d = t.entry.state.daemon.get_or_insert_with(|| hird_protocol::attach::DaemonSummary {
                     build: "demo".into(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false,
-                    file_bytes: false, terminal: false, budget_time_limit: false, project_clone: false, worktrees: true, target_browser: false, target_browser_suggest: false, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, terminal_unavailable_reason: None,
+                    file_bytes: false, terminal: false, budget_time_limit: false, project_clone: false, projects_folder: false, worktrees: true, target_browser: false, target_browser_suggest: false, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, terminal_unavailable_reason: None,
                 });
                 d.worktrees = true;
                 d.worktree_base = true;
@@ -3888,7 +3924,7 @@ pub(crate) fn pane(app: &mut HirdApp, scene: &str) {
             file_view: true, file_bytes: true,
             terminal: false,
             budget_time_limit: false,
-            project_clone: false,
+            project_clone: false, projects_folder: false,
             worktrees: false, target_browser: false, target_browser_suggest: false,
             worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
@@ -4017,7 +4053,7 @@ pub(crate) fn terminal(app: &mut HirdApp, scene: &str) {
             file_view: true, file_bytes: true,
             terminal: true,
             budget_time_limit: false,
-            project_clone: false,
+            project_clone: false, projects_folder: false,
             worktrees: false, target_browser: false, target_browser_suggest: false,
             worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,

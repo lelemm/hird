@@ -379,6 +379,11 @@ pub struct SpawnThreadQuery {
     /// The caller's project, for the frame of the worker's task (a label, like `callerPeer`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_project: Option<MeshProjectLabel>,
+    /// What HIRD tells the worker about its checkout, framed as a notice from HIRD before the
+    /// task (a project cloned from a bundle has no access to `origin` there,
+    /// cross-machine-projects). Plain text, written by `hirdd`, never by an agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_note: Option<String>,
 }
 
 /// `findThreads`: find threads across every target by id or fuzzy title. Answered by the hub
@@ -531,6 +536,14 @@ open_union! {
         ProjectThreads(ProjectThreadsQuery) = "projectThreads",
         /// `connection_diagnostics` (answered by the hub).
         ConnectionDiagnostics(ConnectionDiagnosticsQuery) = "connectionDiagnostics",
+        /// What the destination has for a project it may clone (`meshClone`).
+        CloneCheck(super::CloneCheckQuery) = "cloneCheck",
+        /// Start a clone of the project there (`meshClone`).
+        CloneStart(super::CloneStartQuery) = "cloneStart",
+        /// The next bundle bytes for a clone there (`meshClone`).
+        CloneChunk(super::CloneChunkQuery) = "cloneChunk",
+        /// Where a clone there stands; or cancel it (`meshClone`).
+        CloneStatus(super::CloneStatusQuery) = "cloneStatus",
     }
 }
 
@@ -888,6 +901,14 @@ open_union! {
         ProjectThreads(ProjectThreadsReply) = "projectThreads",
         /// `connection_diagnostics` (answered by the hub).
         ConnectionDiagnostics(ConnectionDiagnosticsReply) = "connectionDiagnostics",
+        /// `cloneCheck`.
+        CloneCheck(super::CloneCheckReply) = "cloneCheck",
+        /// `cloneStart`.
+        CloneStart(super::CloneStatusReply) = "cloneStart",
+        /// `cloneChunk`.
+        CloneChunk(super::CloneStatusReply) = "cloneChunk",
+        /// `cloneStatus`.
+        CloneStatus(super::CloneStatusReply) = "cloneStatus",
     }
 }
 

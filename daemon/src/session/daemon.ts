@@ -451,6 +451,7 @@ export class Daemon implements FrozenCoreHost {
     // Pull requests (D119–D121): the forge methods and the agents' PR tools.
     this.forge = new Forge(this.core, { home: config.home, env: config.env, targetName: () => this.mesh.selfName(), log: (l) => this.log(l), ...config.forge });
     for (const [method, handler] of this.forge.methods()) this.extraMethods.set(method, handler);
+    this.mesh.cloneHost = this.forge.meshClones;
     this.mesh.prTools = new PrTools(this.forge);
     // Rate limits (D161): each instance's account and usage windows.
     this.rateLimits = new RateLimits(this.core.registry, { broadcast: (m, p) => this.core.broadcast(m, p), log: (l) => this.log(l) });

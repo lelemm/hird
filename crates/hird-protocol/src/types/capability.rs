@@ -89,6 +89,13 @@ open_enum! {
         /// `hirdd` answers `project/clone`: it clones a repository on the target (with the
         /// target's own `gh` or `az` sign-in when the URL is theirs) and makes it a project.
         ProjectClone = "projectClone",
+        /// As a daemon feature: `hirdd` keeps a projects folder (`target/projectsFolder`,
+        /// `target/setProjectsFolder`, cross-machine-projects).
+        ProjectsFolder = "projectsFolder",
+        /// As a daemon feature: `hirdd` answers the mesh's clone queries (`cloneCheck`,
+        /// `cloneStart`, `cloneChunk`, `cloneStatus`) and `mesh/cloneCancel`: it can clone a
+        /// project for a worker of another machine (cross-machine-projects).
+        MeshClone = "meshClone",
         /// `hirdd` answers `search/text` from a full-text index of what was said in its threads
         /// (P631, P664). Announced only when the runtime opened an SQLite FTS5 index.
         TextSearch = "textSearch",
