@@ -2,7 +2,7 @@
 //! Archive (D111). The menu's order is fixed by the owner:
 //!
 //! **Copy thread ID, Rename** — separator — **Fork, Move…, Settle/Unsettle, Pin/Unpin, Mute…,
-//! Tell me when it finishes ›, Archive** —
+//! Tell me when it finishes, Archive** —
 //! separator — **Delete** (in the destructive colour). Move… (D144) sits after Fork, the other
 //! entry that takes the thread somewhere else. A thread another program holds has **Take over**
 //! after Fork (D140), where its harness allows it. An archived thread has **Unarchive** where Archive
@@ -131,7 +131,7 @@ pub const CALL_ME_OFF: &str = "Calls from agents is off in Settings → Advanced
 /// Why **Call me** cannot be chosen for a thread whose harness has no voice call.
 pub const CALL_ME_NO_VOICE: &str = "This thread cannot hold a voice call";
 
-/// **Tell me when it finishes ›** (P629): **Notify**, **Call me**, and **Turn off** while on.
+/// **Tell me when it finishes** (P629): **Notify**, **Call me**, and **Turn off** while on.
 /// Offered when the hub keeps it.
 fn finish_entry(state: &AppState, key: &ThreadKey) -> Option<MenuEntry> {
     if !state.hub.finish_notice {

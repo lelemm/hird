@@ -785,7 +785,7 @@ pub(crate) struct MenuRow {
     pub checkable: bool,
     /// Its stable action id: anchored as `menu.item.<anchor>`.
     pub anchor: Option<String>,
-    /// A submenu (P607): the row shows `›`, opens these entries beside it, and chooses nothing
+    /// A submenu (P607): the row (no mark at its end) opens these entries beside it, and chooses nothing
     /// itself. Only [`menu_body_path`] reports a choice inside it.
     pub submenu: Vec<Entry>,
     /// Its submenu is open when the menu opens (the model picker's current harness).
@@ -1592,12 +1592,11 @@ fn after_label_width(ui: &Ui, m: &MenuRow) -> f32 {
     note + glyph
 }
 
-/// The caption at a row's end: its own, or `›` on a row that opens a submenu.
+/// The caption at a row's end, when it has one. A row that opens a submenu gets no mark: HIRD
+/// draws no chevrons (the row's hover or focus opens it).
 fn trailing_of(m: &MenuRow) -> Option<&str> {
-    m.trailing.as_deref().or_else(|| (!m.submenu.is_empty()).then_some(SUBMENU_MARK))
+    m.trailing.as_deref()
 }
-
-const SUBMENU_MARK: &str = "›";
 
 /// A popup with no frame of its own: [`menu_body`] paints the surface and its shadow.
 pub(crate) fn popup(popup: egui::Popup<'_>) -> egui::Popup<'_> {
