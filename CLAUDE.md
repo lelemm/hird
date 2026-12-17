@@ -66,8 +66,9 @@ harnesses and on different machines messaging, spawning, and waiting for each ot
 12. **Never store a password.** SSH passwords are used once, in memory. Tailnet targets use no
     SSH key. The only key HIRD keeps is one it generated itself for a classic SSH server it set
     up. It never copies, installs, or removes the user's own keys, and Revoke removes only what
-    HIRD added. A hub move copies no key: the new hub generates its own for each server
-    (tailnet-transport).
+    HIRD added. Once the move wizard is built, a hub move copies no key: the new hub generates
+    its own for each server (tailnet-transport). Until then a move copies HIRD's own keys
+    (never the user's).
 
 ## Working here
 

@@ -207,14 +207,15 @@ A change that breaks one is a finding unless the same change adds a decision tha
   16 KiB. It reads at most 16 KiB of answer, within 15 s, before anything else, and a refusal
   fails the attempt with the listener's sentence; nothing is retried outside the supervisor's
   backoff.
-- **Join requests (tailnet-transport).** The hub's Tailscale listener also accepts a knock: one
-  join request from a same-login node, answered with that request's state only. The knock grants
-  no attach method. It creates a request that is journaled and waits for the user. Nothing
-  approves, denies or expires it on its own. A target exists only after the user approves it.
-  The hub listens on TCP only when `tailscaleAttach` is on, only on
+- The hub listens on TCP only when `tailscaleAttach` is on, only on
   the addresses `tailscale status` reports for this host — never `0.0.0.0`, `::`, or a LAN
   address — and only after `tailscale whois` names the **same login** (case-insensitive). A
   peer that cannot be named within the deadline is refused. The pending-check limit stays.
+- **Join requests (tailnet-transport; designed, not built yet).** When built, the hub's
+  Tailscale listener will also accept a knock: one join request from a same-login node, answered
+  with that request's state only. The knock grants no attach method. It creates a request that
+  is journaled and waits for the user. Nothing approves, denies or expires it on its own. A
+  target exists only after the user approves it. Nothing in the code accepts a knock today.
 - Methods refused to remote (Tailscale) clients stay refused; a new hub lifecycle or settings
   method that can stop the hub, keep it alive forever, or change its exposure must be refused
   to remote clients unless a decision says otherwise.
@@ -332,10 +333,13 @@ No new listener, connection to a target or arbitrary probe destination is expose
   passphrases are used once, in memory, through `SSH_ASKPASS`.
 - HIRD never copies, installs or removes the user's own SSH keys; Revoke removes only what HIRD
   added. HIRD's own keys keep user-only permissions. Tailnet targets use no SSH key.
-- A hub move copies no SSH key (tailnet-transport). The new hub generates its own key per
-  classic SSH server, and the old hub appends its public line over the live connection. The new
-  hub proves it with a key-only login, then removes the old hub's line over its own connection.
-  Without a live old connection, the user signs in from the new hub.
+- A hub move will copy no SSH key once the move wizard is built (tailnet-transport). The new
+  hub will generate its own key per classic SSH server, and the old hub will append its public
+  line over the live connection. The new hub proves it with a key-only login, then removes the
+  old hub's line over its own connection. Without a live old connection, the user signs in from
+  the new hub. **Until then (interim):** a move copies HIRD's own key for every classic SSH
+  server HIRD set up, used by a target or not, user-only on both ends. A key record without its
+  key would otherwise block setting that server up again. Never the user's own keys.
 - Harness and forge credentials are never read by HIRD except the Claude voice fallback (P390),
   which holds the token only for the handshake and never returns, copies, refreshes or logs it,
   and the project clone (P615). The clone reads the target's own `gh` or `az` token on that
