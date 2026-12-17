@@ -71,6 +71,8 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("tags-dialog-filter", "tags-dialog-filter"),
     ("tags-settings", "tags-settings"),
     ("browser-permission", "browser-permission"),
+    ("clone-permission", "clone-permission"),
+    ("clone-projects-folder", "clone-projects-folder"),
     ("wake-active", "wake-active"),
     ("wake-ended", "wake-ended"),
     ("wake-divider", "wake-divider"),
@@ -1360,6 +1362,31 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
             if let Some(h) = &app.demo { h.drain(); }
             app.pump_demo();
         }
+        return;
+    }
+    if id == "clone-permission" {
+        // cross-machine-projects: the permission prompt asks to clone hird onto gpu-box (no
+        // projects folder there yet), and a clone onto devbox is being sent.
+        setup(app, "03");
+        if let Some(h) = app.demo.clone() {
+            h.play(Scene::CloneOntoMachine);
+            h.drain();
+        }
+        app.pump_demo();
+        app.open(&threads::orchestrator(), None);
+        app.ui.scroll_end = true;
+        return;
+    }
+    if id == "clone-projects-folder" {
+        // Settings → Targets: each connected target's projects folder.
+        setup(app, "03");
+        app.ui.settings = true;
+        app.ui.settings_page = Page::Targets;
+        for t in &mut app.client.state.targets {
+            if let Some(d) = t.entry.state.daemon.as_mut() { d.projects_folder = true; }
+        }
+        app.client.state.projects_folders.insert("devbox".into(), Some("~/src".into()));
+        app.client.state.projects_folders.insert("local".into(), None);
         return;
     }
     if id == "browser-permission" {
