@@ -246,15 +246,16 @@ test("the projects folder chosen in the prompt is saved first; without one the c
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-test("cancel stops the clone and removes only what it made; a restart in the middle is never run again", async () => {
+test("cancel stops the clone and removes only its own staging; a restart in the middle is never run again", async () => {
   const home = tmpHome("hird-mclone-");
   const gh = new FakeGh();
   gh.loggedIn = false;
   // A clone that hangs until it is stopped.
+  let into = "";
   const slow: CliRunner = async (program, args, opts = {}) => {
     if (program === "git" && args.includes("clone")) {
-      const dest = args.at(-1)!;
-      fs.mkdirSync(path.join(dest, ".git"), { recursive: true });
+      into = args.at(-1)!;
+      fs.mkdirSync(path.join(into, ".git"), { recursive: true });
       await until(() => (opts.signal?.aborted ? true : null), "the cancel", 10_000);
       return { code: null, stdout: "", stderr: "", failure: "aborted" };
     }
@@ -263,25 +264,98 @@ test("cancel stops the clone and removes only what it made; a restart in the mid
   const h = harness(home, slow, gh);
   await h.clones.start("tg_self/t1", { opId: "op-c", identity: IDENTITY, url: URL_SSH, name: "App", folderName: "app" });
   const dest = path.join(h.pf.folder!, "app");
-  await until(() => (fs.existsSync(path.join(dest, ".git")) ? true : null), "the clone to begin");
+  await until(() => (into && fs.existsSync(path.join(into, ".git")) ? true : null), "the clone to begin");
+  assert.notEqual(into, dest, "git clones into the clone's own staging folder, not into the destination");
+  assert.equal(path.dirname(into), h.pf.folder);
+  // Meanwhile the user (or another clone) fills the destination.
+  fs.mkdirSync(dest);
+  fs.writeFileSync(path.join(dest, "mine.txt"), "keep me");
   assert.equal(h.clones.status({ opId: "op-c", cancel: true }).state, "cancelled");
   await h.clones.settled.get("op-c");
-  await until(() => (!fs.existsSync(dest) ? true : null), "the partial clone removed");
+  await until(() => (!fs.existsSync(into) ? true : null), "the staging folder removed");
+  assert.equal(fs.readFileSync(path.join(dest, "mine.txt"), "utf8"), "keep me", "the destination is never touched");
   assert.equal(h.registered.length, 0);
 
-  // hirdd stopped while a clone ran: reported, never run again.
+  // hirdd stopped while a clone ran: reported, never run again; only staging is removed.
   const file = path.join(home, "mesh-clones.json");
   const saved = JSON.parse(fs.readFileSync(file, "utf8"));
-  saved.ops["op-r"] = { ...saved.ops["op-c"], opId: "op-r", state: "running", step: "Cloning…", created: true };
-  saved.ops["op-r2"] = { ...saved.ops["op-c"], opId: "op-r2", state: "running", step: "Cloning…", created: true, dest: path.join(h.pf.folder!, "half") };
+  saved.ops["op-r"] = { ...saved.ops["op-c"], opId: "op-r", state: "running", step: "Cloning…", error: undefined };
+  saved.ops["op-r2"] = { ...saved.ops["op-c"], opId: "op-r2", state: "running", step: "Adding it as a project…", moved: true, error: undefined, dest: path.join(h.pf.folder!, "half") };
+  const leftover = path.join(h.pf.folder!, ".app.hird-clone-op-r");
+  fs.mkdirSync(path.join(leftover, ".git"), { recursive: true });
   fs.mkdirSync(path.join(h.pf.folder!, "half", ".git"), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(saved));
   const again = harness(home, slow, gh);
   assert.equal(again.clones.op("op-r")!.state, "failed");
   assert.match(again.clones.op("op-r")!.error!, /stopped before the clone finished; nothing was left behind/);
+  assert.ok(!fs.existsSync(leftover), "its unfinished staging is removed");
+  assert.equal(fs.readFileSync(path.join(dest, "mine.txt"), "utf8"), "keep me");
   assert.equal(again.clones.op("op-r2")!.state, "uncertain");
-  assert.match(again.clones.op("op-r2")!.error!, /may be incomplete/);
-  assert.ok(fs.existsSync(path.join(h.pf.folder!, "half")), "an uncertain folder is left for the user");
+  assert.match(again.clones.op("op-r2")!.error!, /stopped while adding .*half as a project/);
+  assert.ok(fs.existsSync(path.join(h.pf.folder!, "half")), "a moved clone is left for the user");
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("two clones into one folder: the first is placed, the second registers it or leaves it alone, and its cancel never deletes it", async () => {
+  const home = tmpHome("hird-mclone-");
+  const { bundle } = source(home);
+  const gh = new FakeGh();
+  gh.loggedIn = false;
+  const h = harness(home, fakeRunner(gh, undefined, { ...process.env, GIT_ALLOW_PROTOCOL: "file" }), gh);
+  const start = (opId: string) => h.clones.start("tg_self/t1", { opId, identity: IDENTITY, url: URL_SSH, name: "App", folderName: "app" });
+  for (const id of ["op-a", "op-b", "op-c"]) {
+    await start(id);
+    await h.clones.settled.get(id);
+    assert.equal(h.clones.op(id)!.state, "needsBundle");
+  }
+  const bytes = fs.readFileSync(bundle);
+  const send = async (opId: string) => {
+    for (let offset = 0; offset < bytes.length; offset += CLONE_CHUNK_MAX) {
+      await h.clones.chunk({ opId, offset, total: bytes.length, data: bytes.subarray(offset, offset + CLONE_CHUNK_MAX).toString("base64") });
+    }
+    await h.clones.settled.get(opId);
+  };
+  await send("op-a");
+  const dest = path.join(h.pf.folder!, "app");
+  assert.equal(h.clones.op("op-a")!.state, "done");
+  assert.equal(h.clones.op("op-a")!.folder, dest);
+  const head = git(dest, "rev-parse", "HEAD").trim();
+
+  // B, still waiting for its bundle, is cancelled: A's clone and project stay.
+  assert.equal(h.clones.status({ opId: "op-b", cancel: true }).state, "cancelled");
+  await h.clones.settled.get("op-b");
+  assert.equal(git(dest, "rev-parse", "HEAD").trim(), head, "the first clone is untouched");
+
+  // C's bundle arrives after A placed its clone: it registers what is there, once.
+  await send("op-c");
+  assert.equal(h.clones.op("op-c")!.state, "done");
+  assert.equal(h.clones.op("op-c")!.via, "registered");
+  assert.equal(h.registered.length, 1, "registered once");
+  assert.deepEqual(fs.readdirSync(h.pf.folder!).sort(), ["app"], "no staging folder left");
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("a destination filled with something else while a clone ran is left alone; the clone fails and is removed", async () => {
+  const home = tmpHome("hird-mclone-");
+  const { bundle } = source(home);
+  const gh = new FakeGh();
+  gh.loggedIn = false;
+  const h = harness(home, fakeRunner(gh, undefined, { ...process.env, GIT_ALLOW_PROTOCOL: "file" }), gh);
+  await h.clones.start("tg_self/t1", { opId: "op-f", identity: IDENTITY, url: URL_SSH, name: "App", folderName: "app" });
+  await h.clones.settled.get("op-f");
+  const dest = path.join(h.pf.folder!, "app");
+  fs.mkdirSync(dest);
+  fs.writeFileSync(path.join(dest, "mine.txt"), "keep me");
+  const bytes = fs.readFileSync(bundle);
+  for (let offset = 0; offset < bytes.length; offset += CLONE_CHUNK_MAX) {
+    await h.clones.chunk({ opId: "op-f", offset, total: bytes.length, data: bytes.subarray(offset, offset + CLONE_CHUNK_MAX).toString("base64") });
+  }
+  await h.clones.settled.get("op-f");
+  assert.equal(h.clones.op("op-f")!.state, "failed");
+  assert.match(h.clones.op("op-f")!.error!, /was filled on gpu while this clone ran/);
+  assert.deepEqual(fs.readdirSync(dest), ["mine.txt"]);
+  assert.deepEqual(fs.readdirSync(h.pf.folder!), ["app"], "its staging is removed");
+  assert.equal(h.registered.length, 0);
   fs.rmSync(home, { recursive: true, force: true });
 });
 
@@ -317,26 +391,46 @@ test("only the repository the identity names: no local path, no other host, no o
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-test("a cancel while the clone is being checked is final: nothing is registered and the clone is removed", async () => {
+test("a cancel before the clone is placed is final; once it is placed, the cancel is not taken and it finishes", async () => {
   const home = tmpHome("hird-mclone-");
   const { bare } = source(home);
   const gh = new FakeGh();
-  gh.loggedIn = false;
   const seen: Array<{ url: string; env: NodeJS.ProcessEnv | undefined }> = [];
-  const h = harness(home, forgeIs(URL_SSH, bare, gh, seen), gh);
-  // The identity read after the clone waits until the test lets it go.
+  const inner = forgeIs(URL_HTTPS, bare, gh, seen);
+  // Pointing origin back (after gh's HTTPS clone) waits until the test lets it go.
   let release!: () => void;
-  const gate = new Promise<void>((r) => { release = r; });
-  let reading = false;
-  h.deps.identityOf = async (folder) => { reading = true; await gate; return identityOf(folder); };
+  let gate = new Promise<void>((r) => { release = r; });
+  let setting = false;
+  const cli: CliRunner = async (program, args, opts) => {
+    if (args.includes("set-url")) { setting = true; await gate; }
+    return inner(program, args, opts);
+  };
+  const h = harness(home, cli, gh);
   await h.clones.start("tg_self/t1", { opId: "op-race", identity: IDENTITY, url: URL_SSH, name: "App", folderName: "app" });
-  await until(() => (reading ? true : null), "the clone to be checked");
+  await until(() => (setting ? true : null), "the clone to be finishing");
   assert.equal(h.clones.status({ opId: "op-race", cancel: true }).state, "cancelled");
   release();
   await h.clones.settled.get("op-race");
   const dest = path.join(h.pf.folder!, "app");
-  await until(() => (!fs.existsSync(dest) ? true : null), "the clone removed");
+  await until(() => (fs.readdirSync(h.pf.folder!).length === 0 ? true : null), "the staging removed");
   assert.equal(h.clones.op("op-race")!.state, "cancelled", "never done after a cancel");
+  assert.ok(!fs.existsSync(dest));
   assert.deepEqual(h.registered, [], "nothing registered");
+
+  // Placed and being added: the cancel is not taken; the clone finishes and says so.
+  setting = false;
+  gate = Promise.resolve();
+  let reading!: () => void;
+  const read = new Promise<void>((r) => { reading = r; });
+  let releaseRead!: () => void;
+  const held = new Promise<void>((r) => { releaseRead = r; });
+  h.deps.identityOf = async (folder) => { reading(); await held; return identityOf(folder); };
+  await h.clones.start("tg_self/t1", { opId: "op-late", identity: IDENTITY, url: URL_SSH, name: "App", folderName: "app" });
+  await read;
+  assert.equal(h.clones.status({ opId: "op-late", cancel: true }).state, "running", "too late to cancel");
+  releaseRead();
+  await h.clones.settled.get("op-late");
+  assert.equal(h.clones.op("op-late")!.state, "done");
+  assert.deepEqual(h.registered, [{ folder: dest, name: "App" }]);
   fs.rmSync(home, { recursive: true, force: true });
 });

@@ -54,8 +54,8 @@ export interface CloneOp {
   originError?: string;
   received: number;
   total?: number;
-  /** `dest` did not exist when the clone began: what is in it now came from this clone. */
-  created?: boolean;
+  /** The clone was moved from its staging folder into `dest`: what is there is this clone's. */
+  moved?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -158,13 +158,15 @@ export class MeshClones {
       }
       if (op.state !== "running") continue;
       changed = true;
+      // The staging folder is this clone's alone: an unfinished one is removed.
+      this.dropStaging(op);
       const reg = this.deps.registered(op.identity);
       if (reg) {
         Object.assign(op, { state: "done", folder: reg, step: undefined, updatedAt: nowIso() });
-      } else if (op.created && !emptyOrMissing(op.dest)) {
+      } else if (op.moved) {
         Object.assign(op, {
           state: "uncertain", step: undefined, updatedAt: nowIso(),
-          error: `hirdd on ${this.deps.targetName()} stopped while cloning into ${op.dest}; the folder may be incomplete. Look at it there, then delete it or add it as a project.`,
+          error: `hirdd on ${this.deps.targetName()} stopped while adding ${op.dest} as a project. The clone is there: add it as a project, or delete it.`,
         });
       } else {
         Object.assign(op, { state: "failed", step: undefined, updatedAt: nowIso(), error: `hirdd on ${this.deps.targetName()} stopped before the clone finished; nothing was left behind.` });
@@ -258,7 +260,7 @@ export class MeshClones {
     const now = nowIso();
     const op: CloneOp = {
       opId, caller, identity, url, name, folderName, dest, state: "running", step: "Starting…", received: 0,
-      created: emptyOrMissing(dest) && !fs.existsSync(dest), createdAt: now, updatedAt: now,
+      createdAt: now, updatedAt: now,
     };
     this.ops[opId] = op;
     this.save();
@@ -280,6 +282,54 @@ export class MeshClones {
     this.settled.set(op.opId, p);
   }
 
+  /**
+   * This clone's own working folder, beside `dest` and named by its operation: git clones into
+   * it, and only a finished clone is moved into `dest` (never into a folder that something else
+   * filled meanwhile). A cancel, a failure or a restart removes only this folder — never
+   * `dest`, which another clone of the same project or the user may have filled.
+   */
+  private stagingOf(op: CloneOp): string {
+    return path.join(path.dirname(op.dest), `.${op.folderName}.hird-clone-${op.opId.replace(/[^A-Za-z0-9_-]/g, "_")}`);
+  }
+
+  /** A fresh, empty staging folder (what an earlier attempt of this clone left is removed). */
+  private freshStaging(op: CloneOp): string {
+    const staging = this.stagingOf(op);
+    fs.rmSync(staging, { recursive: true, force: true });
+    fs.mkdirSync(staging, { mode: 0o700 });
+    return staging;
+  }
+
+  private dropStaging(op: CloneOp): void {
+    try { fs.rmSync(this.stagingOf(op), { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+
+  /**
+   * The clone in staging is finished: move it into `dest` if `dest` is still free. When `dest`
+   * was filled meanwhile — by another clone of the same project, or the user — it is not
+   * touched: the same repository there is registered instead, anything else fails this clone.
+   */
+  private async place(op: CloneOp, via: CloneVia): Promise<void> {
+    const staging = this.stagingOf(op);
+    const taken = async (): Promise<void> => {
+      this.dropStaging(op);
+      const existing = await this.existing(op.dest, op.identity);
+      if (op.state !== "running") return;
+      if (existing === "same") return this.finish(op, "registered");
+      this.update(op, { state: "failed", step: undefined, error: `${op.dest} was filled on ${this.deps.targetName()} while this clone ran, and is not this repository. The clone was removed; nothing there was changed.` });
+    };
+    if (!emptyOrMissing(op.dest)) return taken();
+    try {
+      // An empty folder there is replaced; a folder that is not empty makes both fail.
+      if (fs.existsSync(op.dest)) fs.rmdirSync(op.dest);
+      fs.renameSync(staging, op.dest);
+    } catch {
+      return taken();
+    }
+    this.update(op, { moved: true });
+    return this.finish(op, via);
+  }
+
   private registrationFolder(op: CloneOp): string {
     return op.identity.relativeFolder === "." ? op.dest : path.join(op.dest, ...op.identity.relativeFolder.split("/"));
   }
@@ -299,6 +349,12 @@ export class MeshClones {
       return;
     }
     this.update(op, { step: "Adding it as a project…", via });
+    // Already registered (another clone of the same project got there first): nothing to add.
+    const had = this.deps.registered(op.identity);
+    if (had) {
+      this.update(op, { state: "done", step: undefined, folder: had, via });
+      return;
+    }
     try {
       await this.deps.register(folder, op.name);
     } catch (e) {
@@ -319,6 +375,7 @@ export class MeshClones {
       return;
     }
     fs.mkdirSync(path.dirname(op.dest), { recursive: true });
+    const staging = this.stagingOf(op);
     const attempts: Array<{ url: string; credential: Credential | null; label: string }> = [];
     const https = githubHttps(op.identity, op.url);
     const credential = await credentialFor(https ?? op.url, this.deps);
@@ -328,7 +385,8 @@ export class MeshClones {
     for (const a of attempts) {
       if (signal.aborted) return;
       this.update(op, { step: `Cloning with ${a.label}…` });
-      const r = await this.deps.cli("git", ["-c", "core.quotepath=off", ...cloneProtocol(a.url), "clone", "--", a.url, op.dest], {
+      this.freshStaging(op);
+      const r = await this.deps.cli("git", ["-c", "core.quotepath=off", ...cloneProtocol(a.url), "clone", "--", a.url, staging], {
         timeoutMs: this.deps.timeoutMs ?? 60 * 60_000,
         maxBytes: 1024 * 1024,
         env: { GCM_INTERACTIVE: "never", GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: `${this.deps.env.GIT_SSH_COMMAND ?? "ssh"} -o BatchMode=yes`, ...(a.credential ? headerEnv(a.credential, this.deps.env) : {}) },
@@ -341,23 +399,18 @@ export class MeshClones {
       }
       if (r.code === 0) {
         if (a.url !== op.url) {
-          const set = await this.deps.cli("git", ["-C", op.dest, "remote", "set-url", "origin", op.url], { timeoutMs: 15_000 });
+          const set = await this.deps.cli("git", ["-C", staging, "remote", "set-url", "origin", op.url], { timeoutMs: 15_000 });
           if (signal.aborted) return;
           if (set.code !== 0) {
-            this.update(op, { state: "uncertain", step: undefined, error: `Cloned into ${op.dest}, but its origin could not be set to ${op.url}: ${gitFailure(set.stderr)}` });
+            this.dropStaging(op);
+            this.update(op, { state: "failed", step: undefined, error: `The clone's origin could not be set to ${op.url} on ${this.deps.targetName()}: ${gitFailure(set.stderr)}. The clone was removed.` });
             return;
           }
         }
-        return this.finish(op, a.credential ? a.credential.via : "git");
+        return this.place(op, a.credential ? a.credential.via : "git");
       }
-      if (!emptyOrMissing(op.dest)) {
-        const reason = r.failure === "timeout" ? "it was stopped after taking too long" : gitFailure(r.stderr);
-        this.update(op, {
-          state: "uncertain", step: undefined,
-          error: `${op.dest} was cloned on ${this.deps.targetName()}, but git could not finish: ${reason}. The folder is left as it is: finish it there and add it as a project, or delete it.`,
-        });
-        return;
-      }
+      // What git fetched before it failed is this clone's own: removed.
+      this.dropStaging(op);
       why.push(`${a.label}: ${r.failure === "timeout" ? "took too long" : gitFailure(r.stderr)}`);
     }
     this.update(op, { state: "needsBundle", step: `Waiting for the repository from the caller's machine…`, originError: `${this.deps.targetName()} could not reach ${op.url} (${why.join("; ")})` });
@@ -403,35 +456,29 @@ export class MeshClones {
 
   private async cloneFromBundle(op: CloneOp, signal: AbortSignal): Promise<void> {
     const bundle = this.bundleFile(op.opId);
-    if (!emptyOrMissing(op.dest)) {
-      this.update(op, { state: "failed", step: undefined, error: `${op.dest} is no longer empty on ${this.deps.targetName()}.` });
-      this.dropBundle(op.opId);
-      return;
-    }
+    const staging = this.freshStaging(op);
     // LFS objects are not in a bundle: check out their pointers instead of fetching them. The
     // bundle is a local file of this clone's own; no other transport is let through.
-    const r = await this.deps.cli("git", ["-c", "core.quotepath=off", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "clone", "--", bundle, op.dest], {
+    const r = await this.deps.cli("git", ["-c", "core.quotepath=off", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "clone", "--", bundle, staging], {
       timeoutMs: this.deps.timeoutMs ?? 60 * 60_000, maxBytes: 1024 * 1024,
       env: { GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_SMUDGE: "1" }, signal,
     });
     if (signal.aborted) return;
     if (r.code !== 0) {
       this.dropBundle(op.opId);
-      if (!emptyOrMissing(op.dest)) {
-        this.update(op, { state: "uncertain", step: undefined, error: `${op.dest} was cloned from the bundle on ${this.deps.targetName()}, but git could not finish: ${gitFailure(r.stderr)}. The folder is left as it is.` });
-      } else {
-        this.update(op, { state: "failed", step: undefined, error: `The bundle could not be cloned on ${this.deps.targetName()}: ${gitFailure(r.stderr)}` });
-      }
+      this.dropStaging(op);
+      this.update(op, { state: "failed", step: undefined, error: `The bundle could not be cloned on ${this.deps.targetName()}: ${gitFailure(r.stderr)}` });
       return;
     }
     this.dropBundle(op.opId);
-    const set = await this.deps.cli("git", ["-C", op.dest, "remote", "set-url", "origin", op.url], { timeoutMs: 15_000 });
+    const set = await this.deps.cli("git", ["-C", staging, "remote", "set-url", "origin", op.url], { timeoutMs: 15_000 });
     if (signal.aborted) return;
     if (set.code !== 0) {
-      this.update(op, { state: "uncertain", step: undefined, error: `Cloned into ${op.dest}, but its origin could not be set to ${op.url}: ${gitFailure(set.stderr)}` });
+      this.dropStaging(op);
+      this.update(op, { state: "failed", step: undefined, error: `The clone's origin could not be set to ${op.url} on ${this.deps.targetName()}: ${gitFailure(set.stderr)}. The clone was removed.` });
       return;
     }
-    return this.finish(op, "bundle");
+    return this.place(op, "bundle");
   }
 
   // ── cloneStatus ────────────────────────────────────────────────────────────────────
@@ -445,21 +492,17 @@ export class MeshClones {
 
   private cancel(op: CloneOp): void {
     if (op.state !== "running" && op.state !== "needsBundle") return;
-    // Registering is the last step and quick: it is let finish.
-    if (op.step === "Adding it as a project…") return;
+    // Once the clone is in place it is let finish: registering is the last step and quick.
+    if (op.moved || op.step === "Adding it as a project…") return;
     this.running.get(op.opId)?.abort();
     this.running.delete(op.opId);
     this.dropBundle(op.opId);
     this.update(op, { state: "cancelled", step: undefined });
-    // Only what this clone itself made is removed, once git has stopped.
-    const removePartial = () => {
-      if (!op.created || emptyOrMissing(op.dest)) return;
-      try { fs.rmSync(op.dest, { recursive: true, force: true }); }
-      catch { this.update(op, { error: `${op.dest} was left on ${this.deps.targetName()}; delete it there.` }); }
-    };
+    // Only this clone's own staging folder is removed, once git has stopped; `dest` is never
+    // touched (another clone of the project, or the user, may have filled it).
     const work = this.settled.get(op.opId);
-    if (work) void work.then(removePartial);
-    else removePartial();
+    if (work) void work.then(() => this.dropStaging(op));
+    else this.dropStaging(op);
   }
 
   /** For tests. */

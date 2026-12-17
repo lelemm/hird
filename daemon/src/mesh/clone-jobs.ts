@@ -314,6 +314,15 @@ export class CloneJobs {
         this.kick(id);
         return;
       }
+      if (reply.state === "running" || reply.state === "needsBundle") {
+        // Too late there (the clone is being added as a project): it is followed to its end,
+        // and what happened is what is reported — never "cancelled" for a clone that finished.
+        job.status = reply;
+        this.set(job, job.phase, `Stopping: ${job.targetName} is finishing cloning ${job.project}…`);
+        this.publish(job);
+        this.kick(id);
+        return;
+      }
     }
     this.set(job, "cancelled", `You cancelled cloning ${job.project} onto ${job.targetName}.`);
     this.publish(job);
@@ -359,7 +368,9 @@ export class CloneJobs {
 
   private failureText(job: CloneJob): string {
     switch (job.phase) {
-      case "cancelled": return `The user cancelled cloning ${job.project} onto ${job.targetName}. The worker "${job.spawn.title}" was not started.`;
+      case "cancelled": return job.status?.state === "done"
+        ? `The user cancelled before the worker started. ${job.project} had already been cloned onto ${job.targetName}${job.status.folder ? ` (${job.status.folder})` : ""} and is there; the worker "${job.spawn.title}" was not started.`
+        : `The user cancelled cloning ${job.project} onto ${job.targetName}. The worker "${job.spawn.title}" was not started.`;
       case "uncertain": return `The worker "${job.spawn.title}" on ${job.targetName} could not be started as planned: ${job.text}`;
       default: return `The worker "${job.spawn.title}" was not started on ${job.targetName}: ${job.text}`;
     }

@@ -645,7 +645,13 @@ never a second one. The worker's start carries none, so it is never sent twice: 
 while it is out, or its answer is lost, the job says it cannot tell (invariant 10). The
 destination journals each clone (`<home>/mesh-clones.json`); one that hirdd stopped in the
 middle of is reported as failed (nothing left) or uncertain (a folder left), never run again.
-Cancel stops git there and removes only a folder that clone itself created.
+git clones into the clone's own staging folder beside the destination
+(`.<name>.hird-clone-<operation>`), and the finished clone is moved into `<projects folder>/
+<name>` only while that is free. When another clone of the same project got there first, the
+later one registers what is there; anything else there fails it, untouched. Cancel stops git
+there and removes only that staging folder — never the destination. Once the clone is in place
+(being added as a project) a cancel is not taken: the caller keeps saying it is stopping, follows
+it to the end, and reports what happened (the project is there; the worker is not started).
 
 ### Launch hook
 

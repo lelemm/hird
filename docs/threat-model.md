@@ -354,7 +354,13 @@ No new listener, connection to a target or arbitrary probe destination is expose
 - **No blind retries (invariant 10).** Every clone query carries the job's operation id: asking
   again reports the same clone. The worker's start has no operation id and is never sent twice;
   when its outcome is unknown, or hirdd stopped while git ran, the job says so (the agent and
-  the user see it). Cancel removes only a folder this clone itself created.
+  the user see it). git clones into a staging folder of that clone's own (named by its
+  operation, created anew beside the destination), and the finished clone is moved into the
+  destination only while it is free: a cancel, a failure or a restart deletes only that staging
+  folder, never the destination — which another clone of the same project or the user may have
+  filled meanwhile. A cancelled clone is final: work still finishing never registers it or
+  reports it done; once a clone is in place, a cancel is not taken and the caller reports what
+  happened.
 
 ### The user's control (invariants 8 and 10)
 
