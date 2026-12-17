@@ -1778,7 +1778,7 @@ impl HirdApp {
 }
 
 impl Modal {
-    pub(crate) const ALL: [Self; 25] = [
+    pub(crate) const ALL: [Self; 26] = [
         Self::UltrafastConsent,
         Self::ModeConfirm,
         Self::Fork,
