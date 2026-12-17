@@ -297,6 +297,11 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("34s", "settings-wsl-off"),
     ("35", "sidebar-strip"),
     ("36", "sidebar-wide"),
+    // cross-machine-projects: one repository on several machines is one project.
+    ("projects-machines", "sidebar-project-machine"),
+    ("projects-machines-worktrees", "sidebar-project-machine-worktree"),
+    ("projects-strip", "sidebar-strip-projects"),
+    ("projects-draft", "new-thread-machine"),
     ("36@usage-actions", "expanded-usage-actions"),
     ("discovery-baseline", "sidebar"),
     ("discovery-baseline@folders", "sidebar"),
@@ -2872,6 +2877,30 @@ git diff --check
                 "111" => app.ui.limits_tip_force = Some("claude:demo0001".into()),
                 "112" => app.ui.sidebar.collapsed = true,
                 _ => {}
+            }
+        }
+        "projects-machines" | "projects-machines-worktrees" | "projects-strip" | "projects-draft" => {
+            // api is checked out on local and devbox: unpinned, the orchestrator lists it on
+            // local beside CI integration on devbox, under one project heading.
+            app.client.state.view.entry(threads::orchestrator()).or_default().pinned = false;
+            app.client.state.view.entry(threads::users()).or_default().unseen = true;
+            app.open(&threads::ci(), None);
+            app.ui.sidebar.width = 380.0;
+            if id == "projects-machines-worktrees" {
+                app.ui.grouping.worktree = true;
+            }
+            if id == "projects-strip" {
+                app.ui.sidebar.collapsed = true;
+            }
+            if id == "projects-draft" {
+                let local = hird_protocol::TargetId::new("local");
+                let api = app.client.state.projects.iter().find(|p| p.target == local && p.name == "api").map(|p| p.id.clone());
+                if let Some(api) = api {
+                    let d = app.client.new_thread(local, None);
+                    app.client.set_draft_project(d, &api);
+                    app.ui.menu = Some(Menu::DraftMachine);
+                }
+                app.pump_demo();
             }
         }
         "36" => {

@@ -200,7 +200,8 @@ pub enum OlderLine {
 
 /// Project the results, status and next action for a visible folder's older sessions.
 pub fn older_lines(state: &AppState, section: &Section, query: &str) -> Option<(OlderScope, Vec<OlderLine>)> {
-    if section.collapsed || !query.trim().is_empty() {
+    // Show older is one registration's: on its machine's section, not the project heading.
+    if section.collapsed || !query.trim().is_empty() || matches!(section.kind, SectionKind::Project(_)) {
         return None;
     }
     let header = section.header.as_ref()?;
@@ -360,16 +361,7 @@ fn heading(id: &str, title: &str, kind: SectionKind, count: usize, open: bool) -
     Section {
         id: id.into(),
         kind,
-        header: Some(Header {
-            left: title.into(),
-            temporary: false,
-            folder: None,
-            project: None,
-            machine: None,
-            connection: None,
-            older_daemon: false,
-            retry: false,
-        }),
+        header: Some(Header { left: title.into(), ..Header::default() }),
         collapsed: !open,
         rows: Vec::new(),
         settled_rows: Vec::new(),

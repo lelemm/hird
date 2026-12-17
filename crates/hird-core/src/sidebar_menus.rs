@@ -88,8 +88,9 @@ pub fn group_menu(g: &Grouping) -> MenuView {
         scope: "sidebar.group",
         entries: vec![
             MenuEntry::Header { label: "Group by".into() },
-            item("group.machine", "Machine", g.machine, None),
+            // In the grouping's own order: Project › Machine › Worktree (cross-machine-projects).
             item("group.project", "Project", g.project, None),
+            item("group.machine", "Machine", g.machine, None),
             item("group.worktree", "Worktree", g.worktree, None),
             MenuEntry::Gap,
             item("group.dismissed", "Show dismissed", g.show_dismissed, None),

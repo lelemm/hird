@@ -5351,6 +5351,25 @@ impl Client {
         self.dirty.insert(DraftRef::New(draft));
     }
 
+    /// Move a draft to its project's registration on `target` (cross-machine-projects). What
+    /// depends on the machine is read there again: its checkouts, its models, modes and effort.
+    /// The same instance and model are kept when that machine has them; otherwise its default.
+    pub fn set_draft_machine(&mut self, draft: u64, target: &TargetId) {
+        let Some(d) = self.state.new_threads.iter().find(|d| d.id == draft) else { return };
+        if d.target.as_ref() == Some(target) {
+            return;
+        }
+        let Some(p) = d.project.as_deref().and_then(|id| self.state.project(id)) else { return };
+        let Some(registration) = self.state.registration_on(p, target).map(|r| r.id.clone()) else { return };
+        let kept = d.instance.clone().zip(d.model.clone());
+        self.set_draft_project(draft, &registration);
+        let Some((instance, model)) = kept else { return };
+        let has = self.state.target(target).and_then(|t| t.provider(&instance)).is_some_and(|p| p.models.iter().any(|m| m.id == model));
+        if has {
+            self.set_draft_model(draft, instance, model);
+        }
+    }
+
     /// Choose a known checkout, keeping the project's relative folder within it.
     pub fn set_draft_worktree(&mut self, draft: u64, root: &str) {
         let Some(index) = self.state.new_threads.iter().position(|d| d.id == draft) else { return };

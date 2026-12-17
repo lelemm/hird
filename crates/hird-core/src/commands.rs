@@ -1133,8 +1133,8 @@ pub fn step_items(kind: StepKind, ctx: &Ctx<'_>, history: &[(isize, String, Opti
             }).collect()
         }
         StepKind::Grouping => [
-            ("Machine", GroupField::Machine, ctx.grouping.machine),
             ("Project", GroupField::Project, ctx.grouping.project),
+            ("Machine", GroupField::Machine, ctx.grouping.machine),
             ("Worktree", GroupField::Worktree, ctx.grouping.worktree),
         ]
         .into_iter()

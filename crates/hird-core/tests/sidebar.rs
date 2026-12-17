@@ -79,9 +79,10 @@ fn every_combination_yields_flat_sections_holding_each_thread_once() {
 #[test]
 fn header_text_follows_the_ticks() {
     let (c, _) = common::boot_with_independent_threads();
-    // Projects are per machine: two "api" projects stay two sections.
+    // One repository on two machines is one project (cross-machine-projects): without the
+    // machine level, api's local and devbox threads share one section.
     let r = render(&c, g(false, true, false));
-    assert_eq!(r.iter().filter(|l| *l == "# api").count(), 2, "{r:#?}");
+    assert_eq!(r.iter().filter(|l| *l == "# api").count(), 1, "{r:#?}");
     let r = render(&c, g(true, true, true));
     assert!(r.contains(&"# hird · feature/protocol · devbox".to_owned()), "{r:#?}");
     assert!(r.contains(&"# api · auth/billing · devbox".to_owned()));
@@ -228,20 +229,16 @@ fn the_strip_follows_the_list() {
 }
 
 #[test]
-fn desktop_machine_headings_keep_projects_together_and_label_ungrouped_projects() {
-    use hird_core::sidebar::desktop_sections;
+fn desktop_machine_headings_hold_worktrees_without_the_project_level() {
+    use hird_core::sidebar::{desktop_sections, heading_depth};
     let (c, _) = boot();
     let state = &c.state;
     let map = AttentionMap::compute(state);
     let make = |grouping| sections(state, &map, grouping, Ordering::default(), "", Open::default(), NOW, Zone::UTC);
-    let grouping = g(true, true, false);
+    // Machine › Worktree: a machine heading over its worktree groups.
+    let grouping = g(true, false, true);
     let original = make(grouping);
-    // Simulate activity interleaving projects across machines.
-    let mut interleaved = original.clone();
-    let staging = interleaved.iter().position(|s| s.id.ends_with("|m:staging")).unwrap();
-    let section = interleaved.remove(staging);
-    interleaved.insert(2, section);
-    let projected = desktop_sections(state, grouping, interleaved, None);
+    let projected = desktop_sections(state, grouping, original.clone(), None);
     let mut active = None;
     let mut machines = std::collections::BTreeSet::new();
     for s in &projected {
@@ -249,13 +246,14 @@ fn desktop_machine_headings_keep_projects_together_and_label_ungrouped_projects(
             SectionKind::Machine(target) => {
                 assert!(machines.insert(target));
                 assert_eq!(s.header.as_ref().unwrap().left, state.target_name(target));
-                assert!(s.header.as_ref().unwrap().machine.is_none());
+                assert_eq!(heading_depth(grouping, s), 0);
                 active = Some(target);
             }
             SectionKind::Group => {
                 let before = original.iter().find(|candidate| candidate.id == s.id).unwrap();
                 assert_eq!(s.action_keys(), before.action_keys());
                 assert_eq!(s.action_keys().first().map(|key| &key.target), active);
+                assert_eq!(heading_depth(grouping, s), 1);
                 assert!(s.header.as_ref().unwrap().machine.is_none());
                 assert!(s.header.as_ref().unwrap().connection.is_none());
             }
@@ -264,14 +262,10 @@ fn desktop_machine_headings_keep_projects_together_and_label_ungrouped_projects(
     }
     assert!(machines.len() > 1);
 
+    // One level: no headings, the groups as they are.
     let grouping = g(false, true, false);
     let projected = desktop_sections(state, grouping, make(grouping), None);
-    assert!(projected.iter().all(|s| !matches!(s.kind, SectionKind::Machine(_))));
-    for s in projected.iter().filter(|s| s.kind == SectionKind::Group) {
-        let keys = s.action_keys();
-        let target = &keys[0].target;
-        assert!(s.header.as_ref().unwrap().left.ends_with(&format!(" · {}", state.target_name(target))));
-    }
+    assert!(projected.iter().all(|s| !matches!(s.kind, SectionKind::Machine(_) | SectionKind::Project(_))));
 }
 
 #[test]
@@ -335,8 +329,9 @@ fn offline_targets_groups_gather_under_one_offline_heading() {
     assert_eq!(folded.len(), open.len() - moved.len(), "folded to its heading");
     assert!(folded.iter().all(|s| s.kind != SectionKind::Group || !s.action_keys().iter().any(offline)));
 
-    // Machine headings already say a machine is offline: nothing moves.
-    let grouping = g(true, true, false);
+    // Without the project level, machine headings already say a machine is offline: nothing
+    // moves.
+    let grouping = g(true, false, false);
     let machines = offline_sections(state, grouping, make(grouping), false);
     assert!(machines.iter().all(|s| s.kind != SectionKind::Offline));
 }
@@ -359,7 +354,7 @@ fn a_user_project_whose_record_is_missing_keeps_its_name() {
 
 #[test]
 fn section_and_global_unseen_keys_cover_groups_machines_offline_and_workers() {
-    use hird_core::sidebar::{OFFLINE_ID, all_unseen_keys, desktop_sections, machine_fold_key, offline_sections};
+    use hird_core::sidebar::{OFFLINE_ID, all_unseen_keys, desktop_sections, offline_sections, project_fold_key};
     use std::collections::BTreeSet;
 
     let (mut c, _) = boot();
@@ -391,25 +386,26 @@ fn section_and_global_unseen_keys_cover_groups_machines_offline_and_workers() {
     assert_eq!(muted.unseen_keys, vec![parser], "collapsed Muted keeps unseen_keys");
 
     let mut folded = BTreeSet::new();
-    let fix_machine = machine_fold_key(&fix.target);
-    folded.insert(fix_machine.clone());
+    let project_of = |c: &hird_core::client::Client, key: &hird_core::key::ThreadKey| c.state.project_of(key).unwrap().key();
+    let fix_project = project_fold_key(&project_of(&c, &fix));
+    folded.insert(fix_project.clone());
     let desktop = desktop_sections(&c.state, Grouping::default(), base, Some(&folded));
-    let machine = desktop.iter().find(|s| s.id == fix_machine).expect("collapsed machine header");
-    assert!(machine.collapsed);
-    assert!(machine.unseen_keys.contains(&fix), "collapsed machine header aggregates child group unseen keys");
-    assert!(!machine.unseen_keys.contains(&notes), "other target stays out");
+    let project = desktop.iter().find(|s| s.id == fix_project).expect("collapsed project heading");
+    assert!(project.collapsed);
+    assert!(project.unseen_keys.contains(&fix), "collapsed project heading aggregates its machines' unseen keys");
+    assert!(!project.unseen_keys.contains(&notes), "another project stays out");
 
     // Unpinning orchestrator moves it into its normal project/machine group, which then inherits its unread workers.
     let orch = threads::orchestrator();
     c.state.view.entry(orch.clone()).or_default().pinned = false;
     let unpinned_base = sections(&c.state, &map, Grouping::default(), Ordering::default(), "", Open::default(), NOW, Zone::UTC);
-    let orch_machine = machine_fold_key(&orch.target);
+    let orch_project = project_fold_key(&project_of(&c, &orch));
     let mut orch_folded = BTreeSet::new();
-    orch_folded.insert(orch_machine.clone());
+    orch_folded.insert(orch_project.clone());
     let unpinned_desktop = desktop_sections(&c.state, Grouping::default(), unpinned_base, Some(&orch_folded));
-    let local_head = unpinned_desktop.iter().find(|s| s.id == orch_machine).expect("local machine header");
-    assert!(local_head.unseen_keys.contains(&worker), "machine header includes unread worker of its child group's thread");
-    assert!(local_head.unseen_keys.contains(&remote_worker), "machine header includes cross-machine unread worker of its child group's thread");
+    let head = unpinned_desktop.iter().find(|s| s.id == orch_project).expect("api's project heading");
+    assert!(head.unseen_keys.contains(&worker), "project heading includes unread worker of its child group's thread");
+    assert!(head.unseen_keys.contains(&remote_worker), "project heading includes cross-machine unread worker of its child group's thread");
 
     let no_machine = g(false, true, false);
     let base_no_machine = sections(&c.state, &map, no_machine, Ordering::default(), "", Open::default(), NOW, Zone::UTC);

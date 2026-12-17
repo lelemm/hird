@@ -1,7 +1,9 @@
 //! The new-thread sentence and New worktree (P608, P609; docs/07-ui.md#new-thread).
 //!
-//! A new thread's empty state reads "Create a thread for ‹project› in the worktree
-//! ‹worktree›": two inline selectors, the second listing the project's checkouts — its own
+//! A new thread's empty state reads "Create a thread for ‹project› on ‹machine› in the
+//! worktree ‹worktree›" (cross-machine-projects): three inline selectors — the project (one
+//! entry per project, whichever machines it is on), the machine (the machines the project is
+//! on, a disconnected one disabled with its reason), and the checkouts on that machine — its own
 //! first — and **New worktree…** when the project's `hirdd` has the `worktrees` feature. New
 //! worktree asks for one name and creates `<the project's checkout>/.wt/<name>` on the branch
 //! of that name (`worktree/create`); the draft then starts there. When the target has the
@@ -18,7 +20,9 @@ use crate::state::{AppState, NewThreadDraft};
 
 /// The words before the project selector.
 pub const LEAD: &str = "Create a thread for";
-/// The words between the two selectors.
+/// The words between the project and the machine selectors.
+pub const ON: &str = "on";
+/// The words between the machine and the worktree selectors.
 pub const JOIN: &str = "in the worktree";
 /// The project selector before a project is chosen.
 pub const CHOOSE_PROJECT: &str = "Choose a project";
@@ -57,6 +61,10 @@ pub struct Sentence {
     pub project: String,
     /// A project is chosen.
     pub project_chosen: bool,
+    /// The machine selector's text (the draft's machine); `None` before a project is chosen.
+    pub machine: Option<String>,
+    /// The machine menu: the machines the project is on.
+    pub machines: Vec<MachineChoice>,
     /// The worktree selector's text; `None`: no worktree part (no project, or not in git and
     /// nothing listed).
     pub worktree: Option<String>,
@@ -82,14 +90,183 @@ pub fn sentence(state: &AppState, draft: &NewThreadDraft) -> Sentence {
         (Some(m), None) => Some(m),
         _ => None,
     };
+    let machines = project.map(|p| machines(state, p)).unwrap_or_default();
     Sentence {
-        project: project.map_or_else(|| CHOOSE_PROJECT.to_owned(), |p| p.name.clone()),
+        project: project.map_or_else(|| CHOOSE_PROJECT.to_owned(), |p| state.project_name(p).to_owned()),
         project_chosen: project.is_some(),
+        machine: project.map(|p| state.target_name(&p.target)),
+        machines,
         worktree,
         worktrees,
         can_create,
         detail,
     }
+}
+
+/// One machine of the draft's machine menu: a registration of the project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineChoice {
+    pub target: TargetId,
+    /// The machine's name.
+    pub name: String,
+    /// The registration there (window-unique project id): choosing the machine chooses it.
+    pub project: String,
+    /// The draft is on it.
+    pub selected: bool,
+    /// Why it cannot be chosen (not connected), in words.
+    pub disabled: Option<String>,
+}
+
+/// Why a new thread cannot start on `target` now, in words: it is not connected.
+pub fn machine_unavailable(state: &AppState, target: &TargetId) -> Option<String> {
+    let t = state.target(target)?;
+    if t.connected() {
+        return None;
+    }
+    let name = state.target_name(target);
+    let word = if !t.entry.enabled {
+        t.off_detail().map_or_else(|| "off".to_owned(), str::to_owned)
+    } else {
+        t.entry.state.detail.clone().unwrap_or_else(|| t.entry.state.status.as_str().to_owned())
+    };
+    Some(format!("{name} is not connected ({word})"))
+}
+
+/// The machines project `p` is on, in the window's target order, `p`'s own selected.
+pub fn machines(state: &AppState, p: &crate::projects::Project) -> Vec<MachineChoice> {
+    let regs = state.registrations(p);
+    let rank = |t: &TargetId| state.targets.iter().position(|r| &r.entry.id == t).unwrap_or(usize::MAX);
+    let mut out: Vec<MachineChoice> = regs
+        .into_iter()
+        .map(|r| MachineChoice {
+            target: r.target.clone(),
+            name: state.target_name(&r.target),
+            project: r.id.clone(),
+            selected: r.id == p.id,
+            disabled: machine_unavailable(state, &r.target),
+        })
+        .collect();
+    out.sort_by(|a, b| rank(&a.target).cmp(&rank(&b.target)).then_with(|| a.name.cmp(&b.name)).then_with(|| b.selected.cmp(&a.selected)));
+    // One row per machine: two registrations of the project on one machine show it once
+    // (the draft's own, else the earliest).
+    out.dedup_by(|b, a| a.target == b.target);
+    out
+}
+
+/// One entry of the draft's project menu: a project, whichever machines it is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectChoice {
+    /// The registration choosing it picks ([`default_registration`]).
+    pub id: String,
+    pub name: String,
+    /// The machines it is on, for the row's detail: `devbox, local`.
+    pub machines: String,
+    /// The draft is in this project.
+    pub selected: bool,
+}
+
+/// Each project's latest thread activity, in seconds, and the machine it was on: one pass over
+/// the threads for every project. Worked out only when a menu or an action needs it, never on
+/// every frame (invariant 7).
+pub fn recency(state: &AppState) -> std::collections::HashMap<String, (i64, TargetId)> {
+    let mut by_id: std::collections::HashMap<&str, (i64, &TargetId)> = std::collections::HashMap::new();
+    for (k, r) in &state.threads {
+        let Some(p) = state.project_of_summary(k, &r.summary) else { continue };
+        let Some(t) = crate::time::secs(&r.summary.updated_at) else { continue };
+        let e = by_id.entry(p.id.as_str()).or_insert((t, &k.target));
+        if t > e.0 {
+            *e = (t, &k.target);
+        }
+    }
+    let mut out: std::collections::HashMap<String, (i64, TargetId)> = std::collections::HashMap::new();
+    for (id, (t, target)) in by_id {
+        let Some(p) = state.project(id) else { continue };
+        let e = out.entry(p.key()).or_insert((t, target.clone()));
+        if t > e.0 {
+            *e = (t, target.clone());
+        }
+    }
+    out
+}
+
+/// The project's latest thread activity and its machine, for one project.
+fn latest_activity(state: &AppState, key: &str) -> Option<(i64, TargetId)> {
+    let regs = state.registrations_of_key(key);
+    state
+        .threads
+        .iter()
+        .filter(|(k, r)| state.project_of_summary(k, &r.summary).is_some_and(|p| regs.iter().any(|q| q.id == p.id)))
+        .filter_map(|(k, r)| crate::time::secs(&r.summary.updated_at).map(|t| (t, k.target.clone())))
+        .max_by_key(|(t, _)| *t)
+}
+
+/// The registration a new thread in project `key` starts on (cross-machine-projects): on
+/// `from` (the heading or thread New Thread came from) when the project is there; else the
+/// machine of the project's latest thread; else the hub's machine when the project is there;
+/// else the first machine of its menu.
+pub fn default_registration<'a>(state: &'a AppState, key: &str, from: Option<&TargetId>) -> Option<&'a crate::projects::Project> {
+    default_registration_with(state, key, from, None)
+}
+
+/// [`default_registration`] with the projects' [`recency`] already worked out.
+fn default_registration_with<'a>(
+    state: &'a AppState,
+    key: &str,
+    from: Option<&TargetId>,
+    recency: Option<&std::collections::HashMap<String, (i64, TargetId)>>,
+) -> Option<&'a crate::projects::Project> {
+    let regs = state.registrations_of_key(key);
+    let on = |t: &TargetId| regs.iter().copied().find(|p| &p.target == t);
+    let latest = || match recency {
+        Some(r) => r.get(key).map(|(_, t)| t.clone()),
+        None => latest_activity(state, key).map(|(_, t)| t),
+    };
+    from.and_then(on)
+        .or_else(|| latest().and_then(|t| on(&t)))
+        .or_else(|| state.targets.iter().find(|t| t.hosts_hub()).and_then(|t| on(&t.entry.id)))
+        .or_else(|| {
+            let first = regs.first()?;
+            machines(state, first).first().and_then(|m| on(&m.target))
+        })
+}
+
+/// The draft's project menu: one entry per project (not by machine), most recent first.
+/// Choosing one keeps the draft's machine (`from`) when the project is there.
+pub fn projects(state: &AppState, selected: Option<&str>, from: Option<&TargetId>) -> Vec<ProjectChoice> {
+    let selected_key = selected.and_then(|id| state.project(id)).map(crate::projects::Project::key);
+    let recency = recency(state);
+    let mut keys: Vec<String> = Vec::new();
+    for p in &state.projects {
+        let key = p.key();
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    let mut out: Vec<(i64, ProjectChoice)> = keys
+        .into_iter()
+        .filter_map(|key| {
+            let regs = state.registrations_of_key(&key);
+            let first = *regs.first()?;
+            let chosen = if selected_key.as_deref() == Some(key.as_str()) {
+                selected.and_then(|id| state.project(id)).unwrap_or(first)
+            } else {
+                default_registration_with(state, &key, from, Some(&recency)).unwrap_or(first)
+            };
+            let mut names: Vec<String> = machines(state, first).into_iter().map(|m| m.name).collect();
+            names.dedup();
+            Some((
+                recency.get(&key).map_or(i64::MIN, |(t, _)| *t),
+                ProjectChoice {
+                    id: chosen.id.clone(),
+                    name: state.project_name(first).to_owned(),
+                    machines: names.join(", "),
+                    selected: selected_key.as_deref() == Some(key.as_str()),
+                },
+            ))
+        })
+        .collect();
+    out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    out.into_iter().map(|(_, c)| c).collect()
 }
 
 /// Where the New worktree dialog is.

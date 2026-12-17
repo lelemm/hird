@@ -365,6 +365,24 @@ fn defaults(ui:&mut Ui,app:&mut HirdApp,p:&Palette,flow:&mut Flow,mut e:Edit,rea
 
 fn flow_id() -> Id { Id::new("settings-projects-flow") }
 
+/// Opens **Change folder…** (or, with `defaults`, **Defaults…**, P628) of one registration from
+/// its machine sub-heading in the sidebar (cross-machine-projects); the caller shows Settings →
+/// Projects, where the editor plate is drawn. Returns whether there is such an item.
+pub(crate) fn edit_registration(app: &HirdApp, project_id: &str, defaults: bool) -> bool {
+    let Some(project)=app.client.state.project(project_id).cloned() else {return false};
+    let kind=if defaults {
+        let Some(plate)=hird_core::project_defaults::plate(&project) else {return false};
+        EditKind::Defaults(project.id.clone(),plate.current)
+    } else {
+        if !project.change_folder_supported {return false}
+        EditKind::Folder(project.id.clone())
+    };
+    let mut flow=app.ctx.data(|d| d.get_temp::<Flow>(flow_id())).unwrap_or_default();
+    flow.edit=Some(Edit{target:project.target.clone(),kind,name:project.name.clone(),folder:project.folder.clone(),suggested:String::new(),pending:None,error:None});
+    app.ctx.data_mut(|d| d.insert_temp(flow_id(),flow));
+    true
+}
+
 /// Whether the editor plate edits a folder (Add project, Change folder): what the folder
 /// picker writes into.
 pub(crate) fn editing_folder(app: &HirdApp) -> bool {
