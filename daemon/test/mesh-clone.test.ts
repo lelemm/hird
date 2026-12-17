@@ -495,6 +495,20 @@ test("a move refused by something holding a file is tried again; one that keeps 
   await again.clones.start("tg_self/t1", { opId: "op-later", identity: IDENTITY, url: URL_SSH, name: "App", folderName: "later" });
   await again.clones.settled.get("op-later");
   assert.ok(fs.existsSync(path.join(staging, "README.md")), "nor after a restart");
+  // Weeks later (past the time finished clones are remembered): still kept while it is there.
+  const file = path.join(home, "b", "mesh-clones.json");
+  const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+  saved.ops["op-stuck"].updatedAt = new Date(Date.now() - 60 * 24 * 3600 * 1000).toISOString();
+  fs.writeFileSync(file, JSON.stringify(saved));
+  const later = harness(path.join(home, "b"), fakeRunner(new FakeGh()));
+  assert.equal(later.clones.op("op-stuck")?.state, "uncertain", "a kept clone is not forgotten");
+  await later.clones.start("tg_self/t1", { opId: "op-weeks", identity: IDENTITY, url: URL_SSH, name: "App", folderName: "weeks" });
+  await later.clones.settled.get("op-weeks");
+  assert.ok(fs.existsSync(path.join(staging, "README.md")), "nor swept weeks later");
+  // Once the user moved it away, the old op is forgotten.
+  fs.rmSync(staging, { recursive: true, force: true });
+  const gone = harness(path.join(home, "b"), fakeRunner(new FakeGh()));
+  assert.equal(gone.clones.op("op-stuck"), undefined);
   fs.rmSync(home, { recursive: true, force: true });
 });
 

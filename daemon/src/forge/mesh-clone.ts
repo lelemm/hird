@@ -145,7 +145,10 @@ export class MeshClones {
     for (const [id, op] of Object.entries(loaded?.ops ?? {})) {
       if (!op || typeof op !== "object") continue;
       const finished = op.state !== "running" && op.state !== "needsBundle";
-      if (finished && now - Date.parse(op.updatedAt) > KEEP_MS) continue;
+      // A clone left for the user to move is kept as long as its staging folder is there, so
+      // that the sweep never removes it.
+      const keptThere = op.kept === true && fs.existsSync(this.stagingOf(op));
+      if (finished && !keptThere && now - Date.parse(op.updatedAt) > KEEP_MS) continue;
       this.ops[id] = op;
     }
     this.recover();
