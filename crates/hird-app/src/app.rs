@@ -305,6 +305,8 @@ pub(crate) struct UiState {
     pub dialog_drafts: HashMap<(TargetId, hird_protocol::ThreadId, RequestId), hird_core::dialogs::DialogDraft>,
     /// The inbox dialog shown over the shell (opened from Needs you or a notification).
     pub inbox_dialog: Option<(TargetId, RequestId)>,
+    /// Updates (updates-gist), opened from the envelope beside New.
+    pub updates: Option<crate::updates_ui::Session>,
     /// The last Android draft edit acknowledged for a hosted request.
     pub inbox_edit_revision: Option<(TargetId, RequestId, u64)>,
     pub budgets: HashMap<(ThreadKey, RequestId), BudgetFields>,
@@ -517,6 +519,7 @@ impl UiState {
             questions: HashMap::new(),
             dialog_drafts: HashMap::new(),
             inbox_dialog: None,
+            updates: None,
             inbox_edit_revision: None,
             budgets: HashMap::new(),
             focus_search: false,
@@ -871,6 +874,8 @@ pub(crate) enum Action {
     TypeHere,
     OpenAt(ThreadKey, Option<ItemId>),
     OpenRequest(ThreadKey),
+    /// Open Updates (updates-gist): the envelope beside New.
+    OpenUpdates,
     /// Show a dialog of a target's inbox (P418).
     OpenInboxDialog(TargetId, RequestId),
     /// Answer or dismiss a dialog of a target's inbox.
@@ -1723,6 +1728,7 @@ pub(crate) enum Modal {
     OpenAddress,
     ExternalLink,
     Inbox,
+    Updates,
     TargetConfirmation,
     TerminalPaste,
     PageDialog,
@@ -1749,7 +1755,7 @@ impl HirdApp {
 }
 
 impl Modal {
-    pub(crate) const ALL: [Self; 24] = [
+    pub(crate) const ALL: [Self; 25] = [
         Self::UltrafastConsent,
         Self::ModeConfirm,
         Self::Fork,
@@ -1770,6 +1776,7 @@ impl Modal {
         Self::OpenAddress,
         Self::ExternalLink,
         Self::Inbox,
+        Self::Updates,
         Self::TargetConfirmation,
         Self::TerminalPaste,
         Self::PageDialog,
@@ -1838,6 +1845,7 @@ impl HirdApp {
             Modal::Quit => ui.quit_confirm,
             Modal::OpenAddress => ui.open_address.is_some(),
             Modal::ExternalLink => self.external_link_confirmation().is_some(),
+            Modal::Updates => shell && ui.updates.is_some(),
             Modal::Inbox => shell && ui.inbox_dialog.as_ref().is_some_and(|(t, r)| state.inbox.request(t, r).is_some()),
             Modal::TargetConfirmation => self.surface() == Surface::Settings && ui.settings_page == Page::Targets && ui.set.confirming(),
             Modal::TerminalPaste => {
@@ -1877,6 +1885,7 @@ impl HirdApp {
             Modal::OpenAddress => "open-address",
             Modal::ExternalLink => "external-link",
             Modal::Inbox => "inbox",
+            Modal::Updates => crate::updates_ui::DIALOG_ID,
             Modal::TargetConfirmation => "settingsTarget",
             Modal::TerminalPaste => "paste",
             Modal::PageDialog => "page",
@@ -2695,6 +2704,7 @@ impl HirdApp {
                     self.ui.dialog_drafts.remove(&(key.target.clone(), key.thread.clone(), request.clone()));
                     self.ui.questions.remove(&(key, request));
                 }
+                Action::OpenUpdates => self.ui.updates = Some(crate::updates_ui::Session::default()),
                 Action::OpenInboxDialog(target, request) => self.ui.inbox_dialog = Some((target, request)),
                 Action::RespondInbox { target, request, answer } => {
                     self.client.respond_inbox(&target, &request, answer);

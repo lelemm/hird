@@ -1718,9 +1718,12 @@ pub(crate) fn unseen_with_descendants(state: &AppState, roots: &[ThreadKey]) -> 
     let children = state.children_index();
     unseen_with_descendants_index(state, &children, roots)
 }
-/// Tooltip for the global Mark all as read icon button.
-pub fn mark_all_read_tooltip(count: usize) -> String {
-    if count > 0 { format!("{MARK_ALL_READ} ({count})") } else { MARK_ALL_READ.to_owned() }
+/// The envelope beside New opens Updates (updates-gist); its **Mark all as read** does what
+/// the envelope once did.
+pub const UPDATES: &str = "Updates";
+/// Tooltip for the envelope that opens Updates.
+pub fn updates_tooltip(unread: usize) -> String {
+    if unread > 0 { format!("{UPDATES} ({unread} unread)") } else { UPDATES.to_owned() }
 }
 /// Why **Project** has no targets to offer.
 pub const NO_TARGETS: &str = "Add a machine in Settings first";
