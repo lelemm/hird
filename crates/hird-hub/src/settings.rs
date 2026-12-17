@@ -60,6 +60,9 @@ pub struct HubSettings {
     pub auto_settle_on_pr_merge: bool,
     #[serde(default)]
     pub agent_call_policy: hird_protocol::AgentCallPolicy,
+    /// How long an agent call waits/rings for the user to answer (seconds, 60..=3600; default 900).
+    #[serde(default = "default_agent_call_ring_secs")]
+    pub agent_call_ring_secs: u32,
     #[serde(default)]
     pub agent_call_quiet_periods: Vec<hird_protocol::AgentCallQuietPeriod>,
     #[serde(default)]
@@ -78,10 +81,18 @@ impl HubSettings {
             .or_else(|| iana_time_zone::get_timezone().ok().filter(|id| id.parse::<chrono_tz::Tz>().is_ok()))
             .unwrap_or_else(|| "UTC".into())
     }
+
+    pub fn effective_agent_call_ring_secs(&self) -> u32 {
+        self.agent_call_ring_secs.clamp(MIN_AGENT_CALL_RING_SECS, MAX_AGENT_CALL_RING_SECS)
+    }
 }
 
 /// The default idle period before an unattended, idle hub exits.
 pub const DEFAULT_IDLE_EXIT_SECS: u64 = 300;
+/// Bounds and default for how long an agent call waits/rings (1 minute .. 1 hour, default 15 min).
+pub const MIN_AGENT_CALL_RING_SECS: u32 = 60;
+pub const MAX_AGENT_CALL_RING_SECS: u32 = 3600;
+pub const DEFAULT_AGENT_CALL_RING_SECS: u32 = 900;
 
 fn default_always() -> bool {
     true
@@ -91,9 +102,13 @@ fn default_idle_exit_secs() -> u64 {
     DEFAULT_IDLE_EXIT_SECS
 }
 
+fn default_agent_call_ring_secs() -> u32 {
+    DEFAULT_AGENT_CALL_RING_SECS
+}
+
 impl Default for HubSettings {
     fn default() -> Self {
-        Self { always: true, idle_exit_secs: DEFAULT_IDLE_EXIT_SECS, explanations: Default::default(), notifications: Default::default(), tailscale_attach: false, diagnostic_telemetry: false, auto_settle_on_pr_merge: false, agent_call_policy: Default::default(), agent_call_quiet_periods: vec![], time_zone: None, auto_settle_epoch: None, extra: Map::new() }
+        Self { always: true, idle_exit_secs: DEFAULT_IDLE_EXIT_SECS, explanations: Default::default(), notifications: Default::default(), tailscale_attach: false, diagnostic_telemetry: false, auto_settle_on_pr_merge: false, agent_call_policy: Default::default(), agent_call_ring_secs: DEFAULT_AGENT_CALL_RING_SECS, agent_call_quiet_periods: vec![], time_zone: None, auto_settle_epoch: None, extra: Map::new() }
     }
 }
 

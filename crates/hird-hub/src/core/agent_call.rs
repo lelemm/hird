@@ -4,7 +4,10 @@ use super::*;
 use hird_protocol::{AgentCallParams, AgentCallPolicy, AgentCallResult, AgentCallStatus, AgentCallStatusParams, QuestionId, RequestRespondParams, RequestResponse};
 
 const DESKTOP_IDLE: Duration = Duration::from_secs(120);
-const INVITE_TTL: Duration = Duration::from_secs(45);
+/// Bounded window for ICE gathering, provider setup and media confirmation after the user answers.
+const CONNECT_TTL: Duration = Duration::from_secs(45);
+/// Minimum cooldown between new call invitations so an early decline does not block later calls for 15+ min.
+const RING_COOLDOWN: Duration = Duration::from_secs(45);
 const APPROVAL_TTL: Duration = Duration::from_secs(300);
 const MAX_HISTORY: usize = 1024;
 type Identity = (TargetId, u64, ThreadId, OpId);
@@ -18,7 +21,11 @@ struct Invite {
     key: Identity,
     id: String,
     reason: String,
-    client: ClientKey,
+    title: String,
+    agent: String,
+    target_name: Option<TargetName>,
+    /// Currently notified Android client, or `None` while waiting for an Android client to reconnect.
+    client: Option<ClientKey>,
     expires: Instant,
     phase: Phase,
 }
@@ -41,7 +48,7 @@ impl Invite {
     }
 
     fn matches(&self, client: ClientKey, id: &str) -> bool {
-        self.client == client && self.id == id
+        self.client == Some(client) && self.id == id
     }
 
     fn claim(&mut self, client: ClientKey, target: &TargetId, thread: &ThreadId, id: &str) -> bool {
@@ -49,10 +56,23 @@ impl Invite {
             return false;
         }
         if self.phase == Phase::Ringing {
-            self.expires = Instant::now() + INVITE_TTL;
+            self.expires = Instant::now() + CONNECT_TTL;
         }
         self.phase = Phase::Starting;
         true
+    }
+
+    fn incoming_payload(&self, now: Instant) -> Value {
+        let remaining_secs = self.expires.saturating_duration_since(now).as_secs().max(1);
+        json!({
+            "id": self.id,
+            "threadId": hird_protocol::Address::new(&self.key.0, &self.key.2),
+            "reason": self.reason,
+            "title": self.title,
+            "agent": self.agent,
+            "target": self.target_name,
+            "ringTimeoutSecs": remaining_secs,
+        })
     }
 }
 
@@ -65,6 +85,8 @@ pub(super) struct AgentCalls {
     outcomes: HashMap<Identity, AgentCallStatus>,
     invite: Option<Invite>,
     last_ring: Option<Instant>,
+    /// True once an Android client has attached during this hub session.
+    seen_android: bool,
 }
 
 impl AgentCalls {
@@ -81,8 +103,19 @@ impl AgentCalls {
 }
 
 impl Core {
+    fn agent_call_ring_secs(&self) -> u32 {
+        self.settings.hub.effective_agent_call_ring_secs()
+    }
+
+    fn agent_call_result(&self, status: AgentCallStatus) -> Value {
+        to_value(&AgentCallResult {
+            status,
+            ring_timeout_secs: (status == AgentCallStatus::Ringing).then(|| self.agent_call_ring_secs()),
+        })
+    }
+
     pub(super) fn agent_call_request(&mut self, source: &TargetId, generation: u64, id: RpcId, p: AgentCallParams) {
-        let result = self.agent_call_invite(source, generation, p).map(|status| to_value(&AgentCallResult { status }));
+        let result = self.agent_call_invite(source, generation, p).map(|status| self.agent_call_result(status));
         self.respond_peer(source, generation, id, names::AGENT_CALL, result);
     }
 
@@ -91,8 +124,8 @@ impl Core {
     ) {
         self.expire_agent_invite(Instant::now());
         let key = (source.clone(), generation, p.thread_id, p.op_id);
-        let result = self.agent_calls.outcomes.get(&key)
-            .map(|&status| to_value(&AgentCallResult { status }))
+        let result = self.agent_calls.outcomes.get(&key).copied()
+            .map(|status| self.agent_call_result(status))
             .ok_or_else(|| err(ErrorCode::InvalidParams, "No call outcome for this thread and operation."));
         self.respond_peer(source, generation, id, names::AGENT_CALL_STATUS, result);
     }
@@ -120,10 +153,12 @@ impl Core {
         }
         let client = self.clients.iter().filter(|(_, c)| c.hello == Hello::Attached
             && c.message_device.as_ref().is_some_and(|d| d.kind == hird_protocol::MessageClientKind::Android))
-            .map(|(id, _)| *id).min()
-            .ok_or_else(|| err(ErrorCode::TargetOffline, "No Android client is connected."))?;
+            .map(|(id, _)| *id).min();
+        if client.is_none() && !self.settings.hub.tailscale_attach && !self.agent_calls.seen_android {
+            return Err(err(ErrorCode::TargetOffline, "No Android client is connected."));
+        }
         if self.agent_calls.invite.is_some() || self.voice_calls.len() != 0
-            || self.agent_calls.last_ring.is_some_and(|t| t.elapsed() < INVITE_TTL) {
+            || self.agent_calls.last_ring.is_some_and(|t| t.elapsed() < RING_COOLDOWN) {
             return Err(err(ErrorCode::LimitExceeded, "A call is already pending, active, or recently requested."));
         }
         if !p.confirm && self.agent_call_quiet_now() {
@@ -150,6 +185,7 @@ impl Core {
             return Err(err(ErrorCode::PolicyDenied, "The user is active in a HIRD desktop client. Communicate in chat instead."));
         }
         let now = Instant::now();
+        let ring_ttl = Duration::from_secs(u64::from(self.agent_call_ring_secs()));
         self.agent_calls.consumed.insert(used);
         self.agent_calls.last_ring = Some(now);
         // An invitation is not the operation identity. Every authorized call, including
@@ -157,14 +193,22 @@ impl Core {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default().as_nanos();
         let invite_id = format!("invite-{stamp:x}-{}", self.agent_calls.consumed.len());
-        self.send_to(client, Message::notification(attach::names::AGENT_CALL_INCOMING, json!({
-            "id": invite_id, "threadId": hird_protocol::Address::new(&key.0, &key.2), "reason": p.reason,
-            "title": p.title.chars().filter(|c| !c.is_control()).take(120).collect::<String>(),
-            "agent": p.agent.chars().filter(|c| !c.is_control()).take(80).collect::<String>(),
-            "target": self.targets.get(source).map(|t| t.def.name.clone()),
-        })));
-        self.agent_calls.outcomes.insert(key.clone(), AgentCallStatus::Ringing);
-        self.agent_calls.invite = Some(Invite { key, id: invite_id, reason: p.reason, client, expires: now + INVITE_TTL, phase: Phase::Ringing });
+        let invite = Invite {
+            key: key.clone(),
+            id: invite_id,
+            reason: p.reason,
+            title: p.title.chars().filter(|c| !c.is_control()).take(120).collect(),
+            agent: p.agent.chars().filter(|c| !c.is_control()).take(80).collect(),
+            target_name: self.targets.get(source).map(|t| t.def.name.clone()),
+            client,
+            expires: now + ring_ttl,
+            phase: Phase::Ringing,
+        };
+        if let Some(phone) = client {
+            self.send_to(phone, Message::notification(attach::names::AGENT_CALL_INCOMING, invite.incoming_payload(now)));
+        }
+        self.agent_calls.outcomes.insert(key, AgentCallStatus::Ringing);
+        self.agent_calls.invite = Some(invite);
         Ok(AgentCallStatus::Ringing)
     }
 
@@ -195,13 +239,14 @@ impl Core {
             .map(|(id, _)| *id).min()
             .ok_or("no phone is attached")?;
         if self.agent_calls.invite.is_some() || self.voice_calls.len() != 0
-            || self.agent_calls.last_ring.is_some_and(|t| t.elapsed() < INVITE_TTL) {
+            || self.agent_calls.last_ring.is_some_and(|t| t.elapsed() < RING_COOLDOWN) {
             return Err("a call is pending, active, or was just made");
         }
         if self.agent_calls.outcomes.len() >= MAX_HISTORY {
             return Err("the call history is full");
         }
         let now = Instant::now();
+        let ring_ttl = Duration::from_secs(u64::from(self.agent_call_ring_secs()));
         self.agent_calls.last_ring = Some(now);
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default().as_nanos();
@@ -210,21 +255,29 @@ impl Core {
             super::finish_notice::state_word(state).to_lowercase());
         let op = OpId::new(&invite_id);
         let ident = (key.0.clone(), generation, key.1.clone(), op);
-        self.send_to(client, Message::notification(attach::names::AGENT_CALL_INCOMING, json!({
-            "id": invite_id, "threadId": hird_protocol::Address::new(&key.0, &key.1), "reason": reason,
-            "title": title.chars().filter(|c| !c.is_control()).take(120).collect::<String>(),
-            "agent": "HIRD",
-            "target": self.targets.get(&key.0).map(|t| t.def.name.clone()),
-        })));
-        self.agent_calls.outcomes.insert(ident.clone(), AgentCallStatus::Ringing);
-        self.agent_calls.invite = Some(Invite { key: ident, id: invite_id, reason, client, expires: now + INVITE_TTL, phase: Phase::Ringing });
+        let invite = Invite {
+            key: ident.clone(),
+            id: invite_id,
+            reason,
+            title: title.chars().filter(|c| !c.is_control()).take(120).collect(),
+            agent: "HIRD".into(),
+            target_name: self.targets.get(&key.0).map(|t| t.def.name.clone()),
+            client: Some(client),
+            expires: now + ring_ttl,
+            phase: Phase::Ringing,
+        };
+        self.send_to(client, Message::notification(attach::names::AGENT_CALL_INCOMING, invite.incoming_payload(now)));
+        self.agent_calls.outcomes.insert(ident, AgentCallStatus::Ringing);
+        self.agent_calls.invite = Some(invite);
         Ok(())
     }
 
     fn clear_agent_invite(&mut self, status: AgentCallStatus) {
         if let Some(invite) = self.agent_calls.invite.take() {
             self.agent_calls.outcomes.insert(invite.key, status);
-            self.send_to(invite.client, Message::notification(attach::names::AGENT_CALL_INCOMING, Value::Null));
+            if let Some(client) = invite.client {
+                self.send_to(client, Message::notification(attach::names::AGENT_CALL_INCOMING, Value::Null));
+            }
         }
     }
 
@@ -261,10 +314,39 @@ impl Core {
         self.agent_calls.grants.clear();
         self.withdraw_ringing_agent_invite();
     }
+    pub(super) fn agent_call_android_attached(&mut self, client: ClientKey) {
+        self.agent_calls.seen_android = true;
+        let now = Instant::now();
+        self.expire_agent_invite(now);
+        if let Some(invite) = self.agent_calls.invite.as_mut()
+            && invite.client.is_none()
+            && invite.phase == Phase::Ringing
+        {
+            invite.client = Some(client);
+            let payload = invite.incoming_payload(now);
+            self.send_to(client, Message::notification(attach::names::AGENT_CALL_INCOMING, payload));
+        }
+    }
+
     pub(super) fn agent_call_window_closed(&mut self, client: ClientKey) {
-        if let Some(invite) = self.agent_calls.invite.as_ref().filter(|i| i.client == client) {
-            let status = if invite.phase != Phase::Ringing { AgentCallStatus::OutcomeUnknown } else { AgentCallStatus::Withdrawn };
-            self.clear_agent_invite(status);
+        let now = Instant::now();
+        self.expire_agent_invite(now);
+        if let Some(invite) = self.agent_calls.invite.as_mut().filter(|i| i.client == Some(client)) {
+            if invite.phase == Phase::Ringing && invite.expires > now {
+                // Keep the invitation alive within its configured wait window so a phone that
+                // drops and reconnects still rings. A phone often reattaches before its old
+                // link is noticed closed: hand the ring to an Android client already attached.
+                invite.client = None;
+                let next = self.clients.iter().filter(|(id, c)| **id != client && c.hello == Hello::Attached
+                    && c.message_device.as_ref().is_some_and(|d| d.kind == hird_protocol::MessageClientKind::Android))
+                    .map(|(id, _)| *id).min();
+                if let Some(next) = next {
+                    self.agent_call_android_attached(next);
+                }
+            } else {
+                let status = if invite.phase != Phase::Ringing { AgentCallStatus::OutcomeUnknown } else { AgentCallStatus::NoAnswer };
+                self.clear_agent_invite(status);
+            }
         }
     }
     pub(super) fn agent_call_target_closed(&mut self, target: &TargetId) {
@@ -300,7 +382,7 @@ impl Core {
         if let Some(i) = self.agent_calls.invite.as_mut().filter(|i| i.matches(client, id) && i.phase == Phase::Ringing) {
             // One bounded extension for ICE gathering, provider setup and media confirmation.
             i.phase = Phase::Preparing;
-            i.expires = now + INVITE_TTL;
+            i.expires = now + CONNECT_TTL;
         }
         Ok(json!({}))
     }
@@ -369,8 +451,11 @@ mod tests {
             key: (target.clone(), 42, thread.clone(), OpId::new("call-operation")),
             id: "new-invite".into(),
             reason: "Need confirmation".into(),
-            client: 8,
-            expires: Instant::now() + INVITE_TTL,
+            title: "Task".into(),
+            agent: "Codex".into(),
+            target_name: Some(TargetName::new("box")),
+            client: Some(8),
+            expires: Instant::now() + CONNECT_TTL,
             phase: Phase::Ringing,
         };
 
@@ -394,7 +479,7 @@ mod tests {
             (json!({"id":"invite","action":"unavailable"}), "unavailable"),
         ] {
             let request: attach::AgentCallDismissParams = serde_json::from_value(params).unwrap();
-            assert_eq!(to_value(&AgentCallResult { status: action_status(request.action) }), json!({"status":expected}));
+            assert_eq!(to_value(&AgentCallResult { status: action_status(request.action), ring_timeout_secs: None }), json!({"status":expected}));
         }
         assert!(serde_json::from_value::<attach::AgentCallDismissParams>(
             json!({"id":"invite","action":"callBackIn5Minutes"})

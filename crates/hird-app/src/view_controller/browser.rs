@@ -61,6 +61,20 @@ impl BrowserPipe {
         // Agent browser calls (docs/11-preview.md#agents), on the calling thread's tabs.
         let agent = app.browser_agent.step_view(&mut app.client, &mut app.browsers, Instant::now());
         let links = crate::preview_ui::pump_links(app, Instant::now());
+        if !shown && app.shell.hidden {
+            // Out of sight: still deliver external browser host state, agent calls and pending
+            // link probes, but skip rebuilding pane UI JSON, markdown/diff prep and terminal polling.
+            if let Some(state) = app.browsers.external_view(visible)
+                && state != self.host_state
+            {
+                write_frame(stdout, &json!({ "browserHost": state }))?;
+                self.host_state = state;
+            }
+            for call in app.browsers.external.as_mut().map(|h| std::mem::take(&mut h.outbox)).unwrap_or_default() {
+                write_frame(stdout, &json!({ "browserHostCall": call }))?;
+            }
+            return Ok([next, agent, suggest_wake, links].into_iter().flatten().min());
+        }
         let mut next = [next, agent, suggest_wake, links].into_iter().flatten().min();
 
         self.files.prepare(

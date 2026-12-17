@@ -1752,7 +1752,7 @@ test("an offline remote parent receives its durable worker notice once after rel
   }
 });
 
-test("fake call_user polls the original operation through a status timeout without ringing twice", async () => {
+test("fake call_user returns while ringing and delivers the outcome later without ringing twice", async () => {
   const { d, c, done } = await setup({ env: {
     HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_FAKE_VOICE_CALL: "1",
   } });
@@ -1769,10 +1769,16 @@ test("fake call_user polls the original operation through a status timeout witho
     const invitation = ring.params as { reason: string; opId: string; threadId: string };
     assert.equal(invitation.threadId, threadId);
     assert.equal(invitation.reason, reason);
-    c.sendRaw(encodeMessageFrame(encodeMessage({ type: "response", id: ring.id, result: { status: "ringing" } })));
+    c.sendRaw(encodeMessageFrame(encodeMessage({ type: "response", id: ring.id, result: { status: "ringing", ringTimeoutSecs: 900 } })));
+    // The tool does not wait for the user: it returns as soon as the phone rings.
+    const [ringing] = await untilTool(c, threadId, "call_user");
+    const early = JSON.parse(ringing!.output);
+    assert.equal(early.status, "ringing");
+    assert.equal(early.ringTimeoutSecs, 900);
+    assert.match(early.note, /15 minutes/);
     // Drop the first status reply. A subsequent read must recover even if a
     // transient delay exceeded the daemon's individual request timeout.
-    const retry = await until(() => requests()[2], "second status lookup");
+    const retry = await until(() => requests()[2], "second status lookup", 20_000);
     assert.ok(retry.type === "request");
     for (const lookup of requests().slice(1)) {
       assert.ok(lookup.type === "request");
@@ -1780,8 +1786,14 @@ test("fake call_user polls the original operation through a status timeout witho
       assert.deepEqual(lookup.params, { threadId, opId: invitation.opId });
     }
     c.sendRaw(encodeMessageFrame(encodeMessage({ type: "response", id: retry.id, result: { status: "answered" } })));
-    const [result] = await untilTool(c, threadId, "call_user");
-    assert.equal(JSON.parse(result!.output).status, "answered");
+    const outcome = await until(async () => (await kinds(c, threadId, "meshReceived"))
+      .map(n => (n as { message?: { id?: string; text?: string } }).message)
+      .find(m => m?.id?.startsWith("m_call_outcome_")), "outcome notice", 20_000);
+    assert.match(outcome.text!, /Outcome of your call_user request: .*"status":"answered"/);
+    // The outcome starts a turn: the agent hears it without having to wait for it.
+    await until(async () => (await itemsOf(c, threadId)).some(i => i.kind === "agentMessage"
+      && String((i as { text?: string }).text).includes("Outcome of your call_user request")), "turn on the outcome", 20_000);
+    assert.equal(requests().filter(m => m.type === "request" && m.method === "mesh/agentCall").length, 1, "never rings twice");
   } finally {
     await done();
   }

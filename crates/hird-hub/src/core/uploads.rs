@@ -667,7 +667,15 @@ impl Core {
         if let Some(u) = self.uploads.get_mut(handle) {
             u.last_progress = Some(now);
         }
-        self.notify_all(ext::names::UPLOAD_PROGRESS, params);
+        self.broadcast_foreground(&hird_protocol::rpc::Message::notification(ext::names::UPLOAD_PROGRESS, params));
+    }
+
+    /// Sends a current progress snapshot for any in-flight uploads when a client returns to the foreground.
+    pub(super) fn flush_upload_progress_for(&self, client: super::ClientKey) {
+        for u in self.uploads.values() {
+            let params = to_value(&self.progress_of(u));
+            self.send_to(client, hird_protocol::rpc::Message::notification(ext::names::UPLOAD_PROGRESS, params));
+        }
     }
 }
 

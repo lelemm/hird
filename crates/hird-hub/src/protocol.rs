@@ -417,6 +417,8 @@ pub struct SettingsUpdateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_call_policy: Option<hird_protocol::AgentCallPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_call_ring_secs: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_call_quiet_periods: Option<Vec<hird_protocol::AgentCallQuietPeriod>>,
     /// Empty string selects the system time zone.
     #[serde(default, skip_serializing_if = "Option::is_none")]

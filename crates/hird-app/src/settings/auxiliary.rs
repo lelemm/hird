@@ -60,6 +60,19 @@ pub(super) fn advanced(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>
         });
         if selected != current { app.client.set_agent_call_policy(selected); }
     });
+    if let Some(secs) = app.client.state.hub.agent_call_ring_secs {
+        ui.horizontal(|ui| {
+            ui.label("Agent calls ring for");
+            let current = hird_core::settings::agent_calls::ring_minutes(secs);
+            let mut selected = current;
+            egui::ComboBox::from_id_salt("agentCallRingSecs").selected_text(hird_core::settings::agent_calls::ring_label(current)).show_ui(ui, |ui| {
+                for &m in hird_core::settings::agent_calls::RING_MINUTES {
+                    ui.selectable_value(&mut selected, m, hird_core::settings::agent_calls::ring_label(m));
+                }
+            });
+            if selected != current { app.client.set_agent_call_ring_secs(selected * 60); }
+        }).response.on_hover_text("How long the phone rings, and the agent waits, before the call counts as unanswered. A phone that reconnects within this time still rings.");
+    }
     call_schedule(ui, app);
     let telemetry = Toggle { name: "Diagnostic telemetry", caption: "Share phone connection events with this hub and its agents. Excludes messages, audio and addresses.", on: app.client.state.hub.diagnostic_telemetry == Some(true), disabled: None };
     if toggle_row(ui, &p, "diagnosticTelemetry", &telemetry) {

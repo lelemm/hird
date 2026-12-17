@@ -224,6 +224,13 @@ impl ViewController {
         frames.recv_timeout(timeout).ok()
     }
 
+    /// Blocks until the next view frame arrives, or `None` once the controller has stopped
+    /// and its last frame was taken.
+    pub fn next_frame(&self) -> Option<String> {
+        let frames = self.frames.lock().ok()?;
+        frames.recv().ok()
+    }
+
     /// Whether the loop has ended (stopped, or quit on its own): no frame comes any more once
     /// those written are taken.
     pub fn ended(&self) -> bool {

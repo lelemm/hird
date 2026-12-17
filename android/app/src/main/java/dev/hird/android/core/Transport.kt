@@ -45,9 +45,9 @@ class NativeTransport(private val config: String) : FrameTransport {
             Thread({
                 var first = true
                 while (running) {
-                    val frame = try { NativeController.waitFrame(h, 500) } catch (e: Throwable) {
+                    val frame = try { NativeController.waitFrame(h, -1) } catch (e: Throwable) {
                         onStatus("The controller stopped: ${e.message}"); break
-                    } ?: continue
+                    } ?: break
                     if (first) { onStatus(null); first = false }
                     if (frame == "{\"desktopTile\":true}") {
                         NativeController.desktopTile(h)?.let { onDesktopTile(DesktopTile(it)) }

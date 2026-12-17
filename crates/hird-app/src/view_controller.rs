@@ -354,13 +354,48 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                     app.browsers.fit_window(&thread, one_view, focused);
                 }
             }
-            // Out of sight, a pass that no command asked for rebuilds the views only when what
-            // the notifications and the hub's entry show has changed (P620): the hub's messages
-            // in the background are few, and most of them change nothing on a notification.
-            let digest = (!window_shown && app.shell.hidden).then(|| notification_digest(&app)).flatten();
-            let unchanged = !by_command && digest.is_some() && digest == background_digest;
+            // Out of sight, a pass that no command asked for skips all view building when what
+            // the notifications and the hub's entry show has not changed (P620), and when it
+            // has changed builds only `shell` (Android's background observers read only `shell`,
+            // never sidebar/transcript/composer/agents/settings) without writing the startup cache.
+            // Compute AttentionMap at most once per background pass and reuse it for shell_view.
+            let (bg_attention, digest) = if !window_shown && app.shell.hidden
+                && app.client.state.hub.request_feed.is_some()
+                && app.client.voice_call().is_none()
+            {
+                let attention = crate::sidebar_cache::attention(&app);
+                let digest = notification_digest(&app, &attention);
+                (Some(attention), digest)
+            } else {
+                (None, None)
+            };
+            let background_only = !by_command && digest.is_some();
+            let unchanged = background_only && digest == background_digest;
             background_digest = digest;
-            if !unchanged {
+            if background_only && !unchanged {
+                let live_attention = (!app.startup_frame_pending()).then_some(bg_attention).flatten();
+                let shell = app.with_startup(|app| {
+                    if let Some(attention) = live_attention.as_ref() {
+                        shell_view(app, attention, Some(&ctx))
+                    } else {
+                        let attention = crate::sidebar_cache::attention(app);
+                        shell_view(app, &attention, Some(&ctx))
+                    }
+                });
+                if previous.get("shell") != Some(&shell) {
+                    let mut changes = Map::new();
+                    changes.insert("shell".into(), shell.clone());
+                    let mut frame = json!({ "views": changes });
+                    if previous.is_empty() {
+                        let mut design = hird_core::design::metrics();
+                        design["logoPaints"] = crate::logos::paints_json();
+                        frame["designMetrics"] = design;
+                    }
+                    write_frame(&mut stdout, &frame)?;
+                    previous.insert("shell".into(), shell);
+                    app.client.observe_frame(frame_started.elapsed());
+                }
+            } else if !unchanged {
             let current = app.with_startup(|app| {
                 let mut current = view(
                     app,
@@ -683,7 +718,7 @@ fn voice_insert(app: &mut HirdApp, insert: &mut Option<(String, Value)>) {
 /// entry in the hub list. `None` when it cannot be told this way — no request list from the
 /// hub (the notifications then read the list's rows), or a voice call going on — and every
 /// pass builds the views as in the foreground.
-fn notification_digest(app: &HirdApp) -> Option<Value> {
+fn notification_digest(app: &HirdApp, attention: &AttentionMap) -> Option<Value> {
     let state = &app.client.state;
     let feed = state.hub.request_feed.as_ref()?;
     // A call going on changes its view on every word. A finished or refused one only keeps
@@ -692,9 +727,8 @@ fn notification_digest(app: &HirdApp) -> Option<Value> {
         return None;
     }
     let call = crate::voice_call::shell_view(app);
-    let attention = crate::sidebar_cache::attention(app);
     Some(json!([
-        call, feed.revision, state.hub.activity, app.needs_count(&attention, app.now()), app.client.incoming_agent_call, app.ui.tray_on_close,
+        call, feed.revision, state.hub.activity, app.needs_count(attention, app.now()), app.client.incoming_agent_call, app.ui.tray_on_close,
         state.hub.attached, state.hub.build, state.hub.hub_id, state.hub.host_name, state.hub.last_error,
         state.hub.diagnostic_telemetry, state.hub.diagnostic_request, app.diagnostic_events().last(),
         state.hub.offer_recovery, app.hub_unreachable(), state.hub.moved_from, state.hub.moved.as_ref().map(|m| (&m.hub_id, &m.address)),
@@ -742,17 +776,8 @@ fn android_navigation_does_not_carry_composer_focus_to_a_thread() {
     assert!(!app.ui.focus_composer, "navigation discards the old focus request and does not create another");
 }
 
-fn view(
-    app: &HirdApp,
-    settings_target: Option<&hird_protocol::TargetId>,
-    insert: Option<&Value>,
-    selection_epoch: u64,
-    markdown: &mut markdown_view::MarkdownView,
-    preview_markdown: &mut markdown_view::MarkdownView,
-    agent_ages_ctx: Option<&egui::Context>,
-) -> Map<String, Value> {
+fn shell_view(app: &HirdApp, attention: &AttentionMap, palette_ctx: Option<&egui::Context>) -> Value {
     let state = &app.client.state;
-    let attention = crate::sidebar_cache::attention(app);
     let footer = sidebar::hub_footer(state);
     let fresh =
         hird_core::first_run::is_first_run(state) && matches!(state.selection, Selection::None);
@@ -763,7 +788,7 @@ fn view(
     let choosing_hub = false;
     let back = navigation::places(app, false);
     let forward = navigation::places(app, true);
-    let needs = app.needs_count(&attention, app.now());
+    let needs = app.needs_count(attention, app.now());
     let sidebar_navigation: Vec<_> = hird_core::sidebar::navigation_entries(!back.is_empty(), !forward.is_empty(), needs)
         .into_iter().map(|entry| json!({
             "id": entry.id, "label": entry.label,
@@ -822,7 +847,7 @@ fn view(
         "incomingAgentCall": app.client.incoming_agent_call,
         "voiceCall": crate::voice_call::shell_view(app),
         "activity": state.hub.activity.map(|counts| {
-            if app.client.background() { counts } else { sidebar::activity_counts(state, &attention) }
+            if app.client.background() { counts } else { sidebar::activity_counts(state, attention) }
         }),
         "needs": needs, "trayTooltip": hird_core::display::tray_tooltip(needs),
         "dismissStatusLabel": hird_core::shell_layout::DISMISS_NOTICE,
@@ -851,6 +876,9 @@ fn view(
             "tone": notice.tone.as_str(),
             "actions": [sidebar_view::action(&public_notice_action(notice), hird_core::shell_layout::DISMISS_NOTICE, true)],
         })).collect::<Vec<_>>());
+        if let Some(ctx) = palette_ctx {
+            shell["palette"] = app.palette_for(ctx).view_colors();
+        }
     }
     // Request feeds are opt-in (`shell.requestFeed`).
     if let Some(feed) = &state.hub.request_feed {
@@ -861,10 +889,24 @@ fn view(
         shell["finished"] = finished_view(&app.client.finished);
     }
     if let (Some(shell), Value::Object(header)) =
-        (shell.as_object_mut(), header::fields(app, &attention))
+        (shell.as_object_mut(), header::fields(app, attention))
     {
         shell.extend(header);
     }
+    shell
+}
+
+fn view(
+    app: &HirdApp,
+    settings_target: Option<&hird_protocol::TargetId>,
+    insert: Option<&Value>,
+    selection_epoch: u64,
+    markdown: &mut markdown_view::MarkdownView,
+    preview_markdown: &mut markdown_view::MarkdownView,
+    agent_ages_ctx: Option<&egui::Context>,
+) -> Map<String, Value> {
+    let attention = crate::sidebar_cache::attention(app);
+    let shell = shell_view(app, &attention, None);
     Map::from_iter([
         ("shell".into(), shell),
         ("paneSizing".into(), json!({
@@ -1296,7 +1338,12 @@ fn dispatch(
         }
         "shell.networkState" => {
             #[cfg(feature = "hub")]
-            if let Some(h) = &mut app.hub { h.mobile_vpn = payload["mobileVpn"] == true; }
+            if let Some(h) = &mut app.hub {
+                h.mobile_vpn = payload["mobileVpn"] == true;
+                if let Some(online) = payload["online"].as_bool() {
+                    h.network_offline = !online;
+                }
+            }
             None
         }
         "shell.diagnostics" => {
@@ -1657,4 +1704,17 @@ fn early_android_offline_icon_fixture_survives_startup_stale_stamp() {
         .any(|frame| serde_json::from_str::<Value>(&frame).is_ok_and(|value|actual_icon(&value)));
     controller.stop();
     assert!(saw_fixture, "Android's first-frame stale stamp must not drop the explicit offline fixture");
+}
+
+#[cfg(test)]
+#[test]
+fn shell_view_matches_full_view_shell() {
+    let ctx = egui::Context::default();
+    let app = crate::app::tests::demo_app(&ctx);
+    let attention = crate::sidebar_cache::attention(&app);
+    let mut md = markdown_view::MarkdownView::default();
+    let mut preview_md = markdown_view::MarkdownView::default();
+    let full = view(&app, None, None, 0, &mut md, &mut preview_md, None);
+    let shell_only = shell_view(&app, &attention, None);
+    assert_eq!(shell_only, full["shell"]);
 }

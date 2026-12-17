@@ -326,6 +326,7 @@ class MainActivity : ComponentActivity() {
         resumed = true
         updateKeepScreenOn()
         dev.hird.android.notify.Notifier.foreground = true
+        dev.hird.android.notify.Notifier.refreshPermissions(applicationContext)
     }
     override fun onPause() {
         resumed = false

@@ -258,29 +258,42 @@ change (`crates/hird-hub/src/core/index_feed.rs`):
 - **Background.** `hub/client/visibility { background }` (or `background` in the hello): a
   window in the background gets at once what changes a notification it shows (P620): the
   request reminder's list (as patches when it asked), an incoming agent call and its own
-  calls, removals, and the index changes that can move its "N need you" count — a thread that
-  starts or stops needing the user, a change of its writer, a new thread that already needs
-  the user, and an orchestration root's turn starting or ending or its writer changing (its
-  used-up budget counts as "needs you" only once it is idle, `budget_mark`). Every other index change (running, done, titles, volatile fields) waits for its
-  return; for a thread whose change it skipped, the next one is a patch from what it holds. It gets no target telemetry, no `hub/index/changed`, and no live events of
-  the threads it has open. Its sync token does not move meanwhile. Coming back, it syncs every
-  connected target from that token. On foregrounding, the optional `resume` field carries
-  `{ target, threadId, position: { epoch, seq } }` for the selected, loaded conversation
-  (P703). If that client was already subscribed, missed events and the hub's ring
-  covers the gap, the hub sends the replay before answering visibility. Other missed
-  threads stay in `resubscribe`, including an epoch mismatch or an incomplete ring.
-  Live events stay held until each gap is covered in order. The
-  desktop window is in the background while hidden in the tray, an Android hub controller while
-  the app is stopped or the hub is not the one shown.
+  calls, removals of threads that needed attention or had an exhausted budget, and the index
+  changes that can move its "N need you" count — a thread that starts or stops needing the
+  user, a change of its writer, a new thread that already needs the user, and a turn or writer
+  change of an orchestration root whose budget is currently exhausted (when a root's budget
+  becomes exhausted, the hub flushes its latest summary immediately so `budget_mark` stays
+  exact). Every other index change (running, done, titles, volatile fields, non-exhausted root
+  turns) and non-attention removal waits for its return; for a thread whose change it skipped,
+  the next one is a patch from what it holds. Non-urgent hub broadcasts (rate limits, view
+  changes for threads not needing attention or exhausted budgets, desktop updates that do not
+  enter or leave `NeedsYou`, project icons, skill catalog, Tailscale status, discovery/provider
+  updates, forge PR/schedule/target-browser/maintenance updates, and `mesh/budget/changed`
+  events that do not flip exhaustion) are likewise deferred and replayed in arrival order
+  (coalescing only known snapshot methods) on foreground return; upload progress is sent only
+  in foreground with a current snapshot replayed for active uploads on return, and icon
+  generation progress is foreground-only. It gets no target telemetry, no `hub/index/changed`, and
+  no live events of the threads it has open. Its sync token does not move meanwhile. Coming
+  back, it syncs every connected target from that token. On foregrounding, the optional
+  `resume` field carries `{ target, threadId, position: { epoch, seq } }` for the selected,
+  loaded conversation (P703). If that client was already subscribed, missed events and the
+  hub's ring covers the gap, the hub sends the replay before answering visibility. Other
+  missed threads stay in `resubscribe`, including an epoch mismatch or an incomplete ring.
+  Live events stay held until each gap is covered in order. The desktop window is in the
+  background while hidden in the tray, an Android hub controller while the app is stopped or
+  the hub is not the one shown.
 - **Ongoing notification (P711).** A phone opts in with `activityCounts: true` in
   `hub/hello`. Only that client gets `hub/notifications/activity { running, workers, unread }`.
-  The first snapshot establishes support. The hub coalesces index, connection and view
-  changes for the store worker to project with the sidebar rules at most once every 30 s.
-  The projection uses exhausted orchestration budgets from existing `mesh/budget` replies
-  and `mesh/budget/changed` events, so a paused root stays out of the unread count.
-  It sends only changed totals after the initial snapshot, with no index rows, sync token
-  changes or idle sends. Attention still follows the immediate P620 path above. A hub
-  without this extension ignores the option and the client keeps the previous wording.
+  The first snapshot establishes support. After that, the hub only projects and pushes
+  activity updates while at least one opted-in client is in the background (foreground clients
+  compute counts from their sidebar), coalescing index, connection and view changes at most
+  once every 60 s (above Tailscale's 45 s `sessionActiveTimeout` so periodic counts do not
+  pin the radio awake) and reusing the cached snapshot on backgrounding when clean. The
+  projection uses exhausted orchestration budgets from existing `mesh/budget` replies and
+  `mesh/budget/changed` events, so a paused root stays out of the unread count. It sends only
+  changed totals after the initial snapshot, with no index rows, sync token changes or idle
+  sends. Attention still follows the immediate P620 path above. A hub without this extension
+  ignores the option and the client keeps the previous wording.
 - **Telemetry on demand.** Target telemetry is read only while a window is in the foreground,
   and forwarded only on a change of what a window shows or every 30 s
   ([03](03-protocol.md#target-telemetry)).
@@ -332,14 +345,16 @@ local socket:
   several hubs can label them and see that two saved addresses reach the same one: `hubId`, a
   random id the hub makes on its first start and keeps in `hub.json`, and `hostName`, the
   hub machine's name (`COMPUTERNAME` on Windows). Both are additive; an older hub sends neither
-  and the phone knows it by its address ([14](14-android.md#several-hubs-p405)). Both ends turn on TCP keepalive (idle 30 s, then 3 probes 10 s
-  apart; the platform's defaults where it cannot set them), so a phone that sleeps or changes
-  network is detached within about a minute. While the window is in the background the first
-  probe waits 5 minutes on the client's end and 10 on the hub's (P620): nothing inside the
+  and the phone knows it by its address ([14](14-android.md#several-hubs-p405)). Both ends turn on TCP keepalive (idle 90 s, then 3 probes 10 s
+  apart; the platform's defaults where it cannot set them), above Tailscale's 45 s disco
+  heartbeat window so an idle foreground screen still lets the path settle while active sends
+  remain guarded by the client's liveness watchdog. While the window is in the background the first
+  probe waits 15 minutes on the client's end and 20 on the hub's (P620): nothing inside the
   tailnet needs a keepalive against NAT, and Tailscale keeps its own heartbeat (a disco ping
-  every 3 s on a direct path) running for 45 s after every packet, so 30 s probes kept the
-  phone's radio awake for good. A request still reaches a live link at once; only a hub
-  machine that died silently is noticed later (a network change is checked at once, P618). That covers an idle link only: TCP keepalive
+  every 3 s on a direct path) running for 45 s after every packet, so short probes kept the
+  phone's radio awake. A request still reaches a live link at once; a hub machine that died
+  silently is noticed within about 15 minutes, and the hub reaps a vanished phone within about
+  20 minutes (a network change is checked at once, P618, and screen-on wakes the link, P703). That covers an idle link only: TCP keepalive
   says nothing while data is in flight, when TCP retransmits for many minutes instead. So the
   client also watches its own link while it waits for something. An established phone
   session on a mobile VPN allows extra time for the path to recover
@@ -1134,8 +1149,10 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
    Returning to the foreground or changing network immediately restarts a waiting
    reattach from its first delay. A network change also replaces an in-flight attempt.
    The old attempt finishes on its own and any connection it makes closes without a
-   hello. The first remote retry waits 250 ms. Subsequent delays double up to 30 s,
-   capped at 1 s for 30 s following a network change. During a probe or a brief
+   hello. The first remote retry waits 250 ms. Subsequent delays double up to 30 s (5 minutes
+   on Android while hidden in the background; paused to a 30-minute safety fallback while
+   Android reports no default network, resuming immediately when connectivity returns or the
+   app opens), capped at 1 s for 30 s following a network change. During a probe or a brief
    reconnect, a quiet composer hint replaces the dismissible notice. **Retry** appears
    after 30 s of unsuccessful reattachment.
 2. The target is marked *offline* in the UI. Its threads stay visible from cache, read-only.

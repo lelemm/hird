@@ -87,21 +87,22 @@ pub(super) struct IndexFeed {
 /// ending, whose writer flips with it, titles, volatile fields — waits until the window comes
 /// back and syncs from its token.
 ///
-/// An orchestration root (a thread no agent spawned) is the exception: whether its used-up
-/// budget counts as "needs you" depends on whether it is still busy (`budget_mark`), and on
-/// whether this program may act in it, so its busy/idle and writer flips go out too. Roots
-/// are the few threads the user started; their workers, the many, still wait.
-pub(super) fn attention_changed(prev: Option<&ThreadSummary>, next: &ThreadSummary) -> bool {
+/// An orchestration root (a thread no agent spawned) only needs its busy/idle and writer
+/// flips forwarded when its orchestration budget is exhausted: only then does its
+/// `budget_mark` flip between `Reached` (while busy) and `Paused` ("needs you", when idle).
+/// Ordinary root threads and workers wait for the foreground sync, avoiding hundreds of
+/// cellular radio wakeups per hour while turns run.
+pub(super) fn attention_changed(prev: Option<&ThreadSummary>, next: &ThreadSummary, budget_exhausted: bool) -> bool {
     use hird_protocol::ThreadState;
     let needs = |s: &ThreadSummary| s.state == ThreadState::NeedsAttention;
     let busy = |s: &ThreadSummary| matches!(s.state, ThreadState::Running | ThreadState::Waiting);
-    let root = next.spawned_by.is_none();
+    let exhausted_root = budget_exhausted && next.spawned_by.is_none();
     match prev {
         None => needs(next),
         Some(prev) => {
             needs(prev) != needs(next)
-                || ((needs(next) || root) && prev.control.may_act() != next.control.may_act())
-                || (root && busy(prev) != busy(next))
+                || ((needs(next) || exhausted_root) && prev.control.may_act() != next.control.may_act())
+                || (exhausted_root && busy(prev) != busy(next))
         }
     }
 }
@@ -205,7 +206,7 @@ impl Core {
     }
 
     /// A target's `thread/removed`, after the cache holds it.
-    pub(super) fn index_removed(&mut self, target: TargetId, removed: ThreadRemovedParams) {
+    pub(super) fn index_removed(&mut self, target: TargetId, removed: ThreadRemovedParams, was_exhausted: bool) {
         if !self.targets.contains_key(&target) {
             return;
         }
@@ -216,10 +217,17 @@ impl Core {
         self.flush_index(&target, now);
         let key = (target.clone(), removed.thread_id.clone());
         self.activity.dirty = true;
-        self.index_feed.sent.remove(&key);
+        let prev = self.index_feed.sent.remove(&key);
+        let prev_needed = prev.as_ref().is_some_and(|(s, _)| {
+            s.state == hird_protocol::ThreadState::NeedsAttention
+                || (was_exhausted && s.spawned_by.is_none())
+        });
         let message = Self::routed_notification(&target, names::THREAD_REMOVED, to_value(&removed).unwrap_or_default());
         for c in self.clients.values_mut().filter(|c| c.hello == super::Hello::Attached) {
             c.index_stale.remove(&key);
+            if c.background && !prev_needed {
+                continue;
+            }
             let _ = c.tx.send(message.clone());
         }
     }
@@ -286,7 +294,9 @@ impl Core {
             }
         }
         self.activity.dirty = true;
-        let attention = attention_changed(prev.as_ref().map(|(s, _)| s), &thread);
+        let budget_exhausted = thread.spawned_by.is_none()
+            && self.activity.budgets.contains_key(&hird_protocol::Address::new(target, &thread.id));
+        let attention = attention_changed(prev.as_ref().map(|(s, _)| s), &thread, budget_exhausted);
         let encode_patch_from = |base: &ThreadSummary| -> Option<Arc<[u8]>> {
             let (set, unset) = attach::summary_diff(base, &thread);
             let patch = IndexPatch {
@@ -346,6 +356,41 @@ impl Core {
         attach::IndexGetResult { thread: self.index_feed.sent.get(&key).map(|(s, _)| s.clone()) }
     }
 
+    /// When a root's orchestration budget becomes exhausted, any background client that skipped
+    /// its recent `Running -> Done` or `control` change needs the current summary so its
+    /// `budget_mark` reflects "needs you" immediately.
+    pub(super) fn flush_stale_root_for_background(&mut self, target: &TargetId, thread_id: &ThreadId) {
+        let key = (target.clone(), thread_id.clone());
+        let Some((thread, cached_hash)) = self.index_feed.sent.get(&key) else { return };
+        let token = self.tokens.get(target).cloned().unwrap_or_default();
+        let hash = cached_hash.clone().unwrap_or_else(|| attach::summary_hash(thread));
+        for c in self.clients.values_mut().filter(|c| c.hello == super::Hello::Attached && c.background) {
+            let Some(stale_base) = c.index_stale.remove(&key) else { continue };
+            match stale_base {
+                Some(base) if c.index_patches => {
+                    let (set, unset) = attach::summary_diff(&base, thread);
+                    let patch = IndexPatch {
+                        target: target.clone(),
+                        thread_id: thread.id.clone(),
+                        token: token.clone(),
+                        set,
+                        unset,
+                        hash: hash.clone(),
+                    };
+                    if let Ok(frames) = attach::encode_notification_frames(attach::names::INDEX_PATCH, &patch, Some(0)) {
+                        let _ = c.tx.send_preencoded(Cow::Borrowed(attach::names::INDEX_PATCH), Arc::from(frames));
+                    }
+                }
+                _ => {
+                    let params = ThreadUpdatedParams { thread: thread.clone(), token: token.clone(), rev: None };
+                    if let Ok(frames) = attach::encode_routed_notification_frames(target, names::THREAD_UPDATED, &params, Some(0)) {
+                        let _ = c.tx.send_preencoded(Cow::Borrowed(names::THREAD_UPDATED), Arc::from(frames));
+                    }
+                }
+            }
+        }
+    }
+
     /// `hub/client/visibility`.
     pub(super) fn client_visibility(&mut self, client: super::ClientKey, params: attach::ClientVisibilityParams) -> attach::ClientVisibilityResult {
         let attach::ClientVisibilityParams { background, resume } = params;
@@ -356,6 +401,9 @@ impl Core {
             // Not caught up yet and away again: still a gap to report on the next return.
             let resuming: Vec<_> = c.resuming.drain().collect();
             c.missed_events.extend(resuming);
+            if !was {
+                self.activity_on_background(client);
+            }
             return Default::default();
         }
         if !was {
@@ -384,6 +432,7 @@ impl Core {
             .collect();
         resubscribe.sort_by(|a, b| (&a.target, &a.thread_id).cmp(&(&b.target, &b.thread_id)));
         self.send_telemetry_snapshots(client);
+        self.flush_missed_background(client);
         attach::ClientVisibilityResult { resubscribe }
     }
 
@@ -432,16 +481,19 @@ mod tests {
     }
 
     #[test]
-    fn a_roots_end_of_turn_reaches_a_background_window_but_a_workers_does_not() {
-        // A root's Running → Done can turn its used-up budget from "reached" into "paused",
-        // which counts as "needs you" (budget_mark): the window must see it.
-        assert!(attention_changed(Some(&row("running", None)), &row("done", None)));
-        assert!(attention_changed(Some(&row("done", None)), &row("running", None)));
-        // A worker's turn flips stay held back; only "needs you" itself moves the count.
+    fn only_an_exhausted_roots_end_of_turn_reaches_a_background_window() {
+        // An ordinary root (budget not exhausted) does not wake a background phone on turn flips.
+        assert!(!attention_changed(Some(&row("running", None)), &row("done", None), false));
+        assert!(!attention_changed(Some(&row("done", None)), &row("running", None), false));
+        // An exhausted root's Running -> Done turns its budget mark into "paused" (needs you).
+        assert!(attention_changed(Some(&row("running", None)), &row("done", None), true));
+        assert!(attention_changed(Some(&row("done", None)), &row("running", None), true));
+        // A worker's turn flips stay held back even if budget_exhausted were passed; only "needs you" moves the count.
         let worker = Some("tcadadcac6b0f07345f094192/hird-parent");
-        assert!(!attention_changed(Some(&row("running", worker)), &row("done", worker)));
-        assert!(attention_changed(Some(&row("running", worker)), &row("needsAttention", worker)));
-        // Unchanged busy-ness is not news for a root either.
-        assert!(!attention_changed(Some(&row("done", None)), &row("idle", None)));
+        assert!(!attention_changed(Some(&row("running", worker)), &row("done", worker), false));
+        assert!(!attention_changed(Some(&row("running", worker)), &row("done", worker), true));
+        assert!(attention_changed(Some(&row("running", worker)), &row("needsAttention", worker), false));
+        // Unchanged busy-ness is not news for an exhausted root either.
+        assert!(!attention_changed(Some(&row("done", None)), &row("idle", None), true));
     }
 }

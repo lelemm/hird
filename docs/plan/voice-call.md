@@ -348,7 +348,16 @@ The phone identifies the hub, target, agent and exact thread, including when its
   range (Android uses a time picker). Multiple or overlapping ranges are allowed; equal start
   and end is invalid. A ring is refused during any range, or withdrawn if a range starts
   while ringing. A connected call is not ended by a quiet period setting change.
-- A ring expires after 45 seconds. Answer reserves that exact invitation on the selected
+- A ring expires after the hub's **Agent calls ring for** setting (`agentCallRingSecs`,
+  60–3600 s, default 900; [agent-call-ring-wait](../decisions/agent-call-ring-wait.md)), and the
+  agent does not wait for it: `call_user` returns `ringing` and the outcome arrives later as a
+  notice. The invitation carries `ringTimeoutSecs` (what is left) and the phone's ring
+  notification times out with it. A phone that drops while it rings does not withdraw the
+  invitation; it is sent again, with the time left, to an Android client already attached (a
+  phone usually reattaches before its old link is noticed closed) or to the next one within
+  the wait. With no Android
+  client attached, a ring is still admitted (and waits for one) when the hub listens on the
+  tailnet or a phone attached earlier in this hub session. Answer reserves that exact invitation on the selected
   Android client before ICE gathering. Desktop activity and quiet periods withdraw only
   unanswered rings. Setup has a separate 45-second limit from Answer, including ICE gathering,
   provider setup and the phone's confirmation. For older phones the matching offer makes

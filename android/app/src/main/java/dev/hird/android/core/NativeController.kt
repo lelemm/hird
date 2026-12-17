@@ -32,7 +32,10 @@ object NativeController {
     /** The next view frame, or null when none is ready. */
     external fun pollFrame(handle: Long): String?
 
-    /** Waits up to [timeoutMs] for the next view frame. Called on a background thread only. */
+    /**
+     * Waits up to [timeoutMs] for the next view frame, or blocks until a frame arrives or the
+     * controller stops when [timeoutMs] is negative. Called on a background thread only.
+     */
     external fun waitFrame(handle: Long, timeoutMs: Long): String?
     external fun desktopTile(handle: Long): java.nio.ByteBuffer?
     external fun castTile(handle: Long): java.nio.ByteBuffer?

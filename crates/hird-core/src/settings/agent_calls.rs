@@ -268,3 +268,34 @@ mod ui_tests {
         );
     }
 }
+
+/// Choices for how long an agent call rings (minutes). The hub accepts 1 minute to 1 hour.
+pub const RING_MINUTES: &[u32] = &[1, 2, 5, 10, 15, 20, 30, 45, 60];
+
+/// The choice closest to a stored ring time, so a hand-edited value still shows one.
+pub fn ring_minutes(secs: u32) -> u32 {
+    let m = secs.clamp(60, 3600) / 60;
+    RING_MINUTES.iter().copied().min_by_key(|c| c.abs_diff(m)).unwrap_or(15)
+}
+
+pub fn ring_label(minutes: u32) -> String {
+    match minutes {
+        1 => "1 minute".into(),
+        60 => "1 hour".into(),
+        m => format!("{m} minutes"),
+    }
+}
+
+#[cfg(test)]
+mod ring_tests {
+    use super::*;
+
+    #[test]
+    fn ring_minutes_snaps_to_a_choice() {
+        assert_eq!(ring_minutes(900), 15);
+        assert_eq!(ring_minutes(10), 1);
+        assert_eq!(ring_minutes(99_999), 60);
+        assert_eq!(ring_minutes(1000), 15);
+        assert_eq!(ring_label(60), "1 hour");
+    }
+}
