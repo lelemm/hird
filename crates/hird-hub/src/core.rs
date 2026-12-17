@@ -233,6 +233,15 @@ pub(crate) enum CoreEvent {
     /// window that asked (`one`: `hub/view/set`, else `hub/view/setMany`), and tell the
     /// targets which threads are kept.
     ViewsChanged { reply: Option<(ClientKey, RpcId, bool)>, views: Vec<crate::protocol::ThreadView> },
+    /// The tag list changed (or a change was refused): answer the window that asked and, when
+    /// it worked, tell every window the new list and the threads that lost a deleted tag.
+    TagsChanged {
+        client: ClientKey,
+        id: RpcId,
+        outcome: Result<Value, ErrorObject>,
+        tags: Vec<crate::protocol::ThreadTag>,
+        views: Vec<crate::protocol::ThreadView>,
+    },
     /// Checkpoint done; answer `hub/shutdown` and stop.
     ShutdownReady { client: ClientKey, id: RpcId },
     /// Checkpoint and choice write done; answer the retirement request.
@@ -1314,6 +1323,13 @@ impl Core {
             CoreEvent::InFlight(n) => self.in_flight = n,
             CoreEvent::SettleCandidates { epoch, candidates } => self.settle_candidates(epoch, candidates),
             CoreEvent::ViewsChanged { reply, views } => self.on_views_changed(reply, views),
+            CoreEvent::TagsChanged { client, id, outcome, tags, views } => {
+                if outcome.is_ok() {
+                    self.notify_all(ext::names::TAGS_CHANGED, to_value(&ext::TagsResult { tags }));
+                    self.on_views_changed(None, views);
+                }
+                self.reply(client, id, outcome);
+            }
             CoreEvent::ShutdownReady { client, id } => {
                 self.shutdown_pending = false;
                 if self.installing_wsl_update() {
@@ -1927,6 +1943,27 @@ impl Core {
                 }).map_err(|e| e.to_string()));
                 None
             }
+            ext::names::TAGS_GET => {
+                self.store_reply(client, id, |s| s.drafts.tags().map(|tags| to_value(&ext::TagsResult { tags })).map_err(|e| e.to_string()));
+                None
+            }
+            ext::names::TAGS_PUT => match parse::<ext::TagPutParams>(params) {
+                Ok(p) => {
+                    self.tags_job(client, id, move |s| {
+                        let tag = s.drafts.put_tag(p.tag)?;
+                        Ok((to_value(&ext::TagPutResult { tag }), Vec::new()))
+                    });
+                    None
+                }
+                Err(e) => Some(Err(e)),
+            },
+            ext::names::TAGS_DELETE => match parse::<ext::TagDeleteParams>(params) {
+                Ok(p) => {
+                    self.tags_job(client, id, move |s| Ok((json!({}), s.drafts.delete_tag(&p.id)?)));
+                    None
+                }
+                Err(e) => Some(Err(e)),
+            },
             ext::names::VIEW_SET => match parse::<ext::ViewSetParams>(params) {
                 Ok(p) => {
                     self.set_views(vec![p], Some((client, id.clone(), true)));
@@ -2347,6 +2384,28 @@ impl Core {
         self.worker.submit(move |stores| {
             let outcome = job(stores).map_err(|e| err(ErrorCode::InternalError, e));
             Some(CoreEvent::Reply { client, id, outcome })
+        });
+    }
+
+    /// A change to the tag list in the durable store: its answer, the list after it, and the
+    /// threads it changed. Refusals keep their own error code.
+    fn tags_job(
+        &self,
+        client: ClientKey,
+        id: &RpcId,
+        job: impl FnOnce(&mut crate::worker::Stores) -> Result<(Value, Vec<ext::ThreadView>), crate::drafts::DraftsError> + Send + 'static,
+    ) {
+        let id = id.clone();
+        self.worker.submit(move |stores| {
+            let to_rpc = |e: crate::drafts::DraftsError| match e {
+                crate::drafts::DraftsError::Blob { code, message } => hub_err(code, message),
+                other => err(ErrorCode::InternalError, other.to_string()),
+            };
+            let done = job(stores).and_then(|(value, views)| Ok((value, views, stores.drafts.tags()?)));
+            Some(match done {
+                Ok((value, views, tags)) => CoreEvent::TagsChanged { client, id, outcome: Ok(value), tags, views },
+                Err(e) => CoreEvent::TagsChanged { client, id, outcome: Err(to_rpc(e)), tags: Vec::new(), views: Vec::new() },
+            })
         });
     }
 

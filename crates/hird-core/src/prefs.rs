@@ -208,6 +208,7 @@ impl UiPrefs {
                 "machine": self.grouping.machine,
                 "project": self.grouping.project,
                 "worktree": self.grouping.worktree,
+                "tag": self.grouping.tag,
                 "showDismissed": self.grouping.show_dismissed,
                 "showOlder": self.grouping.show_older,
             }),
@@ -269,6 +270,10 @@ impl UiPrefs {
                 g.machine = b("machine", g.machine);
                 g.project = b("project", g.project);
                 g.worktree = b("worktree", g.worktree);
+                g.tag = b("tag", g.tag);
+                if g.tag {
+                    g.set(crate::sidebar::Level::Tag, true);
+                }
                 g.show_dismissed = b("showDismissed", g.show_dismissed);
                 g.show_older = b("showOlder", g.show_older);
             }

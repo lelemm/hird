@@ -65,6 +65,11 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("target-browser-tab", "target-browser-tab"),
     ("target-browser-agent", "target-browser-agent"),
     ("target-browser-settings", "target-browser-settings"),
+    ("tags-grouped", "tags-grouped"),
+    ("tags-rows", "tags-rows"),
+    ("tags-dialog", "tags-dialog"),
+    ("tags-dialog-filter", "tags-dialog-filter"),
+    ("tags-settings", "tags-settings"),
     ("browser-permission", "browser-permission"),
     ("wake-active", "wake-active"),
     ("wake-ended", "wake-ended"),
@@ -1312,6 +1317,27 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
             area.chat = false;
         }
         app.browsers.fit_window(&key, true, crate::preview_controller::ViewFocus::Pane);
+        return;
+    }
+    if id.starts_with("tags-") {
+        // Thread tags: one list for the hub, put on a few fleet threads.
+        setup(app, "03");
+        tags_fixture(app);
+        match id {
+            "tags-grouped" => app.ui.grouping.set(hird_core::sidebar::Level::Tag, true),
+            "tags-dialog" => app.ui.tags = hird_core::tags::TagsDialog::new(&app.client.state, &[threads::billing()]),
+            "tags-dialog-filter" => {
+                app.ui.tags = hird_core::tags::TagsDialog::new(&app.client.state, &[threads::billing()]).map(|mut d| {
+                    d.query = "re".into();
+                    d
+                });
+            }
+            "tags-settings" => {
+                app.ui.settings = true;
+                app.ui.settings_page = Page::Tags;
+            }
+            _ => {}
+        }
         return;
     }
     if matches!(id, "target-browser-tab" | "target-browser-settings") {
@@ -4187,6 +4213,29 @@ fn proposal_fixture(app: &mut HirdApp) {
 /// The browser on the target (P638) against the demo hub: the open thread uses the paired "Work"
 /// profile of Edge on its machine and has one tab there, cast with the demo page; or Settings →
 /// Browsers for that machine.
+fn tags_fixture(app: &mut HirdApp) {
+    use hird_core::tags::Tag;
+    let tag = |id: &str, name: &str, color: &str, description: &str| Tag {
+        id: id.into(), name: name.into(), color: color.into(), description: description.into(),
+    };
+    app.client.state.tags = vec![
+        tag("review", "Review", "#3e63dd", "Ready for me to read the diff"),
+        tag("blocked", "Blocked", "#e5484d", "Waiting on someone or something outside the thread"),
+        tag("later", "Later", "#ffc53d", "Not now; come back this week"),
+        tag("infra", "Infra", "#12a594", "Builds, CI and machines"),
+    ];
+    let put = |app: &mut HirdApp, key: hird_core::ThreadKey, tags: &[&str]| {
+        app.client.state.view.entry(key).or_default().tags = tags.iter().map(|t| (*t).to_owned()).collect();
+    };
+    put(app, threads::billing(), &["review", "later"]);
+    put(app, threads::users(), &["review"]);
+    put(app, threads::ci(), &["infra", "blocked"]);
+    put(app, threads::index(), &["infra"]);
+    put(app, threads::parser(), &["later"]);
+    put(app, threads::fix(), &["review", "blocked"]);
+    put(app, threads::notes(), &["later"]);
+}
+
 fn target_browser_fixture(app: &mut HirdApp, settings: bool, url: &str) {
     let key = app.client.state.selected_thread().expect("a thread").clone();
     if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target) {

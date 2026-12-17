@@ -716,6 +716,9 @@ pub struct AppState {
     pub rate_limits: crate::limits::Accounts,
     /// Request copies (P354): what [`crate::copies`] follows for the open thread.
     pub copies: crate::copies::CopyState,
+    /// The user's thread tags: one list for the whole hub, in the user's order (`hub/tags/get`,
+    /// `hub/tags/changed`). A thread names its tags in [`ViewPref::tags`].
+    pub tags: Vec<crate::tags::Tag>,
     stamp: u64,
 }
 
@@ -740,6 +743,9 @@ pub struct ViewPref {
     /// "Tell me when it finishes" (P629): how the hub tells the user; `None`: off.
     #[serde(default)]
     pub finish_notice: Option<hird_protocol::attach::FinishNotice>,
+    /// The ids of the user's tags on this thread, in the order they were put on.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// A change to view preferences: only the fields given change.
@@ -1164,6 +1170,22 @@ impl AppState {
         self.view.get(key).is_some_and(|v| v.pinned)
     }
 
+    /// A thread's tags that are still in the list, in the order they were put on.
+    pub fn thread_tags(&self, key: &ThreadKey) -> Vec<&crate::tags::Tag> {
+        let Some(v) = self.view.get(key) else { return Vec::new() };
+        v.tags.iter().filter_map(|id| self.tag(id)).collect()
+    }
+
+    /// A tag by its id.
+    pub fn tag(&self, id: &str) -> Option<&crate::tags::Tag> {
+        self.tags.iter().find(|t| t.id == id)
+    }
+
+    /// Whether a thread wears the tag.
+    pub fn has_tag(&self, key: &ThreadKey, id: &str) -> bool {
+        self.view.get(key).is_some_and(|v| v.tags.iter().any(|t| t == id))
+    }
+
     /// Whether a thread is settled.
     pub fn is_settled(&self, key: &ThreadKey) -> bool {
         self.view.get(key).is_some_and(|v| v.settled
@@ -1189,7 +1211,7 @@ impl AppState {
     }
 
     /// Merge `hub/view/get`'s result or a `hub/view/changed` notification:
-    /// `{ "threads": [ { target, threadId, pinned?, settled?, muted?, mutedUntil?, dismissed? } ] }`.
+    /// `{ "threads": [ { target, threadId, pinned?, settled?, muted?, mutedUntil?, dismissed?, tags? } ] }`.
     pub fn apply_view(&mut self, v: &serde_json::Value) {
         let Some(list) = v.get("views").or_else(|| v.get("threads")).and_then(serde_json::Value::as_array) else { return };
         for t in list {
@@ -1220,6 +1242,10 @@ impl AppState {
             if let Some(u) = t.get("mutedUntil") {
                 e.muted_until = u.as_str().and_then(crate::time::parse_rfc3339);
             }
+            // The hub sends whole entries: no `tags` is none.
+            e.tags = t.get("tags").and_then(serde_json::Value::as_array)
+                .map(|a| a.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect())
+                .unwrap_or_default();
             // The hub sends whole entries: no `finishNotice` is off.
             e.finish_notice = t.get("finishNotice").and_then(serde_json::Value::as_str)
                 .map(hird_protocol::attach::FinishNotice::from)

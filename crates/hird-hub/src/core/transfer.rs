@@ -205,6 +205,7 @@ fn read_only(method: &str) -> bool {
             | ext::SETTINGS_GET
             | ext::TARGETS_LOG
             | ext::VIEW_GET
+            | ext::TAGS_GET
             | ext::VIEW_SHOWING
             | ext::DRAFTS_LIST
             | ext::OPERATIONS_LIST

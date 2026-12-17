@@ -100,6 +100,9 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     var sortSheet by remember(startup) { mutableStateOf(false) }
     var newSheet by remember(startup) { mutableStateOf(false) }
     var rowMenu by remember(startup) { mutableStateOf<JsonObject?>(null) }
+    // The section of the row held for `rowMenu`, kept apart: a sidebar update while the sheet is
+    // open makes new row objects, and grouped by tag a thread is listed in several sections.
+    var rowMenuSection by remember(startup) { mutableStateOf<String?>(null) }
     var headerMenu by remember(startup) { mutableStateOf<JsonObject?>(null) }
     var prOthers by remember(startup) { mutableStateOf<JsonObject?>(null) }
     var prMenu by remember(startup) { mutableStateOf<JsonObject?>(null) }
@@ -115,7 +118,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     var rangeMode by remember { mutableStateOf(false) }
     var moveSheet by remember(startup) { mutableStateOf(false) }
     var selectionMenu by remember(startup) { mutableStateOf(false) }
-    val visibleIds = sections.flatMap { it["rows"].objects }.map { it["id"].str }
+    val visibleIds = sections.flatMap { it["rows"].objects }.map { it["id"].str }.distinct()
     fun sectionAction(sectionId: String, action: ActionItem) {
         if (startup.readOnly || !action.enabled) return
         send("sidebar.action", mapOf("action" to action.id, "ids" to emptyList<String>(), "sectionId" to sectionId))
@@ -139,7 +142,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             for (sec in sections) {
                 val sid = sec["id"].str
                 put("section:$sid", sid)
-                for (r in sec["rows"].objects) put("row:" + r["id"].str, sid)
+                for (r in sec["rows"].objects) put(rowKey(sid, r["id"].str), sid)
             }
         }
     }
@@ -159,19 +162,27 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
         },
         cancel = { dragAt = null },
     )
-    val toggle: (String) -> Unit = { id ->
+    // Grouped by tag a thread is listed under each of its tags: a range runs over the rows as
+    // shown, from the very row last tapped (section and thread), not from a thread's first copy.
+    val visibleRows = sections.flatMap { sec -> sec["rows"].objects.map { rowKey(sec["id"].str, it["id"].str) } }
+    var anchorRow by remember { mutableStateOf<String?>(null) }
+    val toggle: (String, String) -> Unit = { sid, id ->
+        val here = rowKey(sid, id)
         if (rangeMode && selection.isNotEmpty()) {
-            val a = visibleIds.indexOf(selection.last()); val b = visibleIds.indexOf(id)
-            if (a >= 0 && b >= 0) select(selection + visibleIds.subList(minOf(a, b), maxOf(a, b) + 1))
+            val a = anchorRow?.let { visibleRows.indexOf(it) }?.takeIf { it >= 0 }
+                ?: visibleRows.indexOfFirst { rowKeyId(it) == selection.last() }
+            val b = visibleRows.indexOf(here)
+            if (a >= 0 && b >= 0) select(selection + visibleRows.subList(minOf(a, b), maxOf(a, b) + 1).map(::rowKeyId))
             rangeMode = false
         } else select(if (id in selection) selection - id else selection + id)
+        anchorRow = here
     }
 
     // The controller refreshes pull requests for the rows on screen (`shell.prVisible`).
     val currentSend by rememberUpdatedState(send)
     LaunchedEffect(listState, startup) {
         if (startup.readOnly) return@LaunchedEffect
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { (it.key as? String)?.removePrefix("row:")?.takeIf { _ -> (it.key as String).startsWith("row:") } } }
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { (it.key as? String)?.takeIf { k -> k.startsWith("row:") }?.let(::rowKeyId) }.distinct() }
             .distinctUntilChanged().debounce(250).collect { ids -> currentSend("shell.prVisible", mapOf("ids" to ids, "agentsVisible" to false)) }
     }
 
@@ -256,8 +267,8 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                         ThreadRow(row,
                             selected = rid in selection,
                             drag = dragHandler.takeUnless { startup.readOnly },
-                            onOpen = { if (!startup.readOnly && selection.isNotEmpty()) toggle(rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
-                            onHold = if (startup.readOnly) null else { { rowMenu = row } },
+                            onOpen = { if (!startup.readOnly && selection.isNotEmpty()) toggle(sid, rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
+                            onHold = if (startup.readOnly) null else { { rowMenu = row; rowMenuSection = sid } },
                             prAction = { action, number -> send("pr.action", mapOf("id" to rid, "action" to action, "number" to number)) },
                             prOthers = { if (!startup.readOnly) prOthers = row }, prMenu = { if (!startup.readOnly) prMenu = row },
                             settleAction = if (startup.readOnly) null else { a -> send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(rid))) })
@@ -273,7 +284,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                 items(sidebar["searchRows"].objects, key = { "row:" + it["id"].str }) { row ->
                     androidx.compose.runtime.key(startup) {
                         ThreadRow(row, onOpen = { send("sidebar.open", mapOf("id" to row["id"].str)); openThread(row["id"].str) },
-                            onHold = if (startup.readOnly) null else { { rowMenu = row } },
+                            onHold = if (startup.readOnly) null else { { rowMenu = row; rowMenuSection = null } },
                             prAction = { action, number -> send("pr.action", mapOf("id" to row["id"].str, "action" to action, "number" to number)) },
                             prOthers = { if (!startup.readOnly) prOthers = row }, prMenu = { if (!startup.readOnly) prMenu = row },
                             settleAction = if (startup.readOnly) null else { a -> send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(row["id"].str))) })
@@ -360,7 +371,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                             onToggle = { ActionItem.of(settled["toggle"])?.let { sectionAction(sid, it) } },
                             onHold = { headerMenu = JsonObject(mapOf("sectionId" to JsonPrimitive(sid), "header" to settled)) })
                     }
-                    items(rows.size, key = { "row:" + rows[it]["id"].str }) { index ->
+                    items(rows.size, key = { rowKey(sid, rows[it]["id"].str) }) { index ->
                         if (settled != null && index == settledAt && index > 0) {
                             SettledHeader(settled, !startup.readOnly,
                                 onToggle = { ActionItem.of(settled["toggle"])?.let { sectionAction(sid, it) } },
@@ -375,8 +386,8 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                             ThreadRow(row,
                                 selected = rid in selection,
                                 drag = dragHandler.takeUnless { startup.readOnly },
-                                onOpen = { if (!startup.readOnly && selection.isNotEmpty()) toggle(rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
-                                onHold = if (startup.readOnly) null else { { rowMenu = row } },
+                                onOpen = { if (!startup.readOnly && selection.isNotEmpty()) toggle(sid, rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
+                                onHold = if (startup.readOnly) null else { { rowMenu = row; rowMenuSection = sid } },
                                 prAction = { action, number -> send("pr.action", mapOf("id" to rid, "action" to action, "number" to number)) },
                                 prOthers = { if (!startup.readOnly) prOthers = row }, prMenu = { if (!startup.readOnly) prMenu = row },
                             settleAction = if (startup.readOnly) null else { a -> send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(row["id"].str))) })
@@ -478,7 +489,13 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             .takeIf { row["id"].str in visibleIds }
         ActionSheet(title, ActionItem.list(row["actions"]) + listOfNotNull(selectThread), { rowMenu = null }) { a ->
             when (a.id) {
-                "local.selectThread" -> toggle(row["id"].str)
+                "local.selectThread" -> {
+                    val id = row["id"].str
+                    // The section of the row held (kept at the hold), else the thread's first.
+                    val sid = rowMenuSection?.takeIf { held -> sections.any { it["id"].str == held } }
+                        ?: sections.firstOrNull { sec -> sec["rows"].objects.any { it["id"].str == id } }?.get("id").text.orEmpty()
+                    toggle(sid, id)
+                }
                 "copyId" -> clipboard.setText(AnnotatedString(row["copyId"].text ?: row["id"].str))
                 else -> send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(row["id"].str)))
             }
@@ -596,6 +613,12 @@ private fun SectionHeader(header: JsonObject?, collapsed: Boolean, outlined: Boo
             horizontalArrangement = Arrangement.spacedBy(metrics.xs),
         ) {
             ProjectIcon(header["projectIcon"], 20.dp, send)
+            // Grouped by tag: the tag's colour, its description read out with the heading.
+            parseColor(header["tag"]["color"].text)?.let { tint ->
+                val description = header["tag"]["description"].text.orEmpty()
+                Spacer(Modifier.size(metrics.s).background(tint, CircleShape)
+                    .semantics { if (description.isNotEmpty()) contentDescription = description })
+            }
             T(header["label"].str, type.ui.copy(fontStyle = if (header["temporary"].flag()) FontStyle.Italic else FontStyle.Normal),
                 c.muted, maxLines = 1, modifier = Modifier.weight(1f))
             val machine = listOfNotNull(header["machine"].text, header["connection"].text).joinToString(" · ")
@@ -674,7 +697,7 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
 
     val detail = row["detail"].text
     val schedule = row["schedule"].text
-    val hasMeta = line2 != null || detail != null || schedule != null || row["badge"].obj() != null || hasMark || unseen || row["readOnly"].flag()
+    val hasMeta = line2 != null || detail != null || schedule != null || row["badge"].obj() != null || hasMark || unseen || row["readOnly"].flag() || row["tags"].list.isNotEmpty()
     val rowHeight = if (hasMeta) metrics.twoLine else metrics.oneLine
     Row(
         m.tapAndHold(onOpen, onHold)
@@ -755,6 +778,14 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
                             DesignIcon("lock", c.muted, Modifier.padding(start = metrics.xs).semantics { contentDescription = "Read-only" })
                         }
                         badge?.let { Spacer(Modifier.width(metrics.xs)); PrBadge(it, prAction, prOthers, prMenu) }
+                    }
+                    // The thread's tags: dots of their colours, named for the screen reader.
+                    val tags = row["tags"].objects
+                    if (tags.isNotEmpty()) Row(
+                        Modifier.semantics { contentDescription = "Tags: " + tags.joinToString(", ") { it["name"].str } },
+                        horizontalArrangement = Arrangement.spacedBy(metrics.hair), verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        for (t in tags.take(6)) parseColor(t["color"].text)?.let { Spacer(Modifier.size(metrics.unreadDot).background(it, CircleShape)) }
                     }
                     val workers = line2?.get("workers").int ?: 0
                     if (workers > 0) Row(horizontalArrangement = Arrangement.spacedBy(metrics.xs), verticalAlignment = Alignment.CenterVertically) {
@@ -1017,3 +1048,12 @@ private fun ConversationMatch(row: JsonObject, open: () -> Unit) {
 internal fun DesktopThreadRow(row: JsonObject, pick: () -> Unit) {
     ThreadRow(row, onOpen = pick, onHold = null, prAction = { _, _ -> pick() }, prOthers = pick, prMenu = pick)
 }
+
+/**
+ * A sidebar row's lazy-list key. Grouped by tag, one thread is listed under each of its tags, so
+ * a row is keyed by its section as well as its thread (Compose refuses a key used twice).
+ */
+internal fun rowKey(section: String, id: String): String = "row:$section\u001f$id"
+
+/** The thread id in a row key ([rowKey], or a search row's `row:<id>`). */
+internal fun rowKeyId(key: String): String = key.removePrefix("row:").substringAfter('\u001f')

@@ -69,6 +69,14 @@ pub mod hub_names {
     pub const VIEW_SET_MANY: &str = "hub/view/setMany";
     /// View preferences changed (another window, or a timed mute the hub cleared).
     pub const VIEW_CHANGED: &str = "hub/view/changed";
+    /// The user's thread tags: one list for the hub (`hird_hub::protocol::names::TAGS_*`).
+    pub const TAGS_GET: &str = "hub/tags/get";
+    /// Add a tag or change one.
+    pub const TAGS_PUT: &str = "hub/tags/put";
+    /// Delete a tag (every thread loses it).
+    pub const TAGS_DELETE: &str = "hub/tags/delete";
+    /// The tag list changed.
+    pub const TAGS_CHANGED: &str = "hub/tags/changed";
     /// Which threads this window shows (D114): the hub marks a thread unseen when its turn
     /// ends and no window shows it.
     pub const VIEW_SHOWING: &str = "hub/view/showing";
@@ -143,6 +151,10 @@ enum Call {
     Hello,
     View,
     KeepOrphans,
+    /// `hub/tags/get`.
+    Tags,
+    /// `hub/tags/put` or `hub/tags/delete`: what the user was doing, for the error.
+    TagChange(&'static str),
     Targets,
     Providers(TargetId),
     Sync { target: TargetId, connected: bool, live: BTreeSet<ThreadId> },
@@ -1870,6 +1882,7 @@ impl Client {
                 self.request(hub_names::SETTINGS_GET, json!({}), Call::HubSettings);
                 let known = self.view_revision.clone().map_or_else(|| json!({}), |r| json!({ "revision": r }));
                 self.request(hub_names::VIEW_GET, known, Call::View);
+                self.request(hub_names::TAGS_GET, json!({}), Call::Tags);
                 if self.request_feed {
                     self.request(attach::names::NOTIFICATIONS_SUBSCRIBE, json!({}), Call::RequestFeed);
                 }
@@ -1962,6 +1975,13 @@ impl Client {
                 self.state.skills.insert(key, state);
             }
             Call::Explain(key, item, request) => self.finish_explanation(key, item, request, result.get("text").and_then(Value::as_str)),
+            Call::Tags => {
+                if let Some(tags) = crate::tags::parse_list(&result) {
+                    self.state.tags = tags;
+                }
+            }
+            // `hub/tags/changed` brings the new list to every window, this one included.
+            Call::TagChange(_) => {}
             Call::View if result.get("unchanged").and_then(Value::as_bool) == Some(true) => {}
             Call::View | Call::KeepOrphans => {
                 self.state.apply_view(&result);
@@ -2636,6 +2656,20 @@ impl Client {
         match call {
             Call::TargetBrowser(c) => self.on_target_browser_error(c, error),
             Call::Advisory => {}
+            Call::Tags => {}
+            Call::TagChange(what) => {
+                // Lost on the way (the connection dropped): the hub may have made the change.
+                let message = if error.code == ErrorCode::OutcomeUnknown {
+                    format!("Could not confirm whether HIRD could {what}: {}", error.message)
+                } else {
+                    format!("Could not {what}: {}", error.message)
+                };
+                self.error(None, message);
+                // What this window showed at once is not what the hub keeps: read both again.
+                self.view_revision = None;
+                self.request(hub_names::TAGS_GET, json!({}), Call::Tags);
+                self.request(hub_names::VIEW_GET, json!({}), Call::View);
+            }
             Call::IndexGet(key) => self.resync_target(&key.target),
             Call::WakeStop(key) => {
                 let message = if error.code == ErrorCode::OutcomeUnknown {
@@ -3345,6 +3379,11 @@ impl Client {
                     self.routed(&t, m::PROJECT_LIST, json!({}), Call::Projects(t.clone()));
                 }
             }
+            hub_names::TAGS_CHANGED => {
+                if let Some(tags) = crate::tags::parse_list(&params) {
+                    self.state.tags = tags;
+                }
+            }
             hub_names::VIEW_CHANGED => {
                 self.view_revision = None;
                 self.state.apply_view(&params);
@@ -3947,6 +3986,11 @@ impl Client {
         if self.state.view.get(key).is_some_and(|v| *v != crate::state::ViewPref::default()) {
             let all_off = crate::state::ViewPatch { pinned: Some(false), settled: Some(false), muted: Some(false), muted_until: Some(None), dismissed: Some(false), unseen: Some(false) };
             self.set_view(key, all_off);
+        }
+        // Its tags go too (they are not in `ViewPatch`): otherwise the hub keeps the entry, keeps
+        // asking the target to keep the thread, and counts it among each tag's threads.
+        if self.state.view.get(key).is_some_and(|v| !v.tags.is_empty()) {
+            self.set_thread_tags(key, Vec::new());
         }
         self.state.view.remove(key);
         self.view_revision = None;
@@ -5153,6 +5197,57 @@ impl Client {
     /// Pin or unpin a thread (a view preference kept by the hub).
     pub fn set_pinned(&mut self, key: &ThreadKey, pinned: bool) {
         self.set_view(key, crate::state::ViewPatch { pinned: Some(pinned), ..Default::default() });
+    }
+
+    /// Add a tag to the hub's one list, or change one (`hub/tags/put`). `id` is `None` for a new
+    /// tag; its id is made here. The list arrives back as `hub/tags/changed`; the tag is shown
+    /// at once.
+    pub fn put_tag(&mut self, id: Option<&str>, name: &str, color: &str, description: &str) -> String {
+        let id = match id {
+            Some(id) => id.to_owned(),
+            None => {
+                let op = self.op_id();
+                crate::tags::new_id(op.as_str())
+            }
+        };
+        let tag = crate::tags::Tag {
+            id: id.clone(),
+            name: name.trim().to_owned(),
+            color: color.trim().to_ascii_lowercase(),
+            description: description.trim().to_owned(),
+        };
+        let what = match self.state.tags.iter_mut().find(|t| t.id == id) {
+            Some(t) => {
+                *t = tag.clone();
+                "save the tag"
+            }
+            None => {
+                self.state.tags.push(tag.clone());
+                "add the tag"
+            }
+        };
+        self.request(hub_names::TAGS_PUT, json!({ "tag": tag }), Call::TagChange(what));
+        id
+    }
+
+    /// Delete a tag (`hub/tags/delete`): every thread loses it.
+    pub fn delete_tag(&mut self, id: &str) {
+        self.state.tags.retain(|t| t.id != id);
+        let keys: Vec<ThreadKey> = self.state.view.iter().filter(|(_, v)| v.tags.iter().any(|t| t == id)).map(|(k, _)| k.clone()).collect();
+        for k in keys {
+            if let Some(v) = self.state.view.get_mut(&k) {
+                v.tags.retain(|t| t != id);
+            }
+        }
+        self.request(hub_names::TAGS_DELETE, json!({ "id": id }), Call::TagChange("delete the tag"));
+    }
+
+    /// Set a thread's tags, all of them (`hub/view/set` with `tags`).
+    pub fn set_thread_tags(&mut self, key: &ThreadKey, tags: Vec<String>) {
+        self.view_revision = None;
+        let params = json!({ "target": key.target, "threadId": key.thread, "tags": &tags });
+        self.state.view.entry(key.clone()).or_default().tags = tags;
+        self.request(hub_names::VIEW_SET, params, Call::TagChange("tag the thread"));
     }
 
     /// Hide (or show again) a discovered thread in the window only.

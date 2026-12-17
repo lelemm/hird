@@ -221,6 +221,8 @@ struct Inner {
     counter: u64,
     /// The draft store: drafts by key, and blobs (`DraftBlob`) by id.
     drafts: std::collections::BTreeMap<String, Value>,
+    /// The hub's one tag list (`hub/tags/*`).
+    tags: Vec<crate::tags::Tag>,
     blobs: std::collections::BTreeMap<String, Value>,
     /// Pull requests created in the demo (D120), by thread.
     created: Vec<(ThreadKey, hird_protocol::PrSummary)>,
@@ -301,7 +303,7 @@ impl DemoHub {
             Scenario::Fresh => Fleet::fresh(now),
             Scenario::ToolShowcase => Fleet::tool_showcase(now),
         };
-        Self { inner: Rc::new(RefCell::new(Inner { explanations: Default::default(), catalog_fixture: None, hello_fixture: None, always: true, auto_settle_on_pr_merge: false, notifications: Default::default(), feed: None, feed_seen: Default::default(), tunnels: Default::default(), next_tunnel: 10_000, fleet, ready: VecDeque::new(), scheduled: VecDeque::new(), counter: 0, drafts: Default::default(), blobs: Default::default(), created: Vec::new(), distros: Ok(demo_distros()), no_rate_limits: false, older_pages: VecDeque::new(), log: VecDeque::new(), lose_next: false, terminals: terminal::Terminals::default(), voices: voice::Voices::default(), target_browser: Default::default() })) }
+        Self { inner: Rc::new(RefCell::new(Inner { explanations: Default::default(), catalog_fixture: None, hello_fixture: None, always: true, auto_settle_on_pr_merge: false, notifications: Default::default(), feed: None, feed_seen: Default::default(), tunnels: Default::default(), next_tunnel: 10_000, fleet, ready: VecDeque::new(), scheduled: VecDeque::new(), counter: 0, drafts: Default::default(), tags: Vec::new(), blobs: Default::default(), created: Vec::new(), distros: Ok(demo_distros()), no_rate_limits: false, older_pages: VecDeque::new(), log: VecDeque::new(), lose_next: false, terminals: terminal::Terminals::default(), voices: voice::Voices::default(), target_browser: Default::default() })) }
     }
 
     /// Seed the editable catalogue used by Settings review scenes.
@@ -795,7 +797,7 @@ impl Inner {
                         json!({
                             "target": k.target, "threadId": k.thread, "pinned": v.pinned, "settled": v.settled, "muted": v.muted,
                             "mutedUntil": v.muted_until.map(crate::time::format_rfc3339), "dismissed": v.dismissed,
-                            "unseen": v.unseen, "finishNotice": v.finish_notice,
+                            "unseen": v.unseen, "finishNotice": v.finish_notice, "tags": v.tags,
                         })
                     })
                     .collect();
@@ -810,6 +812,31 @@ impl Inner {
                     self.set_view(&e);
                 }
                 self.ready.push_back(result(id, json!({ "views": [] })));
+            }
+            crate::client::hub_names::TAGS_GET => {
+                self.ready.push_back(result(id, json!({ "tags": self.tags })));
+            }
+            crate::client::hub_names::TAGS_PUT => {
+                match serde_json::from_value::<crate::tags::Tag>(params["tag"].clone()) {
+                    Ok(tag) => {
+                        match self.tags.iter_mut().find(|t| t.id == tag.id) {
+                            Some(t) => *t = tag.clone(),
+                            None => self.tags.push(tag.clone()),
+                        }
+                        self.ready.push_back(result(id, json!({ "tag": tag })));
+                        self.ready.push_back(Message::notification(crate::client::hub_names::TAGS_CHANGED, json!({ "tags": self.tags })));
+                    }
+                    Err(e) => self.ready.push_back(error(id, ErrorCode::InvalidParams, &e.to_string())),
+                }
+            }
+            crate::client::hub_names::TAGS_DELETE => {
+                let tag = params["id"].as_str().unwrap_or_default().to_owned();
+                self.tags.retain(|t| t.id != tag);
+                for v in self.fleet.view.values_mut() {
+                    v.tags.retain(|t| *t != tag);
+                }
+                self.ready.push_back(result(id, json!({})));
+                self.ready.push_back(Message::notification(crate::client::hub_names::TAGS_CHANGED, json!({ "tags": self.tags })));
             }
             "hub/notifications/visible" | crate::client::hub_names::VIEW_SHOWING => self.ready.push_back(result(id, json!({}))),
             // The demo sends every event to every client, so nothing is missed in the background.
@@ -1001,6 +1028,9 @@ impl Inner {
             }
             if let Some(n) = params.get("finishNotice") {
                 v.finish_notice = n.as_str().map(hird_protocol::attach::FinishNotice::from);
+            }
+            if let Some(tags) = params.get("tags").and_then(Value::as_array) {
+                v.tags = tags.iter().filter_map(Value::as_str).map(str::to_owned).collect();
             }
         }
     }

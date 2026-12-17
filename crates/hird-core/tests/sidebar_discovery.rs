@@ -111,6 +111,7 @@ fn a_discovered_thread_needing_the_user_is_visible_under_every_fold_and_grouping
                     machine,
                     project,
                     worktree,
+                    tag: false,
                     show_dismissed: false,
                     show_older: false,
                 };

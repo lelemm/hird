@@ -260,6 +260,35 @@ Muting is about the user's attention, not the agent's behaviour: nothing about t
 changes for the agents that work with it. Archive uses the harness's own archive where it has
 one, and asks for confirmation first (D111).
 
+### Tags
+
+**Proposed** ([thread-tags](decisions/thread-tags.md)). Tags are the user's own labels for
+threads. Each has a **name** (unique, ignoring case, at most 40 characters), a **colour**
+(`#rrggbb`; the editor offers twelve swatches) and a **description** (what the tag is for, at
+most 500 characters). There is **one list of tags for the whole hub** — not per machine,
+target or project — so a tag means the same on every thread, whatever harness or machine runs
+it. Like pin and mute, tags are **host preferences** (D92): the hub keeps the list and each
+thread's tags in its durable store (`hub/tags/get|put|delete`, `hub/tags/changed`; a thread's
+tags are the `tags` of its `hub/view/*` entry), the daemon never hears of them, and Clear cache
+does not touch them. A tagged thread counts as kept (`thread/keep`), so discovery caps never cut
+it.
+
+- **Finding tags:** both the dialog and Settings → Tags have a **Filter**: the Commander's fuzzy
+  match over names and descriptions (a name match counts double), best first; empty, the list's
+  own order.
+- **Making tags:** Settings → **Tags**: New tag…, Edit, Delete. Deleting a tag asks a second time,
+  saying how many threads wear it; every thread loses it.
+- **Tagging threads:** the thread menu's **Tags…**, or **Tag selected (n)…** for a selection,
+  opens a dialog on its Filter, with the tags it shows as a checklist (each with its colour),
+  **Save**, **Manage tags…** and Cancel. It is driven from the keyboard without leaving the
+  filter: type to narrow, ↑ ↓ move the cursor, **Space** ticks the row under it (with no cursor
+  Space types), **Enter** saves. For several threads a box starts ticked when all of them wear the
+  tag; only the boxes the user changes are applied, so other tags stay as they were on each
+  thread. On Android the filter narrows the boxes as it is typed.
+- **Seeing them:** a row shows its tags as small dots of their colours at the end of its second
+  line (the names on hover; read out on Android). Grouping by tag ([below](#sidebar-grouping))
+  lists a section per tag.
+
 ### Unseen: a turn that finished while nobody looked
 
 **Decided (D114).** When a thread's turn ends — its state moves from running, needs you, or
@@ -955,7 +984,7 @@ turns are indexed live and stay within that slack.
 ## Sidebar grouping
 
 Three levels — project, machine (origin), worktree — each independently switchable at any
-time, always in that order: **Project › Machine › Worktree** (cross-machine-projects; the
+time, always in that order (or Tag on its own, below): **Project › Machine › Worktree** (cross-machine-projects; the
 order is fixed). A project is every registration that shares a P481 repository identity
 (normalised effective fetch `origin` plus the folder relative to the checkout root), on
 whichever machines; a registration without a known identity is a project of its own, and
@@ -1010,6 +1039,12 @@ api
   Remembered folds from the old order are not migrated.
 - Android, Schedules and the Commander use the same groups (`hird-core`); Android lists them
   without the headings, a project's sections together. Desktops stay grouped by machine.
+
+**Tag** is a fourth choice of the Group menu, and it stands alone: ticking it unticks machine,
+project and worktree, and ticking any of those unticks it. Grouped by tag, the list has one
+section per tag, in the order of the tag list (a dot of the tag's colour before its name, its
+description on hover), then **No tag**. A thread with several tags is listed under each of
+them; Pinned, Muted, Settled and Archived keep their own sections as with every grouping.
 
 Within any group, threads sort by last activity, which is also the age shown on the row. Last
 activity is a turn starting or ending, a rename, and — so a long turn does not show the age of

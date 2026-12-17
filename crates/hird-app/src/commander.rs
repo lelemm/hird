@@ -217,10 +217,9 @@ pub(crate) fn sidebar_order(app: &HirdApp) -> Vec<hird_core::ThreadKey> {
         return order;
     }
     let map = hird_core::attention::AttentionMap::compute(&app.client.state);
-    crate::sidebar::window_sections(app, &map, app.now())
+    hird_core::bulk::listed_once(crate::sidebar::window_sections(app, &map, app.now())
         .into_iter()
-        .flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| crate::sidebar::settled_visible(app, &s, &app.ui.search))).map(|r| r.key.clone()).collect::<Vec<_>>())
-        .collect()
+        .flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| crate::sidebar::settled_visible(app, &s, &app.ui.search))).map(|r| r.key.clone()).collect::<Vec<_>>()))
 }
 
 /// The keyboard, once per frame, before anything is drawn: takes the shortcuts' keys (no
@@ -433,7 +432,43 @@ pub(crate) fn run(app: &mut HirdApp, ctx: &egui::Context, cmd: Cmd, card: Option
         }
         Cmd::NextThread | Cmd::PrevThread => {
             let delta = if cmd == Cmd::NextThread { 1 } else { -1 };
-            if let Some(k) = cmds::step_in_list(&sidebar_order(app), thread.as_ref(), delta) {
+            // From the very row last clicked or moved to: grouped by tag, the open thread may
+            // be listed under several tags, and the next row is the one after that row.
+            let from_row = (app.ui.list_sel.is_empty() && crate::view_controller::sidebar_view::search_order(app).is_none())
+                .then(|| thread.as_ref().and_then(|t| app.ui.list_sel.head_row(&app.ui.list_order, t)))
+                .flatten();
+            if let (Some(_), Some(current)) = (from_row, thread.as_ref()) {
+                // The rows as they are now (the list may not have been drawn since: folded,
+                // or between frames); the head follows its row to its new place.
+                let map = hird_core::attention::AttentionMap::compute(&app.client.state);
+                let secs = crate::sidebar::window_sections(app, &map, app.now());
+                let (rows, sections) = crate::sidebar::list_rows(app, &secs);
+                crate::sidebar::set_list_order(app, rows, sections);
+                let order = std::mem::take(&mut app.ui.list_order);
+                match app.ui.list_sel.head_row(&order, current) {
+                    Some(at) => {
+                        let mut i = at;
+                        let next = loop {
+                            let Some(j) = i.checked_add_signed(delta).filter(|j| *j < order.len()) else { break None };
+                            if order[j] != *current { break Some(j) }
+                            i = j;
+                        };
+                        if let Some(j) = next {
+                            // A plain click on that row (nothing is selected): it becomes where
+                            // the next step starts.
+                            app.ui.list_sel.click_at(&order, j, hird_core::bulk::Click::Plain, None);
+                            actions.push(Action::Open(order[j].clone()));
+                        }
+                        app.ui.list_order = order;
+                    }
+                    None => {
+                        app.ui.list_order = order;
+                        if let Some(k) = cmds::step_in_list(&sidebar_order(app), thread.as_ref(), delta) {
+                            actions.push(Action::Open(k));
+                        }
+                    }
+                }
+            } else if let Some(k) = cmds::step_in_list(&sidebar_order(app), thread.as_ref(), delta) {
                 actions.push(Action::Open(k));
             }
         }
@@ -776,12 +811,7 @@ pub(crate) fn run_step(app: &mut HirdApp, cmd: Cmd, value: StepValue, actions: &
             }
         }
         StepValue::Grouping(f) => {
-            let g = &mut app.ui.grouping;
-            match f {
-                cmds::GroupField::Machine => g.machine = !g.machine,
-                cmds::GroupField::Project => g.project = !g.project,
-                cmds::GroupField::Worktree => g.worktree = !g.worktree,
-            }
+            app.ui.grouping.toggle(f.level());
         }
         StepValue::Theme(t) => actions.push(Action::Theme(t)),
         StepValue::Retry(t) => actions.push(Action::Retry(t)),

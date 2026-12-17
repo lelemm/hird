@@ -357,7 +357,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(Cmd::ToggleSidebar, "toggle-sidebar", "Toggle the sidebar", "Collapse the sidebar to the strip and back.", &["collapse", "expand", "strip"], G::View, &["Ctrl+B"]),
     def(Cmd::CycleFullscreenTabs, "cycle-fullscreen-tabs", "Cycle full-screen tabs", "Step through Chat and full-screen tabs. Release the shortcut modifier to switch.", &["switch", "browser", "file", "terminal"], G::View, &["Ctrl+Tab"]),
     def(Cmd::Dock, "dock", "Dock / undock the agents panel", "Dock the agents panel beside the thread, or float it.", &["panel", "pill"], G::View, &["Ctrl+Shift+B"]),
-    step(def(Cmd::Grouping, "grouping", "Grouping: machine / project / worktree…", "Toggle each grouping of the sidebar.", &["group by", "sections"], G::View, &[]), StepKind::Grouping),
+    step(def(Cmd::Grouping, "grouping", "Grouping: machine / project / worktree / tag…", "Toggle each grouping of the sidebar.", &["group by", "sections"], G::View, &[]), StepKind::Grouping),
     step(def(Cmd::DiscoveredSessions, "discovered-sessions", "Show or hide discovered sessions…", "Choose which sidebar section shows its discovered sessions.", &["discovery", "external sessions", "show discovered", "hide discovered"], G::View, &[]), StepKind::DiscoveredSessions),
     step(def(Cmd::Order, "order", "Order: last message / A → Z / Z → A…", "How threads are ordered in each group.", &["sort", "ordering"], G::View, &[]), StepKind::Order),
     def(Cmd::UnseenFirst, "unseen-first", "Keep unseen at the top", "Unseen finished threads stay at the top of their group.", &["ordering", "sort"], G::View, &[]),
@@ -914,6 +914,20 @@ pub enum GroupField {
     Project,
     /// By worktree.
     Worktree,
+    /// By tag (alone: turning it on turns the others off).
+    Tag,
+}
+
+impl GroupField {
+    /// The sidebar's grouping level.
+    pub fn level(self) -> crate::sidebar::Level {
+        match self {
+            Self::Machine => crate::sidebar::Level::Machine,
+            Self::Project => crate::sidebar::Level::Project,
+            Self::Worktree => crate::sidebar::Level::Worktree,
+            Self::Tag => crate::sidebar::Level::Tag,
+        }
+    }
 }
 
 /// What a step's row chooses.
@@ -1136,6 +1150,7 @@ pub fn step_items(kind: StepKind, ctx: &Ctx<'_>, history: &[(isize, String, Opti
             ("Project", GroupField::Project, ctx.grouping.project),
             ("Machine", GroupField::Machine, ctx.grouping.machine),
             ("Worktree", GroupField::Worktree, ctx.grouping.worktree),
+            ("Tag", GroupField::Tag, ctx.grouping.tag),
         ]
         .into_iter()
         .map(|(l, f, on)| item(l, Some(if on { "on · select to turn off".into() } else { "off · select to turn on".into() }), StepValue::Grouping(f), on))

@@ -36,6 +36,8 @@ pub enum Page {
     Providers,
     /// The installation-owned skill catalog.
     Skills,
+    /// The user's thread tags: one list for the hub (name, colour, description).
+    Tags,
     /// Appearance.
     Appearance,
     /// Window: the tray and the renderer (D127, D128).
@@ -59,7 +61,7 @@ pub enum Page {
 
 impl Page {
     /// Every page, in navigation order.
-    pub const ALL: [Page; 15] = [Page::Targets, Page::Browsers, Page::Projects, Page::Providers, Page::Skills, Page::Approvals, Page::Appearance, Page::Window, Page::Android, Page::Keyboard, Page::Terminal, Page::Notifications, Page::Hubs, Page::Advanced, Page::About];
+    pub const ALL: [Page; 16] = [Page::Targets, Page::Browsers, Page::Projects, Page::Providers, Page::Skills, Page::Tags, Page::Approvals, Page::Appearance, Page::Window, Page::Android, Page::Keyboard, Page::Terminal, Page::Notifications, Page::Hubs, Page::Advanced, Page::About];
 
     /// The navigation label.
     pub fn label(self) -> &'static str {
@@ -69,6 +71,7 @@ impl Page {
             Page::Projects => "Projects",
             Page::Providers => "Providers",
             Page::Skills => "Skills",
+            Page::Tags => "Tags",
             Page::Appearance => "Appearance",
             Page::Window => "Window",
             Page::Android => "Android",

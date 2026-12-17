@@ -741,9 +741,8 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
     let cache_version = if secs_ptr == fresh_ptr { layout_version } else { 0 };
     // The multi-selection (D138) keeps only rows still listed, in the order they are shown.
     if !crate::sidebar_cache::list_order_matches(app, secs_ptr, cache_version) {
-        let order: Vec<hird_core::ThreadKey> = secs.iter().flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| settled_visible(app, s, &app.ui.search))).map(|r| r.key.clone())).collect();
-        app.ui.list_sel.retain_listed(&order);
-        app.ui.list_order = order;
+        let (order, sections) = list_rows(app, &secs);
+        set_list_order(app, order, sections);
         crate::sidebar_cache::remember_list_order(app, secs_ptr, cache_version);
     } else if !app.ui.list_sel.is_empty() {
         let order = std::mem::take(&mut app.ui.list_order);
@@ -1704,9 +1703,11 @@ fn header(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, rect: Rect, actions
     // The project's icon leads its own heading; a machine or worktree under it does not repeat it.
     let under_project = app.ui.grouping.project && head_depth(app, s) > 0;
     let icon_project = if under_project || matches!(s.kind, SectionKind::Machine(_)) { None } else { h.icon.as_deref().or(h.project.as_deref()) };
+    // Grouped by tag: the tag's colour where a project's icon would be, its description on hover.
+    let tag = h.tag.as_deref().and_then(|id| app.client.state.tag(id)).map(|t| (t.rgb(), t.description.clone()));
     let g = ux_side::GroupHead {
         name,
-        project_icon: icon_project.is_some(),
+        project_icon: icon_project.is_some() || tag.is_some(),
         count: view.count,
         toggles: view.toggles,
         expanded: !view.folded,
@@ -1737,6 +1738,15 @@ fn header(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, rect: Rect, actions
         let a = ux::anatomy(rect, false, 0);
         let icon = Rect::from_min_size(egui::pos2(a.text_x, rect.center().y - 8.0), egui::Vec2::splat(16.0));
         crate::project_icons::paint_project(ui, app, icon, &project.id, &project.name);
+    }
+    // Grouped by tag: the tag's colour where a project's icon would be; its description on hover.
+    if let Some(([r, g, b], description)) = &tag {
+        let a = ux::anatomy(rect, false, 0);
+        let centre = egui::pos2(a.text_x + 8.0, rect.center().y);
+        ui.painter().circle_filled(centre, 5.0, egui::Color32::from_rgb(*r, *g, *b));
+        if !description.is_empty() {
+            let _ = resp.clone().on_hover_text(description.as_str());
+        }
     }
     // Its Retry (an offline machine's group): the word's hit, as the state sheet records it.
     if let Some(r) = painted.retry {
@@ -2155,6 +2165,29 @@ fn list_keys(ctx: &egui::Context, app: &mut HirdApp, order: &[hird_core::ThreadK
 }
 
 
+/// Every row as shown, with its section: grouped by tag a thread is listed under each of its
+/// tags, and a range runs over the rows between the two clicked, not from a thread's first copy.
+pub(crate) fn list_rows(app: &HirdApp, secs: &[Section]) -> (Vec<hird_core::ThreadKey>, Vec<String>) {
+    secs.iter()
+        .flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| settled_visible(app, s, &app.ui.search))).map(|r| (r.key.clone(), s.id.clone())))
+        .unzip()
+}
+
+/// The rows as shown now: the selection's anchor and head follow their rows (section and
+/// thread) to where they are in the new order, and what is no longer listed leaves it.
+pub(crate) fn set_list_order(app: &mut HirdApp, order: Vec<hird_core::ThreadKey>, sections: Vec<String>) {
+    let old_order = std::mem::take(&mut app.ui.list_order);
+    let old_sections = std::mem::take(&mut app.ui.list_order_sections);
+    if !app.ui.list_sel.is_empty() || !old_order.is_empty() {
+        let now: std::collections::HashMap<(&str, &hird_core::ThreadKey), usize> = sections.iter().zip(&order)
+            .enumerate().map(|(i, (s, k))| ((s.as_str(), k), i)).collect();
+        app.ui.list_sel.rows_moved(|i| now.get(&(old_sections.get(i)?.as_str(), old_order.get(i)?)).copied());
+    }
+    app.ui.list_sel.retain_listed(&order);
+    app.ui.list_order = order;
+    app.ui.list_order_sections = sections;
+}
+
 /// Does what a thread-menu entry says.
 pub(crate) fn run_menu_action(app: &mut HirdApp, ctx: &egui::Context, key: &hird_core::ThreadKey, action: MenuAction, actions: &mut Vec<Action>) {
     let k = key.clone();
@@ -2173,6 +2206,7 @@ pub(crate) fn run_menu_action(app: &mut HirdApp, ctx: &egui::Context, key: &hird
         MenuAction::Unsettle => actions.push(Action::SetSettled(k, false)),
         MenuAction::Pin => actions.push(Action::SetPinned(k, true)),
         MenuAction::Unpin => actions.push(Action::SetPinned(k, false)),
+        MenuAction::Tags => actions.push(Action::OpenTags(vec![k])),
         MenuAction::Mute => actions.push(Action::OpenMute(k, false)),
         MenuAction::ChangeMute => actions.push(Action::OpenMute(k, true)),
         MenuAction::Unmute => actions.push(Action::SetMuted(k, false)),
@@ -2251,6 +2285,7 @@ pub(crate) fn thread_row(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, row:
     if let Some(location) = hird_core::sidebar::history_location(&app.client.state, &row.key, s) {
         resp.clone().on_hover_text(location);
     }
+    tag_dots(ui, app, &row.key, rect, &resp);
     mark_tip(ui, &app.client.state, &row.key, &row.display, painted.lead);
     let key = row.key.clone();
     if app.startup_stale() {
@@ -2292,7 +2327,12 @@ pub(crate) fn thread_row(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, row:
             hird_core::bulk::Click::Plain
         };
         let order = std::mem::take(&mut app.ui.list_order);
-        let open = app.ui.list_sel.click(&order, &row.key, click, selected);
+        // This very row: grouped by tag the thread may be listed in other sections too.
+        let at = order.iter().zip(&app.ui.list_order_sections).position(|(k, sid)| *k == row.key && *sid == s.id);
+        let open = match at {
+            Some(at) => app.ui.list_sel.click_at(&order, at, click, selected),
+            None => app.ui.list_sel.click(&order, &row.key, click, selected),
+        };
         app.ui.list_order = order;
         app.ui.list_focus = true;
         if open {
@@ -2305,6 +2345,32 @@ pub(crate) fn thread_row(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, row:
         selection_menu(ui, app, &key, &resp, now, actions);
     } else {
         row_menu(ui, app, &key, &resp, now, "sidebar.thread", "side", actions);
+    }
+}
+
+/// A thread's tags as small dots of their colours at the right end of its second line (the
+/// first line's right end has its age), their names on hover.
+fn tag_dots(ui: &egui::Ui, app: &HirdApp, key: &ThreadKey, rect: Rect, resp: &egui::Response) {
+    const MAX: usize = 6;
+    if rect.height() <= ROW + 1.0 {
+        return;
+    }
+    let tags = app.client.state.thread_tags(key);
+    if tags.is_empty() {
+        return;
+    }
+    let y = rect.top() + ROW + (rect.height() - ROW) / 2.0;
+    let mut x = rect.right() - row::ICON_HIT / 2.0;
+    let left = x;
+    for t in tags.iter().take(MAX) {
+        let [r, g, b] = t.rgb();
+        ui.painter().circle_filled(pos2(x, y), 3.5, egui::Color32::from_rgb(r, g, b));
+        x -= 10.0;
+    }
+    let area = Rect::from_min_max(pos2(x + 5.0, y - 6.0), pos2(left + 5.0, y + 6.0));
+    if ui.rect_contains_pointer(area) {
+        let names: Vec<&str> = tags.iter().map(|t| t.name.as_str()).collect();
+        resp.show_tooltip_text(names.join(" · "));
     }
 }
 
@@ -2403,6 +2469,7 @@ fn selection_menu(ui: &egui::Ui, app: &mut HirdApp, key: &hird_core::ThreadKey, 
     if any_muted {
         items.push((MenuRow::new("Unmute selected").id("bulk.unmute"), Action::UnmuteMany(keys.clone())));
     }
+    items.push((MenuRow::new(format!("Tag selected ({n})…")).id("bulk.tags"), Action::OpenTags(keys.clone())));
     items.push((MenuRow::new(format!("Move selected ({n})…")).id("bulk.move"), Action::OpenMove(keys, None)));
     let mut entries: Vec<_> = items.iter().map(|(item, _)| Entry::Item(item.clone())).collect();
     entries.push(Entry::Gap);

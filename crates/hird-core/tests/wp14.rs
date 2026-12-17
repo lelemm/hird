@@ -32,13 +32,13 @@ fn the_thread_menu_has_the_owners_order() {
     let k = threads::billing();
     assert_eq!(
         labels(&thread_menu(&c.state, &k, NOW)),
-        ["Copy thread ID", "Rename", " · ", "Fork", "Move…", "Settle", "Pin", "Mute…", "Archive…", " · ", "Delete… [danger]"]
+        ["Copy thread ID", "Rename", " · ", "Fork", "Move…", "Settle", "Pin", "Tags…", "Mute…", "Archive…", " · ", "Delete… [danger]"]
     );
     // The pinned orchestrator: Unpin where Pin was; it is running, so Delete waits.
     let o = threads::orchestrator();
     assert_eq!(
         labels(&thread_menu(&c.state, &o, NOW)),
-        ["Copy thread ID", "Rename", " · ", "Fork", "Move…", "Settle", "Unpin", "Mute…", "Archive…", " · ", "Delete… [danger] [off]"]
+        ["Copy thread ID", "Rename", " · ", "Fork", "Move…", "Settle", "Unpin", "Tags…", "Mute…", "Archive…", " · ", "Delete… [danger] [off]"]
     );
     let del = thread_menu(&c.state, &o, NOW).into_iter().filter_map(|e| e.item().cloned()).find(|i| i.action == MenuAction::Delete).unwrap();
     assert_eq!(del.reason, Some("Stop the running turn first"));
@@ -51,7 +51,7 @@ fn muted_archived_and_capability_less_threads() {
     c.set_muted(&k, true);
     assert_eq!(
         labels(&thread_menu(&c.state, &k, NOW)),
-        ["Copy thread ID", "Rename", " · ", "Fork", "Move…", "Settle", "Pin", "Unmute", "Change mute…", "Archive…", " · ", "Delete… [danger]"]
+        ["Copy thread ID", "Rename", " · ", "Fork", "Move…", "Settle", "Pin", "Tags…", "Unmute", "Change mute…", "Archive…", " · ", "Delete… [danger]"]
     );
     c.archive(&k);
     assert!(!c.state.summary(&k).unwrap().archived);
@@ -171,6 +171,25 @@ fn delete_removes_the_thread_from_the_list_and_its_view_preferences() {
     assert!(!c.state.view.contains_key(&k));
     assert_ne!(c.state.selection, hird_core::state::Selection::Thread(k.clone()));
     assert!(c.errors.is_empty(), "{:?}", c.errors);
+}
+
+#[test]
+fn deleting_a_tagged_thread_takes_its_tags_off_in_the_hub_too() {
+    let (mut c, hub) = boot();
+    let k = threads::billing();
+    c.put_tag(None, "Review", "#3e63dd", "");
+    common::settle(&mut c, &hub);
+    let tag = c.state.tags[0].id.clone();
+    c.set_thread_tags(&k, vec![tag]);
+    common::settle(&mut c, &hub);
+    c.delete(&k, true);
+    common::settle(&mut c, &hub);
+    // The hub is told the thread wears nothing any more, so its entry can go.
+    let cleared = hub.requests().into_iter().any(|(_, m, p)| m == "hub/view/set"
+        && p["threadId"] == k.thread.as_str() && p["tags"] == serde_json::json!([]));
+    assert!(cleared, "tags: [] was sent for the deleted thread");
+    assert!(!c.state.view.contains_key(&k));
+    assert_eq!(hird_core::tags::uses(&c.state, &c.state.tags[0].id), 0);
 }
 
 // ── D115: narrow rows ────────────────────────────────────────────────────────────────────

@@ -503,7 +503,7 @@ impl NewWorktree {
                 Branches::Ready(r) if r.truncated => Some("Only the first branches are listed.".to_owned()),
                 _ => None,
             };
-            v.body.push(Block::List(ListView { name: BRANCHES.into(), header: "Local and remote branches".into(), action: None, items, note, query: Some(BASE.into()) }));
+            v.body.push(Block::List(ListView { name: BRANCHES.into(), header: "Local and remote branches".into(), action: None, items, note, query: Some(BASE.into()), checks: None, dots: Vec::new() }));
         }
         let from = self.base_to_send().and_then(|_| self.chosen_branch()).map(|b| b.name.clone());
         let info = match (self.existing(), from.filter(|_| self.query().is_empty())) {
