@@ -1497,7 +1497,15 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
             if top + est < view.top() - 300.0 || top > view.bottom() + 300.0 {
                 continue;
             }
-            let rect = Rect::from_min_size(pos2(x0, origin + top), vec2(width, est.max(1.0)));
+            let folded_parent = open_groups.iter().find_map(|g| {
+                (g.end == i).then(|| match &bl[g.header] {
+                    Block::Folded { first, .. } => Some(first.clone()),
+                    _ => None,
+                }).flatten()
+            });
+            let indent = if folded_parent.is_some() { hird_core::design::space::XL } else { 0.0 };
+            let block_w = (width - indent).max(1.0);
+            let rect = Rect::from_min_size(pos2(x0 + indent, origin + top), vec2(block_w, est.max(1.0)));
             // A message's own right-click menu: under its text (added first, so the text and
             // any link in it stay on top).
             let menu = match b {
@@ -1540,13 +1548,18 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
             // Ids by identity, so a streaming block's widgets (an open menu, a hovered link)
             // live on through its updates.
             let r = ui.scope_builder(UiBuilder::new().max_rect(rect).id_salt(("block", idents[i])), |ui| {
-                ui.set_width(width);
+                ui.set_width(block_w);
                 let steps = match b {
                     Block::Worked { turn, .. } => step_counts.get(turn).copied().unwrap_or_default(),
                     _ => 0,
                 };
                 render_block(ui, View { p, state: &app.client.state, attention: map, ui: &mut app.ui, md: &mut app.md, images: &mut app.images }, key, t, b, unit, now, app.zone, steps, &mut actions_local)
             });
+            if let Some(first) = folded_parent
+                && group_guide(ui, &p, r.response.rect, x0, &first)
+            {
+                app.ui.expansion.toggle_run(key, &first);
+            }
             let h = r.response.rect.height();
             if let Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Handoff { index } = b
                 && let Some(item) = t.items().get(*index)
@@ -3546,6 +3559,20 @@ fn body_guide(ui: &mut egui::Ui, p: &Palette, r: Rect, id: &hird_protocol::ItemI
     g.clicked()
 }
 
+/// The guide down an open folded run or script group, 12 left of its indented lines (and clear of
+/// their 8-point hover bleed). Clicking it collapses the group.
+fn group_guide(ui: &mut egui::Ui, p: &Palette, r: Rect, column_left: f32, id: &hird_protocol::ItemId) -> bool {
+    use hird_core::design::{line, space};
+    let x = column_left + space::XL - space::M;
+    let guide = egui::Rect::from_min_max(pos2(x - space::S, r.top()), pos2(x + space::XS, r.bottom() - 4.0));
+    let g = crate::ux::interact(ui, guide, ui.scope_id().with(("collapse-group-guide", id)), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Collapse");
+    let stroke = egui::Stroke::new(if g.hovered() { line::FOCUS } else { line::HAIRLINE }, if g.hovered() { p.text2 } else { p.border });
+    ui.painter().vline(x, (r.top() + 2.0)..=(r.bottom() - 4.0), stroke);
+    g.clicked()
+}
+
 /// One line of an open body, `h` tall (its role's line), its parts centred on it and a word
 /// space apart.
 fn body_line(ui: &mut egui::Ui, h: f32, add: impl FnOnce(&mut egui::Ui)) {
@@ -5022,5 +5049,92 @@ mod tests {
         let folded = found.get("transcript.row.~folded:c1").expect("sticky folded header").visual;
         assert!((worked.top() - view.top()).abs() < 1.5, "worked pinned at top: worked={worked:?} view={view:?}");
         assert!((folded.top() - worked.bottom()).abs() < 1.5, "only the failed line is pinned, so the folded header sits right below it: folded={folded:?} worked={worked:?}");
+    }
+
+    #[test]
+    fn open_folded_run_indents_its_lines_and_collapses_via_guide() {
+        use hird_core::design::space;
+        use hird_protocol::{Epoch, Item, ItemBody, ItemId, ItemStatus, JournalPosition, Seq, TargetId, ThreadId, ToolCallItem, ToolKind, TurnId, UserMessageItem};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let key = ThreadKey::new(TargetId::new("local"), ThreadId::new("indent-test"));
+        let mut t = Transcript::new();
+        let mut seq = 1u64;
+        let mut push = |id: &str, body: ItemBody, status: ItemStatus| {
+            t.upsert(Item {
+                id: ItemId::new(id),
+                turn_id: TurnId::new("t1"),
+                status,
+                body,
+                started_at: None,
+                completed_at: None,
+            }, seq);
+            seq += 1;
+        };
+        let make_tool = |tool: ToolKind, title: &str, input: Option<serde_json::Value>| ItemBody::ToolCall(ToolCallItem {
+            tool,
+            title: title.to_owned(),
+            active_title: Some(title.to_owned()),
+            input,
+            output: "ok".to_owned(),
+            output_truncated: false, output_bytes: None, exit_code: None, cwd: None,
+            agent_call: None, workflow: None, skill: None, images: Vec::new(), source: None,
+            duration_ms: None, name: None, holds_label: None, quiet: false,
+            output_format: None, output_redundant: false, wake_schedule_id: None,
+        });
+        push("u1", ItemBody::UserMessage(UserMessageItem {
+            parts: vec![InputPart::text("Run it")], op_id: None, sent_from: None,
+        }), ItemStatus::Completed);
+        push("s1", make_tool(ToolKind::Command, "Commit the merge", Some(serde_json::json!({ "command": "bash -lc 'git commit -m ok'" }))), ItemStatus::InProgress);
+        push("r1", make_tool(ToolKind::Other, "Read Cargo.toml", None), ItemStatus::Completed);
+        t.active_turn = Some(TurnId::new("t1"));
+        t.position = Some(JournalPosition { epoch: Epoch(1), seq: Seq(seq) });
+
+        app.client.state.transcripts.insert(key.clone(), t);
+        app.ui.expansion.toggle_run(&key, &ItemId::new("s1"));
+        app.ui.scroll_end = false;
+        app.ui.at_end = None;
+        crate::anchors::enable(true);
+
+        let run = |app: &mut HirdApp, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 320.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                crate::anchors::clear(ui.ctx());
+                let map = AttentionMap::compute(&app.client.state);
+                transcript(ui, app, &map, &key, 0, &mut Vec::new());
+            });
+            out.textures_delta.clear();
+        };
+
+        for _ in 0..4 {
+            run(&mut app, Vec::new());
+        }
+        let found = crate::anchors::snapshot(&ctx);
+        let header = found.get("transcript.row.~folded:s1").expect("open script group header").visual;
+        let child = found.get("transcript.row.s1").expect("indented script child row").visual;
+        let standalone = found.get("transcript.row.r1").expect("standalone row").visual;
+
+        assert!((child.left() - (header.left() + space::XL)).abs() < 1.0,
+            "child row should be indented by space::XL: header={header:?} child={child:?}");
+        assert!((child.right() - header.right()).abs() < 1.0,
+            "child row should keep the column right edge: header={header:?} child={child:?}");
+        assert!((standalone.left() - header.left()).abs() < 1.0,
+            "standalone row outside the group should not be indented: header={header:?} standalone={standalone:?}");
+
+        // Clicking the collapse guide at column_left + space::XL - space::M closes the group.
+        let column_left = header.left() + space::S;
+        let guide_pos = pos2(column_left + space::XL - space::M, child.center().y);
+        run(&mut app, vec![egui::Event::PointerMoved(guide_pos)]);
+        for pressed in [true, false] {
+            run(&mut app, vec![egui::Event::PointerButton {
+                pos: guide_pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        assert!(!app.ui.expansion.runs.contains(&(key.clone(), ItemId::new("s1"))),
+            "clicking the group guide should collapse the open folded run");
     }
 }
