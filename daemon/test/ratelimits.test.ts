@@ -275,3 +275,40 @@ test("Claude: a rejected rate_limit_event gives the reset; an allowed one clears
   l.applyEvent({ status: "rejected", rateLimitType: "seven_day", utilization: 1, resetsAt: Date.parse("2026-11-25T09:00:00Z") / 1000 } as any);
   assert.equal(l.limitReset(), "2026-11-25T09:00:00Z");
 });
+
+test("rate limits: a first answer waits for the probe's read still on its way", async () => {
+  const home = fs.realpathSync(tmpHome("hird-limits-"));
+  const fake = await FakeCodex.start(path.join(home, "codex.sock"));
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  fake.handlers.set("account/read", () => CODEX_ACCOUNT);
+  // The probe's background read is slow: it answers only once released.
+  fake.handlers.set("account/rateLimits/read", async () => (await gate, codexRead(100)));
+  fake.handlers.set("model/list", () => ({ data: [{ id: "m", model: "m", displayName: "M", isDefault: true }], nextCursor: null }));
+  fake.handlers.set("thread/list", () => ({ data: [], nextCursor: null }));
+  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { HIRD_FAKE_PROVIDER: "0", HIRD_CODEX_PROVIDER: "0" } });
+  const c = await client(daemon);
+  try {
+    const added: any = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+    const id = added.instance.id;
+    await until(async () => {
+      const l: any = await c.request("provider/list", {});
+      return l.providers.find((x: any) => x.instance === id)?.status === "ready" ? l : null;
+    }, "ready");
+    await until(() => fake.requests("account/rateLimits/read").length === 1, "the probe's read");
+    // Asked while that read is on its way: the answer carries its result, not nothing.
+    const asked = c.request("provider/rateLimits", {});
+    setTimeout(release, 100);
+    const r: any = await asked;
+    const mine = r.instances.find((i: any) => i.instance === id);
+    assert.ok(mine, JSON.stringify(r));
+    assert.equal(mine.windows[0].usedPercent, 100);
+    assert.equal(fake.requests("account/rateLimits/read").length, 1, "no second read");
+  } finally {
+    await c.close();
+    await daemon.stop("test");
+    await fake.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+

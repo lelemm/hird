@@ -27,10 +27,10 @@ pub struct Accounts {
     pub accounts: Vec<AccountRateLimits>,
     /// When the panel last asked for a refresh (seconds; set when it is first drawn).
     pub asked: Option<i64>,
-    /// The hub has answered since this window (re)attached — with its accounts, or an error
-    /// from a hub without them. Until then nothing is known about limits, and a new-thread
-    /// draft does not take its default instance as its own (`new-thread-rate-limit`).
-    pub loaded: bool,
+    /// The targets whose limits the hub knows (`known`), since this window last attached.
+    /// A new-thread draft on another target does not take its default instance as its own yet:
+    /// its limits may still arrive (`new-thread-rate-limit`).
+    pub known: Vec<TargetId>,
 }
 
 /// How much of one segment is used.

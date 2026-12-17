@@ -228,6 +228,8 @@ struct Inner {
     log: VecDeque<(Option<TargetId>, String, Value)>,
     /// What `hub/wsl/distros` answers: the distros, or an error message.
     distros: Result<Value, String>,
+    /// `hub/rateLimits/get` answers as from a hub without it.
+    no_rate_limits: bool,
     older_pages: VecDeque<Result<hird_protocol::ThreadOlderResult, ErrorObject>>,
     /// The next routed request is lost on the way: answered `outcome_unknown`, not acted on.
     lose_next: bool,
@@ -299,7 +301,7 @@ impl DemoHub {
             Scenario::Fresh => Fleet::fresh(now),
             Scenario::ToolShowcase => Fleet::tool_showcase(now),
         };
-        Self { inner: Rc::new(RefCell::new(Inner { explanations: Default::default(), catalog_fixture: None, hello_fixture: None, always: true, auto_settle_on_pr_merge: false, notifications: Default::default(), feed: None, feed_seen: Default::default(), tunnels: Default::default(), next_tunnel: 10_000, fleet, ready: VecDeque::new(), scheduled: VecDeque::new(), counter: 0, drafts: Default::default(), blobs: Default::default(), created: Vec::new(), distros: Ok(demo_distros()), older_pages: VecDeque::new(), log: VecDeque::new(), lose_next: false, terminals: terminal::Terminals::default(), voices: voice::Voices::default(), target_browser: Default::default() })) }
+        Self { inner: Rc::new(RefCell::new(Inner { explanations: Default::default(), catalog_fixture: None, hello_fixture: None, always: true, auto_settle_on_pr_merge: false, notifications: Default::default(), feed: None, feed_seen: Default::default(), tunnels: Default::default(), next_tunnel: 10_000, fleet, ready: VecDeque::new(), scheduled: VecDeque::new(), counter: 0, drafts: Default::default(), blobs: Default::default(), created: Vec::new(), distros: Ok(demo_distros()), no_rate_limits: false, older_pages: VecDeque::new(), log: VecDeque::new(), lose_next: false, terminals: terminal::Terminals::default(), voices: voice::Voices::default(), target_browser: Default::default() })) }
     }
 
     /// Seed the editable catalogue used by Settings review scenes.
@@ -501,6 +503,11 @@ impl DemoHub {
     /// What `hub/wsl/distros` answers from now on: `{ distros }`, or a failure's message.
     pub fn set_wsl_distros(&self, answer: Result<Value, String>) {
         self.inner.borrow_mut().distros = answer;
+    }
+
+    /// From now on, answer `hub/rateLimits/get` as a hub without it (method not found).
+    pub fn set_no_rate_limits(&self) {
+        self.inner.borrow_mut().no_rate_limits = true;
     }
 
     /// Window-side data the protocol does not carry yet (the remaining seam): what HIRD did
@@ -772,6 +779,7 @@ impl Inner {
                 }
             }
             crate::client::hub_names::CACHE_CLEAR => self.ready.push_back(result(id, json!({}))),
+            attach::names::RATE_LIMITS_GET if self.no_rate_limits => self.ready.push_back(error(id, ErrorCode::MethodNotFound, &method)),
             attach::names::RATE_LIMITS_GET => self.ready.push_back(result(id, limits::accounts(&self.fleet))),
             crate::client::hub_names::WSL_DISTROS => match self.distros.clone() {
                 Ok(v) => self.ready.push_back(result(id, v)),

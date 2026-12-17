@@ -118,6 +118,8 @@ struct State {
     /// `provider/rateLimits`'s instances, and the `refresh` of each ask.
     rate_limits: Vec<Value>,
     rate_limit_asks: Vec<bool>,
+    /// `provider/rateLimits` fails.
+    rate_limits_fail: bool,
     request_answers: Vec<hird_protocol::RequestRespondParams>,
     request_dismissals: Vec<hird_protocol::RequestDismissParams>,
     /// The target inbox (`inbox/list`), and every `inbox/respond` received (P418).
@@ -597,6 +599,11 @@ impl FakeDaemon {
     /// What `provider/rateLimits` answers.
     pub fn set_rate_limits(&self, instances: Vec<Value>) {
         self.lock().rate_limits = instances;
+    }
+
+    /// `provider/rateLimits` answers with an error from now on.
+    pub fn fail_rate_limits(&self) {
+        self.lock().rate_limits_fail = true;
     }
 
     /// The `refresh` flag of each `provider/rateLimits` asked.
@@ -1229,7 +1236,11 @@ impl FakeDaemon {
             names::PROVIDER_RATE_LIMITS => {
                 s.rate_limit_asks
                     .push(params["refresh"].as_bool().unwrap_or(false));
-                Ok(json!({ "instances": s.rate_limits }))
+                if s.rate_limits_fail {
+                    Err(ErrorObject::new(ErrorCode::InternalError, "the harness could not be read"))
+                } else {
+                    Ok(json!({ "instances": s.rate_limits }))
+                }
             }
             names::THREAD_SYNC => {
                 // A full listing, paged by `maxBytes` like the daemon's when it does not fit

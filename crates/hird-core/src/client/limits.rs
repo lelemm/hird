@@ -12,7 +12,9 @@ use crate::limits;
 impl Client {
     /// Reads the accounts (after attaching).
     pub(super) fn load_rate_limits(&mut self) {
-        self.state.rate_limits.loaded = false;
+        // Nothing is known about this hub's limits until it answers: not the last hub's either.
+        self.state.rate_limits.accounts.clear();
+        self.state.rate_limits.known.clear();
         self.request(attach::names::RATE_LIMITS_GET, json!({ "refresh": false }), Call::RateLimits);
     }
 
@@ -20,8 +22,8 @@ impl Client {
     pub(super) fn on_rate_limits(&mut self, value: Value) {
         if let Ok(r) = serde_json::from_value::<RateLimitsResult>(value) {
             self.state.rate_limits.accounts = r.accounts;
+            self.state.rate_limits.known = r.known;
         }
-        self.state.rate_limits.loaded = true;
     }
 
     /// The panel is drawn at `now` (seconds): asks for fresh values when the last ask is

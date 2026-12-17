@@ -2624,10 +2624,6 @@ impl Client {
     }
 
     fn on_error(&mut self, call: Call, error: &ErrorObject) {
-        if matches!(call, Call::RateLimits) {
-            // Answered, if only with an error (a hub without rate limits): nothing more to wait for.
-            self.state.rate_limits.loaded = true;
-        }
         if let Call::Sync { target, .. } = &call {
             // Answered, if only with an error: the index is as known as it will get.
             self.state.hub.index_pending.remove(target);
@@ -2660,6 +2656,8 @@ impl Client {
             Call::Providers(target) | Call::Sync { target, .. } if error.code == ErrorCode::TargetOffline => {
                 self.target_offline_notice(&target);
             }
+            // A hub without rate limits (older): there is simply no panel.
+            Call::RateLimits if error.code == ErrorCode::MethodNotFound => {}
             Call::Providers(_) | Call::Sync { .. } | Call::Targets | Call::View | Call::RateLimits
                 | Call::BudgetStatus(_) | Call::InstanceList(_) if self.state.hub.reconnecting => {}
             Call::TargetAction { target, action } => {

@@ -427,6 +427,8 @@ export class CodexProvider implements HarnessProvider {
   private readonly recovering = new Map<NativeId, { conn: CodexConnection; turn: TurnId; done: Promise<void> }>();
   /** The account and its rate-limit windows (D161). */
   private readonly limits = new CodexRateLimits((report) => this.emit({ type: "rateLimitsChanged", report }));
+  /** The rate-limit read on its way, if any: a second one waits for it. */
+  private limitsRead: Promise<void> | null = null;
 
   constructor(
     private readonly ctx: ProviderContext,
@@ -1158,16 +1160,26 @@ export class CodexProvider implements HarnessProvider {
   }
 
   /** Reads the rate limits once (a background read: no reset-credit details). Failures are logged and dropped. */
-  private async readRateLimits(conn: CodexConnection): Promise<void> {
-    try {
-      this.limits.applyRead((await conn.request("account/rateLimits/read", { excludeResetCreditDetails: true }, 30_000)) as CodexRateLimitsResponse);
-    } catch (e) {
-      this.ctx.log(`could not read the Codex rate limits: ${(e as Error).message}`);
-    }
+  private readRateLimits(conn: CodexConnection): Promise<void> {
+    if (this.limitsRead) return this.limitsRead;
+    const read: Promise<void> = (async () => {
+      try {
+        this.limits.applyRead((await conn.request("account/rateLimits/read", { excludeResetCreditDetails: true }, 30_000)) as CodexRateLimitsResponse);
+      } catch (e) {
+        this.ctx.log(`could not read the Codex rate limits: ${(e as Error).message}`);
+      }
+    })().finally(() => {
+      if (this.limitsRead === read) this.limitsRead = null;
+    });
+    this.limitsRead = read;
+    return read;
   }
 
   async rateLimits(opts: { refresh: boolean }): Promise<RateLimitReport | null> {
     if (opts.refresh && this.conn?.isOpen && this.authMode) await this.readRateLimits(this.conn);
+    // The probe's read may still be on its way: answer with its result, not with nothing yet
+    // (a new thread's picker takes "no report" as "not at a limit").
+    else if (this.limitsRead) await this.limitsRead;
     return this.limits.report();
   }
 

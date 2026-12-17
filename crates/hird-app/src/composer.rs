@@ -2571,10 +2571,14 @@ mod tests {
         let instance = |app: &HirdApp| app.client.state.new_threads.iter().find(|d| d.id == id).unwrap().instance.clone();
         // Attached, targets ready, the limits not answered yet: drawing the draft pins nothing.
         app.client.state.rate_limits.accounts.clear();
-        app.client.state.rate_limits.loaded = false;
+        app.client.state.rate_limits.known.clear();
         app.pin_shown_draft_instance(id);
         assert_eq!(instance(&app), None);
-        // The limits arrive with the first instance's account at 100%: the default is the other.
+        // Other targets answered, this one not yet: still nothing.
+        app.client.state.rate_limits.known = vec![hird_protocol::TargetId::new("devbox")];
+        app.pin_shown_draft_instance(id);
+        assert_eq!(instance(&app), None);
+        // Its limits arrive with the first instance's account at 100%: the default is the other.
         app.client.state.rate_limits.accounts = vec![AccountRateLimits {
             key: "k".into(),
             kind: hird_protocol::ProviderKind::new("any"),
@@ -2590,10 +2594,10 @@ mod tests {
             }],
             at: hird_protocol::Timestamp::new("2026-12-17T12:00:00Z"),
             targets: vec![local.clone()],
-            instances: vec![AccountInstance { target: local, instance: first }],
+            instances: vec![AccountInstance { target: local.clone(), instance: first }],
             stale: false,
         }];
-        app.client.state.rate_limits.loaded = true;
+        app.client.state.rate_limits.known.push(local);
         app.pin_shown_draft_instance(id);
         assert_eq!(instance(&app), Some(second));
     }

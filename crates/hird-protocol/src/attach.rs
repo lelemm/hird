@@ -2023,6 +2023,12 @@ pub struct AccountInstance {
 pub struct RateLimitsResult {
     /// One entry per account that reports at least one window.
     pub accounts: Vec<AccountRateLimits>,
+    /// The targets whose rate limits the hub knows: answered since the hub started (even with no
+    /// reports, or with an error), have no instance with `rateLimits`, or kept from before. A target not listed (not connected yet, or not answered yet) may still turn out to
+    /// be at a limit; a new-thread draft there does not take its default instance as its own
+    /// yet (`new-thread-rate-limit`). Absent from an older hub.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known: Vec<TargetId>,
 }
 
 /// `hub/preview/tunnel`: one TCP connection to `host:port` on the target, carried over this
