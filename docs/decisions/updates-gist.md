@@ -37,6 +37,12 @@ background digest); the phone merges every hub's. While Updates is open, the hub
 shown leave the background mode, so their unread marks and gists stay current, and return to
 it when Updates closes.
 
+**Desktop (owner request, 2026-12-17).** The envelope beside **New** (and in the collapsed
+strip, or **Updates** in the `⋯` menu of a narrow bar) opens the same feed as a dialog, from the
+same `threadUpdates` view, instead of marking everything read at once; the dialog's **Mark all
+as read** does what the envelope did. The desktop has one hub, so the cards keep the window's
+theme ([07](../07-ui.md)).
+
 ## Reasoning
 
 Catching up on many agents across several PCs meant opening each thread, on each hub, and
@@ -46,5 +52,5 @@ and needs no extra model call, transcript upload or summarisation that could dis
 
 ## Docs
 
-[14](../14-android.md#updates-updates-gist), [10](../10-agent-mesh.md#the-tools),
+[14](../14-android.md#updates-updates-gist), [07](../07-ui.md), [10](../10-agent-mesh.md#the-tools),
 [05](../05-threads.md#thread-summary), [threat model](../threat-model.md)

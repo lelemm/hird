@@ -24,6 +24,7 @@ mod discovery;
 /// Opt-in footer comparisons and native interaction proofs.
 const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("conversation-search", "conversation-search"),
+    ("updates-dialog", "updates-dialog"),
     ("conversation-search-partial", "conversation-search-partial"),
     ("project-icons-sidebar", "project-icons-sidebar"),
     ("project-icons-strip", "project-icons-strip"),
@@ -2050,6 +2051,15 @@ fn setup_scene(app: &mut HirdApp, id: &str) {
     }
     let docked = matches!(id, "02" | "02h" | "03" | "04" | "20" | "21" | "23" | "24" | "44" | "48" | "50" | "60" | "61" | "62" | "95");
     app.ui.panel = if docked { PanelMode::Docked } else { PanelMode::Pill };
+    // Updates (updates-gist): the envelope's dialog on its first card.
+    if id == "updates-dialog" {
+        app.open(&threads::fix(), None);
+        for key in [threads::users(), threads::notes(), threads::billing()] {
+            app.client.state.view.entry(key).or_default().unseen = true;
+        }
+        app.ui.updates = Some(crate::updates_ui::Session::default());
+        return;
+    }
     if matches!(id, "conversation-search" | "conversation-search-partial") {
         app.open(&threads::users(), None);
         app.ui.search = "auth".into();

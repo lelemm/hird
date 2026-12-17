@@ -552,17 +552,17 @@ fn top_bar(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, b
     }
 }
 
-/// The global Mark all as read icon button (open envelope) beside New in the top bar and strip.
-/// `unread` is only the count for the tooltip; the keys are collected when it is clicked.
+/// The envelope beside New in the top bar and strip: it opens Updates (updates-gist), whose
+/// **Mark all as read** clears every mark. `unread` is only the count for the tooltip.
 pub(crate) fn mark_all_read_button(ui: &mut egui::Ui, app: &HirdApp, rect: Rect, unread: usize, anchor: &str, actions: &mut Vec<Action>) {
     let p = app.p;
-    let tip = hird_core::sidebar::mark_all_read_tooltip(unread);
+    let tip = hird_core::sidebar::updates_tooltip(unread);
     let resp = ui.interact(rect, egui::Id::unique(anchor), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
     let painted = ux_side::icon_action(ui.painter(), &p, rect, ux_side::state(&resp, anchor), icon::MAIL_READ);
     crate::anchors::record(ui.ctx(), anchor, painted);
-    if resp.on_hover_text(crate::commander::tip(app, &tip, Cmd::MarkAllRead)).clicked() {
-        actions.push(Action::MarkRead(hird_core::sidebar::all_unseen_keys(&app.client.state)));
+    if resp.on_hover_text(tip).clicked() {
+        actions.push(Action::OpenUpdates);
     }
 }
 
@@ -659,16 +659,16 @@ fn overflow(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, needs: usize, unre
         .map(|entry| Entry::Item(MenuRow { disabled: !entry.enabled, ..MenuRow::new(entry.label)
             .trailing(app.ui.bindings.label(entry.command)).id(entry.id) }))
         .collect();
-    // In a bar too narrow for the envelope, Mark all as read is listed here.
+    // In a bar too narrow for the envelope, Updates is listed here.
     if unread > 0 {
-        entries.push(Entry::Item(MenuRow::new(hird_core::sidebar::MARK_ALL_READ).trailing(app.ui.bindings.label(Cmd::MarkAllRead)).id("nav.markAllRead")));
+        entries.push(Entry::Item(MenuRow::new(hird_core::sidebar::UPDATES).id("nav.updates")));
     }
     entries.push(Entry::Scope("sidebar.overflow".into()));
     ux_side::placed(ux_side::popup(egui::Popup::menu(&resp)), resp.rect).show_surface("sidebar", |ui| match ux_side::menu_body(ui, &p, egui::Id::unique("sidebar-overflow-menu"), &entries, 220.0, resp.id) {
         Some(0) => actions.push(Action::Nav(-1)),
         Some(1) => actions.push(Action::Nav(1)),
         Some(2) => actions.push(Action::NeedsNext),
-        Some(3) if unread > 0 => actions.push(Action::MarkRead(hird_core::sidebar::all_unseen_keys(&app.client.state))),
+        Some(3) if unread > 0 => actions.push(Action::OpenUpdates),
         _ => {}
     });
 }

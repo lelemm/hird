@@ -3003,18 +3003,24 @@ fn shell_mark_all_read_top_bar_and_header_context_menu() {
     assert!(!app.client.state.is_unseen(&fix), "machine header cleared its unread thread");
     assert!(app.client.state.is_unseen(&notes), "other machine stays unread");
 
-    // Re-mark a worker, then click the top-bar open envelope button to mark everything as read.
+    // Re-mark a worker, then the top-bar envelope opens Updates, whose Mark all as read marks
+    // everything as read and closes it.
     app.client.state.view.entry(worker.clone()).or_default().unseen = true;
     settle(&ctx, &mut app);
     click(&ctx, &mut app, hit(&ctx, "sidebar.bar.markRead").center(), PointerButton::Primary);
     settle(&ctx, &mut app);
+    assert!(app.ui.updates.is_some(), "the envelope opens Updates");
+    assert!(app.client.state.is_unseen(&worker), "opening Updates marks nothing");
+    click(&ctx, &mut app, hit(&ctx, "dialog.updates.action.mark-all").center(), PointerButton::Primary);
+    settle(&ctx, &mut app);
+    assert!(app.ui.updates.is_none(), "Mark all as read closes Updates");
     assert!(!app.client.state.is_unseen(&notes));
     assert!(!app.client.state.is_unseen(&worker));
     assert!(!anchors::snapshot(&ctx).contains_key("sidebar.bar.markRead"), "button disappears once everything is read");
 }
 
 /// In a narrow sidebar the envelope never overlaps the `⋯`: from the minimum width up, it is
-/// either drawn clear of it or listed in the `⋯` menu, where it still marks everything read.
+/// either drawn clear of it or listed in the `⋯` menu, where it still opens Updates.
 #[test]
 fn shell_mark_all_read_never_overlaps_the_overflow_in_a_narrow_sidebar() {
     let ctx = egui::Context::default();
@@ -3046,7 +3052,46 @@ fn shell_mark_all_read_never_overlaps_the_overflow_in_a_narrow_sidebar() {
     app.ui.sidebar.width = hird_core::strip::MIN_WIDTH;
     settle(&ctx, &mut app);
     click(&ctx, &mut app, hit(&ctx, "sidebar.bar.overflow").center(), PointerButton::Primary);
-    click(&ctx, &mut app, hit(&ctx, "menu.item.nav.markAllRead").center(), PointerButton::Primary);
+    click(&ctx, &mut app, hit(&ctx, "menu.item.nav.updates").center(), PointerButton::Primary);
     settle(&ctx, &mut app);
-    assert!(!app.client.state.is_unseen(&fix), "Mark all as read in ⋯ clears everything");
+    assert!(app.ui.updates.is_some(), "Updates in ⋯ opens Updates");
+    click(&ctx, &mut app, hit(&ctx, "dialog.updates.action.mark-all").center(), PointerButton::Primary);
+    settle(&ctx, &mut app);
+    assert!(!app.client.state.is_unseen(&fix), "its Mark all as read clears everything");
+}
+
+/// Updates walks the unread threads one card at a time: Keep unread moves on, Mark as read
+/// clears that thread only, Previous steps back to a card already read, and the end says so.
+#[test]
+fn shell_updates_walks_unread_threads_one_card_at_a_time() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let users = threads::users();
+    let notes = threads::notes();
+    for key in hird_core::sidebar::all_unseen_keys(&app.client.state) {
+        app.client.state.view.entry(key).or_default().unseen = false;
+    }
+    for key in [&users, &notes] {
+        app.client.state.view.entry(key.clone()).or_default().unseen = true;
+    }
+    settle(&ctx, &mut app);
+    click(&ctx, &mut app, hit(&ctx, "sidebar.bar.markRead").center(), PointerButton::Primary);
+    settle(&ctx, &mut app);
+    assert!(app.ui.updates.is_some());
+    // The first card (the most recent, users) is kept unread; the second (notes) is read.
+    click(&ctx, &mut app, hit(&ctx, "dialog.updates.action.keep").center(), PointerButton::Primary);
+    settle(&ctx, &mut app);
+    assert!(app.client.state.is_unseen(&users), "Keep unread leaves it unread");
+    click(&ctx, &mut app, hit(&ctx, "dialog.updates.action.next").center(), PointerButton::Primary);
+    settle(&ctx, &mut app);
+    assert!(!app.client.state.is_unseen(&notes), "Mark as read clears that thread");
+    assert!(app.client.state.is_unseen(&users), "and only that one");
+    // The end: all caught up, with Previous back to the card just read.
+    assert!(anchors::snapshot(&ctx).keys().all(|k| k != "dialog.updates.action.next"), "no card left");
+    click(&ctx, &mut app, hit(&ctx, "dialog.updates.action.previous").center(), PointerButton::Primary);
+    settle(&ctx, &mut app);
+    assert!(anchors::snapshot(&ctx).contains_key("dialog.updates.action.next"), "Previous finds the card read meanwhile");
+    click(&ctx, &mut app, hit(&ctx, "dialog.updates.action.close").center(), PointerButton::Primary);
+    settle(&ctx, &mut app);
+    assert!(app.ui.updates.is_none(), "Close closes it");
 }

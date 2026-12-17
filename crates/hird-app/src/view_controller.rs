@@ -42,7 +42,7 @@ mod settings;
 pub(crate) mod sidebar_view;
 mod transcript;
 mod terminal;
-mod thread_updates;
+pub(crate) mod thread_updates;
 #[cfg(test)]
 mod shell_tests;
 

@@ -8,7 +8,7 @@ use hird_core::attention::AttentionMap;
 use std::collections::BTreeMap;
 
 /// The `threadUpdates` view: `items`, those waiting for the user first, then the most recent.
-pub(super) fn view(app: &HirdApp, attention: &AttentionMap) -> Value {
+pub(crate) fn view(app: &HirdApp, attention: &AttentionMap) -> Value {
     let state = &app.client.state;
     let mut requests: BTreeMap<ThreadKey, Vec<Value>> = BTreeMap::new();
     if let Some(feed) = &state.hub.request_feed {

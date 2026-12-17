@@ -116,6 +116,7 @@ mod window_host;
 mod tray;
 pub mod platform;
 mod updater;
+mod updates_ui;
 mod voice;
 mod voice_call;
 mod voice_language;
