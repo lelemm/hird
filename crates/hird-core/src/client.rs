@@ -2658,7 +2658,13 @@ impl Client {
             Call::Advisory => {}
             Call::Tags => {}
             Call::TagChange(what) => {
-                self.error(None, format!("Could not {what}: {}", error.message));
+                // Lost on the way (the connection dropped): the hub may have made the change.
+                let message = if error.code == ErrorCode::OutcomeUnknown {
+                    format!("Could not confirm whether HIRD could {what}: {}", error.message)
+                } else {
+                    format!("Could not {what}: {}", error.message)
+                };
+                self.error(None, message);
                 // What this window showed at once is not what the hub keeps: read both again.
                 self.view_revision = None;
                 self.request(hub_names::TAGS_GET, json!({}), Call::Tags);
@@ -3980,6 +3986,11 @@ impl Client {
         if self.state.view.get(key).is_some_and(|v| *v != crate::state::ViewPref::default()) {
             let all_off = crate::state::ViewPatch { pinned: Some(false), settled: Some(false), muted: Some(false), muted_until: Some(None), dismissed: Some(false), unseen: Some(false) };
             self.set_view(key, all_off);
+        }
+        // Its tags go too (they are not in `ViewPatch`): otherwise the hub keeps the entry, keeps
+        // asking the target to keep the thread, and counts it among each tag's threads.
+        if self.state.view.get(key).is_some_and(|v| !v.tags.is_empty()) {
+            self.set_thread_tags(key, Vec::new());
         }
         self.state.view.remove(key);
         self.view_revision = None;

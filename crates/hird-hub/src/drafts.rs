@@ -442,7 +442,8 @@ impl DraftStore {
             None if tags.len() >= crate::protocol::TAGS_MAX => {
                 return Err(refuse("limit_exceeded", format!("HIRD keeps at most {} tags.", crate::protocol::TAGS_MAX)));
             }
-            None => Some(i64::try_from(tags.len()).unwrap_or(i64::MAX)),
+            // After the last, even when a deleted tag left a gap (a count would reuse a position).
+            None => Some(self.conn.query_row("SELECT COALESCE(MAX(position) + 1, 0) FROM tags", [], |r| r.get::<_, i64>(0))?),
         };
         match position {
             Some(position) => self.conn.execute(
@@ -548,9 +549,10 @@ impl DraftStore {
     pub fn view_thread_removed(&mut self, target: &TargetId, thread: &ThreadId) -> Result<Option<ThreadView>, DraftsError> {
         self.conn.execute("DELETE FROM pr_merge_baseline WHERE target_id=?1 AND thread_id=?2", params![target.as_str(), thread.as_str()])?;
         let mut v = self.view(target, thread)?;
-        if v.is_empty() || !(v.pinned || v.muted || v.unseen || v.settled || v.finish_notice.is_some()) {
+        if v.is_empty() || !(v.pinned || v.muted || v.unseen || v.settled || v.finish_notice.is_some() || !v.tags.is_empty()) {
             return Ok(None);
         }
+        v.tags.clear();
         v.pinned = false;
         v.settled = false;
         v.muted = false;
@@ -876,6 +878,33 @@ mod tests {
         let views = db.views().unwrap();
         assert_eq!(views.len(), 1, "a thread left with no preference has no entry");
         assert_eq!(views[0].tags, ["b"]);
+    }
+
+    #[test]
+    fn a_new_tag_goes_after_the_last_even_after_a_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = DraftStore::open(&dir.path().join("drafts.db")).unwrap();
+        let tag = |id: &str, name: &str| ThreadTag { id: id.into(), name: name.into(), color: "#00ff00".into(), description: String::new() };
+        for (id, name) in [("a", "A"), ("b", "B"), ("c", "C")] {
+            db.put_tag(tag(id, name)).unwrap();
+        }
+        db.delete_tag("a").unwrap();
+        // An id that sorts before "c": a tie on position would list it before C.
+        db.put_tag(tag("0d", "D")).unwrap();
+        let names: Vec<String> = db.tags().unwrap().into_iter().map(|t| t.name).collect();
+        assert_eq!(names, ["B", "C", "D"], "D is last, not tied with C at position 2");
+    }
+
+    #[test]
+    fn a_thread_gone_from_its_target_loses_its_tags_and_its_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = DraftStore::open(&dir.path().join("drafts.db")).unwrap();
+        db.put_tag(ThreadTag { id: "a".into(), name: "A".into(), color: "#00ff00".into(), description: String::new() }).unwrap();
+        let (target, thread) = (TargetId::new("t"), ThreadId::new("gone"));
+        db.set_views(&[ViewSetParams { target: target.clone(), thread_id: thread.clone(), tags: Some(vec!["a".into()]), ..Default::default() }]).unwrap();
+        let changed = db.view_thread_removed(&target, &thread).unwrap().expect("the entry changes");
+        assert!(changed.tags.is_empty() && !changed.keeps());
+        assert!(db.views().unwrap().is_empty(), "nothing is kept for a thread that is gone");
     }
 
     #[test]

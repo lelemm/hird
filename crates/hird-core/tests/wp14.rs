@@ -173,6 +173,25 @@ fn delete_removes_the_thread_from_the_list_and_its_view_preferences() {
     assert!(c.errors.is_empty(), "{:?}", c.errors);
 }
 
+#[test]
+fn deleting_a_tagged_thread_takes_its_tags_off_in_the_hub_too() {
+    let (mut c, hub) = boot();
+    let k = threads::billing();
+    c.put_tag(None, "Review", "#3e63dd", "");
+    common::settle(&mut c, &hub);
+    let tag = c.state.tags[0].id.clone();
+    c.set_thread_tags(&k, vec![tag]);
+    common::settle(&mut c, &hub);
+    c.delete(&k, true);
+    common::settle(&mut c, &hub);
+    // The hub is told the thread wears nothing any more, so its entry can go.
+    let cleared = hub.requests().into_iter().any(|(_, m, p)| m == "hub/view/set"
+        && p["threadId"] == k.thread.as_str() && p["tags"] == serde_json::json!([]));
+    assert!(cleared, "tags: [] was sent for the deleted thread");
+    assert!(!c.state.view.contains_key(&k));
+    assert_eq!(hird_core::tags::uses(&c.state, &c.state.tags[0].id), 0);
+}
+
 // ── D115: narrow rows ────────────────────────────────────────────────────────────────────
 
 #[test]

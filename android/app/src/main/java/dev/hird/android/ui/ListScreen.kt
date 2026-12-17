@@ -115,7 +115,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     var rangeMode by remember { mutableStateOf(false) }
     var moveSheet by remember(startup) { mutableStateOf(false) }
     var selectionMenu by remember(startup) { mutableStateOf(false) }
-    val visibleIds = sections.flatMap { it["rows"].objects }.map { it["id"].str }
+    val visibleIds = sections.flatMap { it["rows"].objects }.map { it["id"].str }.distinct()
     fun sectionAction(sectionId: String, action: ActionItem) {
         if (startup.readOnly || !action.enabled) return
         send("sidebar.action", mapOf("action" to action.id, "ids" to emptyList<String>(), "sectionId" to sectionId))
@@ -139,7 +139,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             for (sec in sections) {
                 val sid = sec["id"].str
                 put("section:$sid", sid)
-                for (r in sec["rows"].objects) put("row:" + r["id"].str, sid)
+                for (r in sec["rows"].objects) put(rowKey(sid, r["id"].str), sid)
             }
         }
     }
@@ -171,7 +171,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     val currentSend by rememberUpdatedState(send)
     LaunchedEffect(listState, startup) {
         if (startup.readOnly) return@LaunchedEffect
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { (it.key as? String)?.removePrefix("row:")?.takeIf { _ -> (it.key as String).startsWith("row:") } } }
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { (it.key as? String)?.takeIf { k -> k.startsWith("row:") }?.let(::rowKeyId) }.distinct() }
             .distinctUntilChanged().debounce(250).collect { ids -> currentSend("shell.prVisible", mapOf("ids" to ids, "agentsVisible" to false)) }
     }
 
@@ -360,7 +360,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                             onToggle = { ActionItem.of(settled["toggle"])?.let { sectionAction(sid, it) } },
                             onHold = { headerMenu = JsonObject(mapOf("sectionId" to JsonPrimitive(sid), "header" to settled)) })
                     }
-                    items(rows.size, key = { "row:" + rows[it]["id"].str }) { index ->
+                    items(rows.size, key = { rowKey(sid, rows[it]["id"].str) }) { index ->
                         if (settled != null && index == settledAt && index > 0) {
                             SettledHeader(settled, !startup.readOnly,
                                 onToggle = { ActionItem.of(settled["toggle"])?.let { sectionAction(sid, it) } },
@@ -1031,3 +1031,12 @@ private fun ConversationMatch(row: JsonObject, open: () -> Unit) {
 internal fun DesktopThreadRow(row: JsonObject, pick: () -> Unit) {
     ThreadRow(row, onOpen = pick, onHold = null, prAction = { _, _ -> pick() }, prOthers = pick, prMenu = pick)
 }
+
+/**
+ * A sidebar row's lazy-list key. Grouped by tag, one thread is listed under each of its tags, so
+ * a row is keyed by its section as well as its thread (Compose refuses a key used twice).
+ */
+internal fun rowKey(section: String, id: String): String = "row:$section\u001f$id"
+
+/** The thread id in a row key ([rowKey], or a search row's `row:<id>`). */
+internal fun rowKeyId(key: String): String = key.removePrefix("row:").substringAfter('\u001f')

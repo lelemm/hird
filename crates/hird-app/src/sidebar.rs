@@ -741,7 +741,8 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
     let cache_version = if secs_ptr == fresh_ptr { layout_version } else { 0 };
     // The multi-selection (D138) keeps only rows still listed, in the order they are shown.
     if !crate::sidebar_cache::list_order_matches(app, secs_ptr, cache_version) {
-        let order: Vec<hird_core::ThreadKey> = secs.iter().flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| settled_visible(app, s, &app.ui.search))).map(|r| r.key.clone())).collect();
+        // Each thread once: grouped by tag it is listed under each of its tags.
+        let order = hird_core::bulk::listed_once(secs.iter().flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| settled_visible(app, s, &app.ui.search))).map(|r| r.key.clone())));
         app.ui.list_sel.retain_listed(&order);
         app.ui.list_order = order;
         crate::sidebar_cache::remember_list_order(app, secs_ptr, cache_version);

@@ -217,10 +217,9 @@ pub(crate) fn sidebar_order(app: &HirdApp) -> Vec<hird_core::ThreadKey> {
         return order;
     }
     let map = hird_core::attention::AttentionMap::compute(&app.client.state);
-    crate::sidebar::window_sections(app, &map, app.now())
+    hird_core::bulk::listed_once(crate::sidebar::window_sections(app, &map, app.now())
         .into_iter()
-        .flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| crate::sidebar::settled_visible(app, &s, &app.ui.search))).map(|r| r.key.clone()).collect::<Vec<_>>())
-        .collect()
+        .flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| crate::sidebar::settled_visible(app, &s, &app.ui.search))).map(|r| r.key.clone()).collect::<Vec<_>>()))
 }
 
 /// The keyboard, once per frame, before anything is drawn: takes the shortcuts' keys (no

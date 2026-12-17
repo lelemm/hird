@@ -61,9 +61,10 @@ impl ListSelection {
         self.keys.contains(key)
     }
 
-    /// The selected threads in the order they are shown (`order`).
+    /// The selected threads in the order they are shown (`order`), each once: grouped by tag,
+    /// a thread is listed under each of its tags.
     pub fn in_order(&self, order: &[ThreadKey]) -> Vec<ThreadKey> {
-        order.iter().filter(|k| self.keys.contains(*k)).cloned().collect()
+        listed_once(order.iter().filter(|k| self.keys.contains(*k)).cloned())
     }
 
     /// A click on `key`; `order` is every listed row in display order, `open` the open
@@ -152,6 +153,14 @@ impl ListSelection {
             self.head = None;
         }
     }
+}
+
+/// The rows' threads in display order, each at its first place only. Grouped by tag, a thread
+/// with several tags is listed in several sections; the selection, its ranges and bulk actions
+/// see it once.
+pub fn listed_once(rows: impl IntoIterator<Item = ThreadKey>) -> Vec<ThreadKey> {
+    let mut seen = std::collections::HashSet::new();
+    rows.into_iter().filter(|k| seen.insert(k.clone())).collect()
 }
 
 /// What a bulk action does.

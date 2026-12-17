@@ -231,3 +231,35 @@ fn the_archive_report_names_failed_and_uncertain_threads_and_is_silent_when_all_
     let only = archive_report(&[("x".into(), Outcome::Uncertain)]).unwrap();
     assert_eq!(only.text, "Uncertain: x");
 }
+
+/// Grouped by tag, a thread with two tags is listed in two sections. The selection, its ranges
+/// and bulk actions see it once: Ctrl+A and Archive count two threads, not three, and Shift+↓
+/// never sticks between a thread and its second copy.
+#[test]
+fn grouped_by_tag_a_thread_under_two_tags_is_selected_and_archived_once() {
+    let (mut c, _) = common::boot_with_independent_threads();
+    let tag = |id: &str| hird_core::tags::Tag { id: id.into(), name: id.into(), color: "#00ff00".into(), description: String::new() };
+    c.state.tags = vec![tag("a"), tag("b")];
+    let (two, one) = (threads::billing(), threads::fix());
+    c.state.view.entry(two.clone()).or_default().tags = vec!["a".into(), "b".into()];
+    c.state.view.entry(one.clone()).or_default().tags = vec!["b".into()];
+    let mut g = Grouping::default();
+    g.set(hird_core::sidebar::Level::Tag, true);
+    let map = AttentionMap::compute(&c.state);
+    let shown: Vec<ThreadKey> = sections(&c.state, &map, g, Ordering::default(), "", Open::default(), NOW, Zone::UTC)
+        .into_iter().filter(|s| s.id.starts_with(hird_core::sidebar::TAG_GROUP_PREFIX) && s.id != hird_core::sidebar::TAG_GROUP_PREFIX)
+        .flat_map(|s| s.rows.into_iter().map(|r| r.key)).collect();
+    assert_eq!(shown.iter().filter(|k| **k == two).count(), 2, "listed under both of its tags: {shown:?}");
+    let order = hird_core::bulk::listed_once(shown);
+    assert_eq!(order.iter().filter(|k| **k == two).count(), 1);
+    let mut sel = ListSelection::default();
+    sel.select_all(&order);
+    assert_eq!(sel.in_order(&order).len(), order.len());
+    // Even an order with the copy left in gives each thread once.
+    assert_eq!(sel.in_order(&[two.clone(), one.clone(), two.clone()]), [two.clone(), one.clone()]);
+    // Shift+↓ walks to the next thread, never back to the copy.
+    let mut sel = ListSelection::default();
+    sel.click(&order, &order[0], Click::Toggle, None);
+    sel.extend(&order, 1, None);
+    assert_eq!(sel.len(), 2.min(order.len()));
+}

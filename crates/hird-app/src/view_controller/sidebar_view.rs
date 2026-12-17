@@ -1055,13 +1055,12 @@ fn selection(app: &HirdApp, p: &Value) -> Vec<ThreadKey> {
     if let Some(find) = hub_find(app) {
         return find.results.iter().filter(|key| ids.contains(key.address().as_str())).cloned().collect();
     }
-    sections(app, &crate::sidebar_cache::attention(app))
+    hird_core::bulk::listed_once(sections(app, &crate::sidebar_cache::attention(app))
         .iter()
         .filter(|section| !section.collapsed)
         .flat_map(|section| { let open = crate::sidebar::settled_visible(app, section, &app.ui.search); section.rows.iter().chain(section.settled_rows.iter().filter(move |_| open)) })
         .filter(|row| ids.contains(row.key.address().as_str()))
-        .map(|row| row.key.clone())
-        .collect()
+        .map(|row| row.key.clone()))
 }
 
 pub(super) fn command(

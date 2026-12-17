@@ -1721,9 +1721,9 @@ pub fn try_update_single_summary(
     if sec.kind != SectionKind::Group {
         return None;
     }
-    // Grouped by tag, a thread may be listed under several tags: rebuild, so every copy of its
-    // row agrees.
-    if sec.id.starts_with(TAG_GROUP_PREFIX) {
+    // Grouped by tag, a thread with several tags is listed under each: rebuild, so every copy of
+    // its row agrees. A thread with one tag (or none) has one row and keeps the fast path.
+    if sec.id.starts_with(TAG_GROUP_PREFIX) && state.view.get(key).is_some_and(|v| v.tags.len() >= 2) {
         return None;
     }
     let run_len = sec.discovery.as_ref().and_then(|d| d.caption_at).unwrap_or(sec.rows.len());
