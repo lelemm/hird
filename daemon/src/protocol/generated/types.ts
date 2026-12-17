@@ -9405,6 +9405,42 @@ export interface ThreadForkResult {
 }
 
 /**
+ * The agent's own short account of its latest turn, for the Updates screen (updates-gist):
+ * the five W's, each present only when it means something for this turn. Written by the agent
+ * through `post_update` or the `gist` of `ask_user_questions`; cleared when the next turn starts.
+ */
+export interface ThreadGist {
+  /**
+   * When the agent wrote it.
+   */
+  at: Timestamp;
+  /**
+   * Questions for the user asked in plain text (not through a question tool).
+   */
+  questions?: string[] | null;
+  /**
+   * What was done, or what is needed.
+   */
+  what: string;
+  /**
+   * When: a deadline, a schedule, or when it happened.
+   */
+  when?: string | null;
+  /**
+   * Where: the branch, PR, files, machine or service concerned.
+   */
+  where?: string | null;
+  /**
+   * Who is involved: who asked, who must act, who it waits on.
+   */
+  who?: string | null;
+  /**
+   * Why it was done, or why it is needed.
+   */
+  why?: string | null;
+}
+
+/**
  * A thread that was stopped and is held: it starts again only when the one who stopped it,
  * or the user, sends it a message, or the user resumes it.
  */
@@ -10031,6 +10067,10 @@ export interface ThreadSummary {
    * The thread whose history this one began with.
    */
   forkedFrom?: ThreadId | null;
+  /**
+   * The agent's gist of its latest turn (updates-gist).
+   */
+  gist?: ThreadGist | null;
   /**
    * How the thread's checkout differs from origin; absent outside git or not yet known.
    */

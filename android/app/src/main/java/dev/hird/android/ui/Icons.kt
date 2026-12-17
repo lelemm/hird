@@ -46,6 +46,8 @@ enum class YIcon(val path: String, val filled: Boolean = false, val glyph: Strin
     Search("M11 3a8 8 0 1 0 0 16a8 8 0 1 0 0-16z M21 21l-4.3-4.3", glyph = "search"),
     Sort("M21 16l-4 4-4-4 M17 20V4 M3 8l4-4 4 4 M7 4v16", glyph = "order"),
     Plus("M5 12h14 M12 5v14", glyph = "add"),
+    /** Updates (updates-gist): a stack of cards. */
+    Updates("M7 3h10 M5 6h14 M4 9h16v11H4z"),
     MailRead("M21 8.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8.5l9-5.5 9 5.5z M3 8.5l9 5.5 9-5.5", glyph = "mail-read"),
     Command("M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3", glyph = "commander"),
     More("M12 5.5a.5.5 0 1 0 0 .01 M12 12a.5.5 0 1 0 0 .01 M12 18.5a.5.5 0 1 0 0 .01", glyph = "more-vertical"),

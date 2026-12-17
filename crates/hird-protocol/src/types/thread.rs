@@ -335,6 +335,33 @@ pub struct GeneratedArtifact {
     pub published_at: Option<Timestamp>,
 }
 
+/// The agent's own short account of its latest turn, for the Updates screen (updates-gist):
+/// the five W's, each present only when it means something for this turn. Written by the agent
+/// through `post_update` or the `gist` of `ask_user_questions`; cleared when the next turn starts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadGist {
+    /// What was done, or what is needed.
+    pub what: String,
+    /// Why it was done, or why it is needed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// Who is involved: who asked, who must act, who it waits on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
+    /// When: a deadline, a schedule, or when it happened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    /// Where: the branch, PR, files, machine or service concerned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#where: Option<String>,
+    /// Questions for the user asked in plain text (not through a question tool).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub questions: Option<Vec<String>>,
+    /// When the agent wrote it.
+    pub at: Timestamp,
+}
+
 /// What the sidebar needs, and what the host cache stores, per thread.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -404,6 +431,9 @@ pub struct ThreadSummary {
     /// Published documents and images. Ancestors project cards from this one record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifacts: Option<Vec<GeneratedArtifact>>,
+    /// The agent's gist of its latest turn (updates-gist).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gist: Option<ThreadGist>,
     /// The agent that started this thread, possibly on another target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawned_by: Option<Address>,

@@ -105,6 +105,8 @@ class MainActivity : ComponentActivity() {
     private val openRequest = mutableStateOf<String?>(null)
     /** Settings → Hubs… is open; Add a hub is open. */
     private val hubsOpen = mutableStateOf(false)
+    /** Updates (updates-gist) is open. */
+    private val updatesOpen = mutableStateOf(false)
     private val adding = mutableStateOf(false)
     private val quit: () -> Unit = { runOnUiThread { finishAndRemoveTask() } }
     private val displayPreferences by lazy { applicationContext.getSharedPreferences("hird.display", MODE_PRIVATE) }
@@ -175,6 +177,10 @@ class MainActivity : ComponentActivity() {
                         hubsOpen.value -> HirdTheme(sel.store.view("shell"), sel.store.view("designMetrics")) {
                             dev.hird.android.ui.HubsScreen(onAdd = { adding.value = true }, onLeaveDemo = ::leaveDemo, onClose = { hubsOpen.value = false })
                         }
+                        updatesOpen.value -> HirdTheme(sel.store.view("shell"), sel.store.view("designMetrics")) {
+                            androidx.activity.compose.BackHandler { updatesOpen.value = false }
+                            dev.hird.android.ui.ThreadUpdatesScreen(onClose = { updatesOpen.value = false }, onOpen = ::openFromUpdates)
+                        }
                         failed != null -> HirdTheme(sel.store.view("shell"), sel.store.view("designMetrics")) {
                             ConnectionFailed(sel.connection.takeIf { sel.hub == null } ?: Connection("hub", hub = sel.fullName), failed,
                                 onRetry = ::retry,
@@ -187,6 +193,7 @@ class MainActivity : ComponentActivity() {
                             androidx.compose.runtime.CompositionLocalProvider(
                                 dev.hird.android.core.LocalHubKey provides sel.localKey,
                                 dev.hird.android.ui.LocalOpenHubs provides ::openHubs,
+                                dev.hird.android.ui.LocalOpenUpdates provides { updatesOpen.value = true },
                                 dev.hird.android.ui.LocalCommanderApprovalFocus provides commanderApprovalFocus,
                             ) {
                                 HirdApp(ctl.store, { name, payload, origin ->
@@ -235,6 +242,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openHubs() { hubsOpen.value = true }
+
+    /** Updates opens a card's thread (or its request) in that card's hub, which is then shown. */
+    private fun openFromUpdates(hub: dev.hird.android.core.HubRuntime, threadId: String, requestId: String?) {
+        if (HirdRuntime.running[hub.key] == null) return
+        HirdRuntime.select(applicationContext, hub.key)
+        updatesOpen.value = false
+        val ctl = hub.controller
+        if (requestId != null) ctl.send("shell.requestOpen", mapOf("threadId" to threadId, "requestId" to requestId))
+        else ctl.send("sidebar.open", mapOf("id" to threadId))
+        openRequest.value = threadId
+    }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)

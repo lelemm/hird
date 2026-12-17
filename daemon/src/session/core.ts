@@ -2350,6 +2350,7 @@ export class Core {
     }
     if (r.linkedChildren?.length) s.linkedChildren = r.linkedChildren;
     if (r.artifacts?.length) s.artifacts = [...r.artifacts];
+    if (r.gist) s.gist = { ...r.gist };
     if (r.spawnedBy) s.spawnedBy = r.spawnedBy;
     if (r.resourceIncident) s.resourceIncident = r.resourceIncident;
     if (r.schedule) s.schedule = r.schedule;

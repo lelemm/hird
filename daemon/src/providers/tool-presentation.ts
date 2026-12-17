@@ -336,6 +336,10 @@ function presentOwn(f: ToolFacts, tool: string, name: string): Presented | null 
 
   const r = (p: Presented, redundant = false): Presented => ({ ...p, name, ...(redundant && ok ? { outputRedundant: true as const } : {}) });
   switch (tool) {
+    case "post_update": {
+      const what = clip(str(a.what) ?? "", 80);
+      return r({ activeTitle: "Posting update", title: what ? `Posted update · "${what}"` : "Posted update" }, true);
+    }
     case "settle_thread":
       return r(pair("Settling", "Settled", "thread"), true);
     case "wake_me_in": {

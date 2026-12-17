@@ -313,9 +313,23 @@ object HirdRuntime {
         if (previous != null && previous !== rt) {
             teamsPermissionEpoch++
             previous.controller.send("shell.visibleRequests", mapOf("cards" to emptyList<Any>()))
-            previous.controller.send("shell.visible", mapOf("shown" to false, "hidden" to true))
+            previous.controller.send("shell.visible", mapOf("shown" to false, "hidden" to !updatesOpen))
         }
         if (shown) rt.controller.send("shell.visible", mapOf("shown" to true, "hidden" to false))
+    }
+
+    /**
+     * Whether Updates is open (updates-gist). It merges every hub's cards, so while it is open
+     * the hubs that are not shown leave the background mode and send their whole thread index
+     * (unread marks and gists), not only what their notifications need.
+     */
+    var updatesOpen = false; private set
+
+    fun watchUpdates(on: Boolean) {
+        if (updatesOpen == on) return
+        updatesOpen = on
+        val shownRt = selected
+        for (rt in running.values) if (rt !== shownRt) rt.controller.send("shell.visible", mapOf("shown" to false, "hidden" to !on))
     }
 
     /** The activity came to the front or left it: only the selected hub is ever shown. */
@@ -410,7 +424,7 @@ object HirdRuntime {
         // The foreground service is this client's tray (P375), so "Keep running in the
         // background" (trayOnClose) applies. Every hub starts hidden until it is selected.
         ctl.send("shell.ready", mapOf("tray" to true))
-        ctl.send("shell.visible", mapOf("shown" to false, "hidden" to true))
+        ctl.send("shell.visible", mapOf("shown" to false, "hidden" to !updatesOpen))
         systemLight?.let { ctl.send("shell.systemTheme", mapOf("light" to it)) }
         dev.hird.android.notify.Notifier.attach(context.applicationContext, rt)
         return rt

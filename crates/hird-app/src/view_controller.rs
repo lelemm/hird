@@ -42,6 +42,7 @@ mod settings;
 pub(crate) mod sidebar_view;
 mod transcript;
 mod terminal;
+mod thread_updates;
 #[cfg(test)]
 mod shell_tests;
 
@@ -699,6 +700,8 @@ fn notification_digest(app: &HirdApp) -> Option<Value> {
         state.hub.diagnostic_telemetry, state.hub.diagnostic_request, app.diagnostic_events().last(),
         state.hub.offer_recovery, app.hub_unreachable(), state.hub.moved_from, state.hub.moved.as_ref().map(|m| (&m.hub_id, &m.address)),
         app.client.finished.back().map(|n| (n.id, n.at_ms)),
+        // The phone's Updates merges every hub's, hidden ones too (updates-gist).
+        thread_updates::view(app, &attention),
     ]))
 }
 
@@ -890,6 +893,7 @@ fn view(
         ("transcriptPreview".into(), transcript::preview(app, &attention, preview_markdown)),
         ("composer".into(), composer::view(app, &attention, insert)),
         ("agents".into(), agents::view(app, &attention, agent_ages_ctx)),
+        ("threadUpdates".into(), thread_updates::view(app, &attention)),
         ("settings".into(), settings::view(app, settings_target)),
     ])
 }
@@ -1214,6 +1218,7 @@ fn dispatch(
             if AttentionMap::compute(&app.client.state).of(&k).is_some() { Action::OpenRequest(k) } else { Action::Open(k) }
         }),
         "agents.open" => key(app, string(payload, "id")).map(Action::Open),
+        "threadUpdates.markRead" => thread_updates::mark_read(app, payload),
         "pr.action" => pull_requests::action(app, ctx, payload),
         "header.action" => {
             header::command(app, payload);

@@ -4,6 +4,7 @@
 // other agents: they say when each tool is the right one. They are shared by every attachment
 // (the in-process server for the Claude Agent SDK, and the `hirdd mcp` bridge for Codex).
 
+import { GIST_SCHEMA, POST_UPDATE, UPDATE_INSTRUCTIONS } from "./gist.js";
 import { BROWSER_TOOLS } from "./browser.js";
 import { PR_INSTRUCTIONS, PR_TOOLS } from "../forge/tools.js";
 
@@ -48,6 +49,7 @@ export const SERVER_INSTRUCTIONS = [
   WORKTREE_INSTRUCTIONS,
   ARTIFACT_INSTRUCTIONS,
   SETTLE_INSTRUCTIONS,
+  UPDATE_INSTRUCTIONS,
   "HIRD catalog skills use the hird.<skill-name> namespace. Use list_skills to discover their descriptions and load_skill to use a relevant automatic skill or one the user asked for explicitly.",
   "These tools let you work with those other agents:",
   "- To message an agent the user mentions (\"the Claude thread\", \"thread 0198a1c4 on devbox\"): find it with `list_threads` (your own collaborators) or `find_thread` (any machine, by id or by words of its title), then `send_message`.",
@@ -98,6 +100,7 @@ const MESH_TOOLS: ToolDef[] = [
     format: { type: "string", enum: ["png"] }, cursor: str("Next ambiguity page"), transferId: str("Poll an existing copy")
   }, additionalProperties: false } },
   { name: "set_worktree", description: "Tell HIRD which git worktree or checkout of your project's repository you are working in, when it differs from the folder you started in (for example a `.wt/<name>` you created). HIRD then lists your thread under that worktree and shows its branch and changes. It does not change your working directory. Call it again when you move to another checkout.", inputSchema: { type: "object", properties: { path: str("The worktree's folder: absolute, or relative to your starting working directory.") }, required: ["path"], additionalProperties: false } },
+  { name: POST_UPDATE, description: "Post the gist of this turn to the user's Updates screen: what you did or need, and only when meaningful why, who, when and where. Replaces your previous gist. Call it once before you end each turn.", inputSchema: GIST_SCHEMA },
   { name: "settle_thread", description: SETTLE_INSTRUCTIONS + " Only affects your own thread. The user can still read the result and reopen the conversation.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "list_skills", description: "List the HIRD installation's skill catalog with descriptions and activation modes.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "load_skill", description: "Stage a relevant automatic or explicitly requested catalog skill on this target, and return the local SKILL.md path. Read that file before doing the skill's work.", inputSchema: { type: "object", properties: { id: str("Exact catalog ID, including hird. prefix.") }, required: ["id"], additionalProperties: false } },

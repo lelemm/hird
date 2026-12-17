@@ -90,6 +90,7 @@ pub struct ThreadSummary {
     pub native_id: Option<String>,   // the harness's own id, as shown in a terminal
     pub repo: Option<RepoLocation>,  // repository, path within the checkout, worktree name
     pub agents: AgentsPolicy,        // Ask | Allow — may this chat's agent work with others unasked
+    pub gist: Option<ThreadGist>,    // the agent's five-W gist of its latest turn (post_update); cleared when a turn starts
 }
 ```
 

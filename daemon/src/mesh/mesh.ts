@@ -74,6 +74,7 @@ import { NO_TIME_LIMIT, SPAWN_RESULT, TURN_REPORT, type MessageRecord, type Root
 import { TransactionalMeshStore, type MeshEdit, type ReadOnly } from "./transaction-store.js";
 import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
 import type { BrowserAsk } from "../browser/service.js";
+import { GistError, parseGist, POST_UPDATE } from "./gist.js";
 import { answersByQuestion, ASK_USER_QUESTIONS, parseQuestions } from "./user-questions.js";
 import { ProjectIconExports } from "./project-icons.js";
 import { identityBlock, type IdentityParent, PROJECT_ICON_FEATURE_QUERY, AGENT_CALL_FEATURE_QUERY, TOOLS, MESH_HARNESS_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
@@ -964,6 +965,7 @@ export class Mesh implements CoreMeshHooks {
           const id = call.question?.id ?? `mq-${randomUUID()}`;
           if (!/^mq-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) throw new ToolError("Invalid question call identity.");
           const body = resume ? null : parseQuestions(a.questions);
+          if (!resume && a.gist !== undefined) await this.postGist(rt, a.gist);
           const result = await this.core.askMeshQuestion(rt, id, body, call.signal);
           if (!result || call.signal?.aborted) return { text: "cancelled", isError: true };
           const recorded = rt.requests.get(id)!.meshQuestion!.body;
@@ -1014,6 +1016,10 @@ export class Mesh implements CoreMeshHooks {
           break;
         }
         case "call_user": text = await this.callUser(rt, a, call.signal); break;
+        case POST_UPDATE:
+          await this.postGist(rt, a);
+          text = "Posted to the user's Updates.";
+          break;
         case "settle_thread": {
           if (Object.keys(a).length) throw new ToolError("settle_thread takes no arguments and only settles your own thread.");
           if (rt.record.archived || this.core.retentionFencesThread(rt.id)) {
@@ -1219,6 +1225,32 @@ export class Mesh implements CoreMeshHooks {
       }
       throw e;
     }
+  }
+
+  /** Keeps the agent's gist of this turn on the record, for the Updates screen (updates-gist). */
+  private async postGist(rt: ThreadRuntime, value: unknown): Promise<void> {
+    if (rt.deleted) throw new ToolError("this thread no longer exists");
+    let gist;
+    try { gist = parseGist(value, nowIso()); } catch (e) {
+      if (e instanceof GistError) throw new ToolError(e.message);
+      throw e;
+    }
+    const previous = rt.record.gist;
+    rt.record.gist = gist;
+    try { await rt.saveRecord(); }
+    catch (error) {
+      if (rt.record.gist === gist) rt.record.gist = previous;
+      throw error;
+    }
+    this.core.updateIndex(rt);
+  }
+
+  /** A new turn makes the previous gist stale. */
+  private async clearGist(rt: ThreadRuntime): Promise<void> {
+    if (!rt.record.gist || rt.deleted) return;
+    delete rt.record.gist;
+    try { await rt.saveRecord(); } catch { /* The next save writes it; the summary already drops it. */ }
+    this.core.updateIndex(rt);
   }
 
   private async publishArtifact(rt: ThreadRuntime, bytes: Buffer, name: string, title: string, inlinePreview = false): Promise<string> {
@@ -3632,6 +3664,7 @@ export class Mesh implements CoreMeshHooks {
 
   async turnStarted(rt: ThreadRuntime, _turnId: TurnId, origin: TurnOrigin): Promise<void> {
     this.wakes.turnStarted(rt);
+    await this.clearGist(rt);
     if (origin === "mesh") {
       const root = this.pendingRoots.get(rt.id);
       this.pendingRoots.delete(rt.id);

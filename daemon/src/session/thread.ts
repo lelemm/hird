@@ -4,6 +4,7 @@ import { PlanLedger } from "./planning.js";
 import * as path from "node:path";
 import type {
   GeneratedArtifact,
+  ThreadGist,
   AgentsPolicy,
   ContextUsage,
   HarnessSubagent,
@@ -89,6 +90,8 @@ export interface ThreadRecord {
   repoResolved?: boolean;
   /** Immutable generated document/image references, projected in ancestor windows. */
   artifacts?: GeneratedArtifact[];
+  /** The agent's gist of its latest turn (updates-gist); cleared when a turn starts. */
+  gist?: ThreadGist;
   /** The agent that started this thread (set by the mesh). */
   spawnedBy?: string | null;
   /** Target-local pressure incident for which hirdd started this coordinator. */
