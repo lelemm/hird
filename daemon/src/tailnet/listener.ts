@@ -64,8 +64,11 @@ export interface ListenerConfig {
   tailscale: TailscaleRunner;
   spawn: Spawner;
   platform: NodeJS.Platform;
-  /** This process runs inside WSL (Linux only): Windows owns the PC's tailnet addresses. */
+  /** This process runs inside WSL (Linux only). Windows owns the PC's tailnet addresses unless
+   *  the distro runs its own Tailscale node. */
   inWsl: boolean;
+  /** Inside WSL: the distro's own Linux `tailscale` CLI and its own tailscaled socket exist. */
+  wslOwnNode?: () => boolean;
   /** This installation's `hirdd connect` (Windows host target). */
   selfConnect: { program: string; args: string[] };
   /** `wsl.exe` (Windows only). */
@@ -232,6 +235,7 @@ export class TailnetListener {
   private timer: NodeJS.Timeout | undefined;
   private backoff = BACKOFF_MIN_MS;
   private stopped = false;
+  private wslLogged = false;
   private readonly children = new Set<BridgeChild>();
   private readonly sockets = new Set<net.Socket>();
 
@@ -241,10 +245,6 @@ export class TailnetListener {
 
   /** Starts checking addresses and binding. Resolves after the first check. */
   async start(): Promise<void> {
-    if (this.cfg.platform === "linux" && this.cfg.inWsl) {
-      this.cfg.log("hirdd listen: running inside WSL; the Windows side listens for this PC");
-      return;
-    }
     await this.refresh();
   }
 
@@ -269,6 +269,16 @@ export class TailnetListener {
   async refresh(): Promise<void> {
     if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
     const recheck = this.cfg.recheckMs ?? RECHECK_MS;
+    if (this.cfg.platform === "linux" && this.cfg.inWsl && !(this.cfg.wslOwnNode?.() ?? false)) {
+      // A distro without its own tailscaled: the Windows side owns these addresses (mirrored
+      // networking shows them here too). Listen nowhere, and look again later.
+      if (!this.wslLogged) this.cfg.log("hirdd listen: inside WSL with no Tailscale node of its own; the Windows side listens for this PC");
+      this.wslLogged = true;
+      this.closeAll();
+      this.schedule(false, recheck);
+      return;
+    }
+    this.wslLogged = false;
     const res = await this.cfg.tailscale(["status", "--json"], WHOIS_TIMEOUT_MS);
     if (this.stopped) return;
     const status = res.code === 0 ? parseStatus(res.stdout) : undefined;
@@ -294,10 +304,22 @@ export class TailnetListener {
       }
     }
     if (this.stopped) return;
+    this.schedule(ok, recheck);
+  }
+
+  private schedule(ok: boolean, recheck: number): void {
     const delay = ok ? recheck : Math.min(this.backoff, recheck);
     this.backoff = ok ? BACKOFF_MIN_MS : Math.min(this.backoff * 2, recheck);
     this.timer = setTimeout(() => void this.refresh(), delay);
     this.timer.unref?.();
+  }
+
+  private closeAll(): void {
+    for (const [ip, server] of this.servers) {
+      server.close();
+      this.cfg.log(`hirdd listen: stopped listening on ${ip}`);
+    }
+    this.servers.clear();
   }
 
   private bind(ip: string): Promise<boolean> {
@@ -498,15 +520,44 @@ function isObject(v: unknown): v is Record<string, unknown> {
 // ---------------------------------------------------------------------------------------------
 // Process wiring
 
-/** Linux inside WSL (Windows owns the PC's tailnet addresses). */
+/** Linux inside WSL. */
 export function runningInWsl(): boolean {
   if (process.platform !== "linux") return false;
   try { if (fs.existsSync("/proc/sys/fs/binfmt_misc/WSLInterop")) return true; } catch { /* ignore */ }
   return os.release().toLowerCase().includes("microsoft");
 }
 
-/** The `tailscale` CLI: on PATH, else where the official installers put it. */
-export function tailscaleRunner(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): TailscaleRunner {
+const TAILSCALED_SOCKETS = ["/run/tailscale/tailscaled.sock", "/var/run/tailscale/tailscaled.sock"];
+
+/** Inside WSL: the distro's own Linux `tailscale` CLI and tailscaled socket, never Windows'
+ *  `tailscale.exe` through interop (nothing under `/mnt/`, nothing ending in `.exe`). */
+export function wslOwnTailscale(env: NodeJS.ProcessEnv, sockets: string[] = TAILSCALED_SOCKETS): { program: string; socket: string } | undefined {
+  const socket = sockets.find(s => { try { return fs.statSync(s).isSocket(); } catch { return false; } });
+  if (!socket) return undefined;
+  for (const dir of (env.PATH ?? "").split(":")) {
+    if (!dir.startsWith("/") || dir.startsWith("/mnt/")) continue;
+    const file = path.join(dir, "tailscale");
+    try {
+      const real = fs.realpathSync(file);
+      if (real.startsWith("/mnt/") || real.toLowerCase().endsWith(".exe")) continue;
+      fs.accessSync(real, fs.constants.X_OK);
+      if (!fs.statSync(real).isFile()) continue;
+      return { program: real, socket };
+    } catch { continue; }
+  }
+  return undefined;
+}
+
+/** The `tailscale` CLI: on PATH, else where the official installers put it. Inside WSL, only the
+ *  distro's own CLI, pinned to the distro's own tailscaled socket. */
+export function tailscaleRunner(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform, inWsl = false): TailscaleRunner {
+  if (platform === "linux" && inWsl) {
+    return async (args, timeoutMs) => {
+      const own = wslOwnTailscale(env);
+      if (!own) return { code: null, stdout: "", stderr: "", failure: "no Tailscale node in this distro" };
+      return run(own.program, [`--socket=${own.socket}`, ...args], { env, timeoutMs, maxBytes: 8 * 1024 * 1024 });
+    };
+  }
   const candidates = ["tailscale"];
   if (platform === "win32") candidates.push(path.join(env.ProgramFiles ?? "C:\\Program Files", "Tailscale", "tailscale.exe"));
   if (platform === "darwin") candidates.push("/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale");
@@ -529,12 +580,14 @@ export const nodeSpawner: Spawner = (program, args, env) =>
 
 /** `hirdd listen`: runs until a signal. */
 export async function runListen(env: NodeJS.ProcessEnv, home: string, script: string): Promise<void> {
+  const inWsl = runningInWsl();
   const listener = new TailnetListener({
     home,
-    tailscale: tailscaleRunner(env),
+    tailscale: tailscaleRunner(env, process.platform, inWsl),
     spawn: nodeSpawner,
     platform: process.platform,
-    inWsl: runningInWsl(),
+    inWsl,
+    wslOwnNode: () => wslOwnTailscale(env) !== undefined,
     selfConnect: { program: process.execPath, args: [...process.execArgv, script, "connect"] },
     wslExe: path.join(env.SystemRoot ?? env.windir ?? "C:\\Windows", "System32", "wsl.exe"),
     env,
@@ -544,6 +597,6 @@ export async function runListen(env: NodeJS.ProcessEnv, home: string, script: st
     process.on(sig, () => void listener.stop().then(() => process.exit(0)));
   }
   await listener.start();
-  // Inside WSL nothing is bound and no timer runs; keep the process (a service) alive anyway.
+  // Keep the process (a service) alive even while nothing is bound.
   setInterval(() => {}, 1 << 30);
 }

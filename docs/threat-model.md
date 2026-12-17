@@ -177,8 +177,10 @@ A change that breaks one is a finding unless the same change adds a decision tha
 - **`hirdd`'s tailnet listener ([tailnet-transport](decisions/tailnet-transport.md)).** `hirdd
   listen` (`daemon/src/tailnet/listener.ts`) listens on port 47381, **only on the addresses
   `tailscale status` reports for the machine** (`Self.TailscaleIPs`), never a wildcard or LAN
-  address. It re-checks them at least every 30 s. A Linux `hirdd` inside WSL does not listen,
-  because the Windows side owns the PC's addresses. It runs `tailscale whois` on each
+  address. It re-checks them at least every 30 s. Inside WSL it listens only when the distro
+  runs its own Tailscale node: the distro's Linux `tailscale` CLI, never Windows'
+  `tailscale.exe` through interop, pinned with `--socket` to the distro's own `tailscaled`
+  socket. Otherwise the Windows side owns the PC's addresses and the distro listens nowhere. It runs `tailscale whois` on each
   connection before reading a byte and accepts only the **same login** as the machine's own
   (case-insensitive) on an **untagged** node. Shared-in nodes, tagged nodes, other users and
   peers whois cannot name are closed at once with no reply. What an unproven connection can

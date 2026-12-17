@@ -924,9 +924,12 @@ On a target reached over Tailscale, the hub dials TCP port **47381** instead of 
 or `wsl.exe` child. `hirdd listen` (`daemon/src/tailnet/listener.ts`) binds that port on exactly
 the addresses `tailscale status --json` reports in `Self.TailscaleIPs`, never a wildcard or LAN
 address. It re-checks them every 30 s and binds new ones and closes vanished ones. While
-Tailscale does not answer, it retries from 2 s, doubling up to 30 s. A Linux `hirdd` inside WSL
-does not listen, because the Windows side owns the PC's tailnet addresses. Each connection then
-goes through these steps:
+Tailscale does not answer, it retries from 2 s, doubling up to 30 s. Inside WSL it listens only
+when the distro runs its own Tailscale node. That means a Linux `tailscale` CLI in the distro
+(never Windows' `tailscale.exe` through interop, nothing under `/mnt/`) and the distro's own
+`tailscaled` socket (`/run/tailscale/tailscaled.sock`), which every status and whois call is
+pinned to with `--socket`. Without that node the Windows side owns the PC's addresses, so it
+listens nowhere and looks again every 30 s. Each connection then goes through these steps:
 
 1. **Whois, before a byte is read.** `tailscale whois --json <ip>:<port>` (`[ipv6]:port`) must
    name this machine's own login (`User[Self.UserID].LoginName`, case-insensitive) and an

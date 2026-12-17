@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { PassThrough } from "node:stream";
 import type { RunResult } from "../src/util/exec.js";
 import {
-  MAX_HEADER_BYTES, TailnetListener, parseHeader, parseStatus, parseWhois, plan, readHubs, whoisAddress, writeHubs,
+  MAX_HEADER_BYTES, TailnetListener, parseHeader, parseStatus, parseWhois, plan, readHubs, whoisAddress, writeHubs, wslOwnTailscale,
   type BridgeChild, type ListenerConfig,
 } from "../src/tailnet/listener.js";
 
@@ -119,12 +119,42 @@ test("listens only on the addresses status reports, and follows them", { skip: p
   } finally { await h.listener.stop(); }
 });
 
-test("inside WSL nothing is bound", async () => {
-  const h = await start({ inWsl: true });
+test("inside WSL: nothing is bound without the distro's own Tailscale node, its addresses with one", async () => {
+  let own = false;
+  const h = await start({ inWsl: true, wslOwnNode: () => own });
   try {
     assert.deepEqual(h.listener.bound(), []);
-    assert.equal(h.calls.length, 0);
+    assert.equal(h.calls.length, 0, "no tailscale call without the distro's own node");
+    own = true;
+    await h.listener.refresh();
+    assert.deepEqual(h.listener.bound().map(b => b.address), ["127.0.0.1"]);
+    own = false;
+    await h.listener.refresh();
+    assert.deepEqual(h.listener.bound(), [], "the node went away: stop listening");
   } finally { await h.listener.stop(); }
+});
+
+test("inside WSL only the distro's own Linux tailscale and tailscaled socket count", { skip: process.platform === "win32" }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hirdd-wslts-"));
+  const bin = path.join(dir, "bin");
+  fs.mkdirSync(bin);
+  const sock = path.join(dir, "tailscaled.sock");
+  const server = net.createServer().listen(sock);
+  await new Promise(r => server.once("listening", r));
+  try {
+    const env = { PATH: `/mnt/c/Program Files/Tailscale:${bin}` };
+    assert.equal(wslOwnTailscale(env, [sock]), undefined, "no Linux CLI");
+    // Windows' CLI through interop does not count, even when linked onto a Linux PATH.
+    const exe = path.join(dir, "tailscale.exe");
+    fs.writeFileSync(exe, "#!/bin/sh\n", { mode: 0o755 });
+    fs.symlinkSync(exe, path.join(bin, "tailscale"));
+    assert.equal(wslOwnTailscale(env, [sock]), undefined, "a .exe is never used");
+    fs.unlinkSync(path.join(bin, "tailscale"));
+    fs.writeFileSync(path.join(bin, "tailscale"), "#!/bin/sh\n", { mode: 0o755 });
+    assert.deepEqual(wslOwnTailscale(env, [sock]), { program: path.join(fs.realpathSync(bin), "tailscale"), socket: sock });
+    assert.equal(wslOwnTailscale(env, [path.join(dir, "none.sock")]), undefined, "no tailscaled socket");
+    assert.equal(wslOwnTailscale(env, [exe]), undefined, "a plain file is not a socket");
+  } finally { server.close(); }
 });
 
 test("a node of the same login (case-insensitive) gets the stream; the exact stage 0 argv is spawned", async () => {
