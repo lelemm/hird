@@ -314,7 +314,10 @@ fn a_project_on_several_targets_is_listed_and_found_from_the_index() {
     assert_eq!(r["targets"], json!(["alpha", "beta"]));
     let mut found: Vec<_> = r["threads"].as_array().unwrap().iter().map(|t| t["peer"]["address"].as_str().unwrap().to_owned()).collect();
     found.sort();
-    assert_eq!(found, [Address::new(&a, &ThreadId::new("t_mine")).as_str().to_owned(), Address::new(&b, &ThreadId::new("t_theirs")).as_str().to_owned()]);
+    // Target ids are random, so compare as sets: the order of the page is by activity.
+    let mut want = vec![Address::new(&a, &ThreadId::new("t_mine")).as_str().to_owned(), Address::new(&b, &ThreadId::new("t_theirs")).as_str().to_owned()];
+    want.sort();
+    assert_eq!(found, want);
 
     let id = alpha.originate("mesh/query", json!({ "caller": caller, "target": a, "query": { "tool": "findThreads", "query": "deploy", "project": "app" } })).unwrap();
     let r = answer(&alpha, id).unwrap();
