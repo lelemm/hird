@@ -214,7 +214,7 @@ fn a_draft_in_the_project_starts_in_its_tier_and_the_mode_control_can_change_it(
     let draft = c.state.new_threads.iter().find(|d| d.id == id).unwrap().clone();
     assert_eq!(draft.mode, None, "nothing chosen by the user yet");
     let providers = c.state.target(&"local".into()).unwrap().providers.clone();
-    let row = draft_row_in(&providers, "local", &draft, pd::draft_tier(&c.state, &draft));
+    let row = draft_row_in(&providers, "local", &draft, pd::draft_tier(&c.state, &draft), &|_| None);
     let mode = row.mode.unwrap();
     assert_eq!(mode.current.as_ref().map(|m| m.as_str()), Some("auto"), "the control shows the tier's mode: the classifier");
     assert!(!mode.warn, "never a mode that never asks");
@@ -248,7 +248,7 @@ fn a_draft_whose_instance_lacks_the_tier_starts_in_its_default_and_its_row_says_
     let id = draft_in_project(&mut c, "No Auto here.");
     let draft = c.state.new_threads.iter().find(|d| d.id == id).unwrap().clone();
     let providers = c.state.target(&"local".into()).unwrap().providers.clone();
-    let row = draft_row_in(&providers, "local", &draft, pd::draft_tier(&c.state, &draft));
+    let row = draft_row_in(&providers, "local", &draft, pd::draft_tier(&c.state, &draft), &|_| None);
     assert_eq!(row.note, Some(format!("{name} has no Auto mode: this thread starts in its default mode.")));
     assert_eq!(row.mode.unwrap().current.as_ref().map(|m| m.as_str()), Some("default"));
     assert!(c.start_thread(id));
