@@ -219,6 +219,21 @@ A change that breaks one is a finding unless the same change adds a decision tha
   deletes its secret on the hub (`hub/targets/remove`), so a move never carries it and a target
   that comes back must be enrolled again. The proofs are not bound to the TCP connection: see the
   accepted relay risk below.
+- **The listener's user service (`tailnet/enroll`, `daemon/src/tailnet/service.ts`).** Enrol
+  and release are op-id requests on a connection the hub already has. They install nothing
+  that needs root and open no listener beyond `hirdd listen` above. They write, all owned by
+  the user: `hubs.json`; the launcher `$HIRD_HOME/bin/hird-listen` (`0700` in `0700`), which
+  runs only `hirdd listen` from `$HIRD_HOME/daemon/<build>/hirdd.mjs` (build names checked as
+  stage 0 checks them) with the runtime recorded at enrol; the systemd user unit
+  `~/.config/systemd/user/hird-listen.service`, the Windows Run value `HIRD listener` under
+  `HKCU`, or the LaunchAgent `~/Library/LaunchAgents/dev.hird.listen.plist`; `listen.json`
+  (`0600`: pid, build, bound addresses) and, on Windows and macOS, `listen.log`. Who can write
+  `$HIRD_HOME/daemon` can already run code as the user through stage 0, so the launcher picking
+  the newest build there adds no new authority. `loginctl enable-linger` is tried only with
+  `--no-ask-password` for the user itself; anything that needs an administrator is returned to
+  the user as a command, never run. The listener exits for a newer build only while no
+  connection is active, and on Windows it hands its port over only after the newer build has
+  bound.
 - **The hub's side of a tailnet target** (`hird_transport::tailnet`). The hub dials only the
   addresses its own Tailscale reports for the target's stable node id, and never a machine
   Tailscale says is offline; `host` is never dialled. It sends no credential: it proves the

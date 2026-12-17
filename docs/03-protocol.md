@@ -302,9 +302,13 @@ short SSH session that adds a machine.
   `{ kind: "tailscale" | "linger" | "service", message, command? }`. HIRD shows these and fixes
   none of them itself. The hub switches the target to a `tailnet` transport when `listening` is
   true. Any remaining `needs` (for example `linger`: it stops when the user logs out) are shown as
-  warnings.
+  warnings. When Tailscale is not installed, not running or not signed in, nothing is written:
+  the result has empty `node` and `host`, `listening: false` and one `tailscale` need. How the
+  service is installed on each system: [02-architecture](02-architecture.md#tailnet).
 - `tailnet/release { opId, node }` removes that hub from `hubs.json`. It returns
-  `{ remaining, uninstalled }`. The service is stopped and uninstalled only when no hub is left.
+  `{ remaining, uninstalled }`. The service is stopped and uninstalled only when no hub is left
+  (then `hubs.json` is removed too); the listener stops shortly after the answer, which may
+  travel through it. An unknown node changes nothing and returns the current hubs.
 
 ### Terminal
 

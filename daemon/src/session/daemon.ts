@@ -42,6 +42,9 @@ import { RateLimits } from "./ratelimits.js";
 import { HubHost, type HubHostOptions } from "./hub-host.js";
 import { ResourceCoordinator } from "./resource-coordinator.js";
 import { Schedules, type ScheduleClock } from "./schedules.js";
+import { TailnetService, defaultServiceDeps, type ServiceDeps } from "../tailnet/service.js";
+import { METHODS } from "../protocol/generated/constants.js";
+import { RpcError } from "../protocol/rpc.js";
 
 /** The on-disk state format. Separate from the protocol version and the build. */
 export const STATE_FORMAT = 2;
@@ -95,6 +98,8 @@ export interface DaemonConfig {
   /** The forge's runners (tests stand in a fake `gh` / `az`). */
   forge?: Partial<Pick<ForgeOptions, "runner" | "http" | "now" | "minAskMs" | "debounceMs">>;
   hubHost?: HubHostOptions;
+  /** tailnet/enroll and tailnet/release: tests inject the runners and a temporary home. */
+  tailnet?: Partial<ServiceDeps>;
   /** Schedules (P627): tests inject the clock. */
   schedules?: { clock?: ScheduleClock };
 }
@@ -376,6 +381,7 @@ export class Daemon implements FrozenCoreHost {
   private loadDumpPending: Promise<void> | undefined;
   private readonly clientOptions: ClientOptions;
   private readonly hubHost?: HubHost;
+  private readonly tailnet?: TailnetService;
   private reportSealing?: (progress: SealProgress) => void;
   private restoreFence?: RestoreFence;
   private restoreLockRecoveredAt?: string;
@@ -429,6 +435,29 @@ export class Daemon implements FrozenCoreHost {
     const hubHostPlatform = config.hubHost?.platformForTests ?? process.platform;
     if (hubHostPlatform === "linux" || hubHostPlatform === "win32") {
       this.hubHost = new HubHost(config.env, () => this.core.uploads.allocateStream(), (l) => this.log(l), config.hubHost);
+    }
+    const tailnetPlatform = config.tailnet?.platform ?? process.platform;
+    if (tailnetPlatform === "linux" || tailnetPlatform === "win32" || tailnetPlatform === "darwin") {
+      // The tailnet transport's user service (docs/03-protocol.md#tailnet-enrolment).
+      const tailnet = new TailnetService({
+        ...defaultServiceDeps(config.home, config.env, config.build, process.argv[1] ?? "", (l) => this.log(l)),
+        ...config.tailnet,
+      });
+      this.tailnet = tailnet;
+      const gate = (client: { view: { features: { allows(c: "tailnetEnroll"): boolean } } }) => {
+        if (!client.view.features.allows("tailnetEnroll")) throw new RpcError("capability_missing", "tailnet enrolment was not negotiated");
+      };
+      this.extraMethods.set(METHODS.TAILNET_ENROLL, (client, p) => {
+        gate(client);
+        return this.core.ops.run(METHODS.TAILNET_ENROLL, p.opId, () => tailnet.enroll(p.hub as never));
+      });
+      this.extraMethods.set(METHODS.TAILNET_RELEASE, (client, p) => {
+        gate(client);
+        return this.core.ops.run(METHODS.TAILNET_RELEASE, p.opId, () => tailnet.release(p.node));
+      });
+      // A service definition left pointing at a removed runtime or build is mended; a running
+      // listener is never restarted.
+      void tailnet.repair().catch((e) => this.log(`tailnet: ${(e as Error).message}`));
     }
     this.projectIconGeneration = new ProjectIconGeneration(config.home, this.core, persistence);
     for (const [method, handler] of this.projectIconGeneration.methods()) this.extraMethods.set(method, handler);
@@ -702,6 +731,8 @@ export class Daemon implements FrozenCoreHost {
   terminalSupport() { return { unavailableReason: terminalUnavailableReason }; }
 
   hubHostSupported() { return this.hubHost !== undefined; }
+
+  tailnetEnrollSupported() { return this.tailnet !== undefined; }
 
   textSearchSupported() { return this.core.textSearch?.available === true; }
   channelsSupported() { return !this.config.noSocket; }

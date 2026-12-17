@@ -978,6 +978,53 @@ listens nowhere and looks again every 30 s. Each connection then goes through th
    standard error goes to `hirdd listen`'s log, at most 16 KiB per connection. When the socket
    closes the child is killed, and when the child ends the socket is closed.
 
+**The listener as a user service (`tailnet/enroll`, `daemon/src/tailnet/service.ts`).** The
+hub asks a target to serve it over Tailscale with `tailnet/enroll`
+([protocol](03-protocol.md#tailnet-enrolment)). `hirdd` checks Tailscale (`tailscale status
+--json`, with the WSL rule above: inside WSL only the distro's own node), adds the hub to
+`hubs.json` (the same node only renames it), then installs and starts `hirdd listen` as a
+service **of this user, never root**:
+
+- **Linux** (and a WSL distro with its own node): a systemd user unit,
+  `~/.config/systemd/user/hird-listen.service` (`HIRD_LISTEN_UNIT` renames it, for tests),
+  with `Restart=always`, `RestartSec=5`, `KillMode=process` (a `hirdd serve` started from a
+  bridged connection outlives the listener) and `HIRD_HOME` only when it is not the default.
+  Its `ExecStart` is a launcher, `$HIRD_HOME/bin/hird-listen` (`0700`), which runs the newest
+  installed `$HIRD_HOME/daemon/<build>/hirdd.mjs` in stage 0's order (the highest build number;
+  a development build runs itself) with the runtime that enrolled it, as `hirdd listen`. Then
+  `systemctl --user daemon-reload` (when a file changed) and `enable --now`. A running listener
+  is never restarted by enrol: it may carry the very connection. Linger is read with `loginctl
+  show-user`; when it is off, `loginctl --no-ask-password enable-linger` is tried once, and if
+  that is refused the result carries a `linger` need with `sudo loginctl enable-linger <user>`.
+  Without a user manager the result carries a `service` need.
+- **Windows:** the per-user Run value `HIRD listener` under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, quoted as the hub's own:
+  `"<runtime>" "<newest bundle>" listen` (plus `--home <dir>` for a non-default home), and the
+  listener started detached at once, its output in `$HIRD_HOME/listen.log`.
+- **macOS** (not yet tried on a Mac): a LaunchAgent, `~/Library/LaunchAgents/dev.hird.listen.plist`,
+  running the launcher with `KeepAlive` and `AbandonProcessGroup`, loaded with `launchctl
+  bootstrap gui/<uid>` (or `kickstart` when it is loaded already).
+
+While bound, the listener writes `$HIRD_HOME/listen.json` (`{pid, build, addresses, atMs}`,
+`0600`) and removes it when nothing is bound or it stops. Enrol waits up to 10 s for that file
+with a live pid and answers `listening` accordingly. `needs` are warnings: the hub switches the
+target as soon as `listening` is true.
+
+**Self-update.** Every 60 s, while no connection is being checked or bridged, the listener
+looks for a newer installed build than its own (the order above). Under the Linux unit or the
+LaunchAgent (`HIRD_LISTEN_SUPERVISED=1`) it exits, and the service manager starts the launcher
+again, which runs the newest. On Windows it closes its sockets, starts the newer build
+detached, and exits once that one has written `listen.json`; only then does the Run value name
+the newer build. If the newer one does not bind within 20 s, the old one binds again and does
+not try that build again. A listener started by hand is never asked to exit. At start,
+`hirdd serve` with a hub in `hubs.json` checks that the service definition names a runtime and
+a build that exist, and rewrites the launcher (or the Run value) when not, without restarting
+a running listener.
+
+**Release.** `tailnet/release` removes the hub. When none is left it deletes `hubs.json`,
+disables and removes the unit (or the Run value, or the LaunchAgent) and the launcher, and
+stops the listener about 2 s after answering, since the answer may travel through it.
+
 If the previous daemon is sealing inherited journals after an upgrade, the successor waits
 for its writer claim. It reports `hirdd startup sealing: N/M` on standard error while it waits.
 The wait scales with the remaining work and caps at 35 seconds, leaving room to initialize

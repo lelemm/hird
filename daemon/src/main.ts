@@ -2,7 +2,8 @@
 //
 //   hirdd serve      the persistent per-user daemon, on a user-only Unix socket
 //   hirdd connect    a stdio ⇄ socket bridge; starts the daemon (detached) if none is serving
-//   hirdd listen     the tailnet listener (port 47381 on this machine's Tailscale addresses only);
+//   hirdd listen     the tailnet listener (port 47381 on this machine's Tailscale addresses only;
+//                    run by the user service `tailnet/enroll` installs, src/tailnet/service.ts);
 //                    each accepted connection becomes one stage 0 / `hirdd connect` stream
 //                    (src/tailnet/listener.ts, docs/decisions/tailnet-transport.md)
 //   hirdd channel    debug bridge to the local channel endpoint
@@ -200,9 +201,13 @@ async function main(): Promise<void> {
       await connect();
       return;
     case "listen": {
+      // `--home <dir>`: the Windows Run value cannot set HIRD_HOME, so a non-default home is
+      // passed this way (src/tailnet/service.ts).
+      const home = flag(args, "--home");
+      if (home) process.env.HIRD_HOME = home;
       const { defaultHome } = await import("./util/home.js");
       const { runListen } = await import("./tailnet/listener.js");
-      await runListen(process.env, defaultHome(), process.argv[1]!);
+      await runListen(process.env, defaultHome(), process.argv[1]!, BUILD);
       return;
     }
     case "channel": {

@@ -32,6 +32,7 @@ export interface FrozenCoreHost {
   terminalSupport?(): { unavailableReason?: string };
   entraSignInSupported?(): boolean;
   hubHostSupported?(): boolean;
+  tailnetEnrollSupported?(): boolean;
   textSearchSupported?(): boolean;
   channelsSupported?(): boolean;
   daemonInfo(): DaemonInfo;
@@ -448,6 +449,7 @@ export class ServerConnection implements ConnectionView {
     if (terminal && !terminal.unavailableReason) capabilities.push("terminal");
     capabilities.push("budgetTimeLimit", "transcription", "voiceCall", "voiceCallLanguage", "voiceCallPresence");
     if (this.host.hubHostSupported?.()) capabilities.push("hubHost", "hubHostRoutes");
+    if (this.host.tailnetEnrollSupported?.()) capabilities.push("tailnetEnroll");
     if (this.host.textSearchSupported?.()) capabilities.push("textSearch");
     if (this.host.channelsSupported?.()) capabilities.push("channels", "dialogFiles");
     if (threadFamilyRetention) capabilities.push("threadFamilyRetention");
