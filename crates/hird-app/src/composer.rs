@@ -2096,7 +2096,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
     let p = app.p;
     // The instance the draft shows is its own from now on: images, skills, Plan and Send all
     // read it, and a later rate limit cannot move it (`new-thread-rate-limit`).
-    app.pin_draft_instance(id);
+    app.pin_shown_draft_instance(id);
     let Some(d) = app.client.state.new_threads.iter().find(|d| d.id == id).cloned() else { return };
     let target_name = d.target.as_ref().map(|target| app.client.state.target_name(target));
     let preferred = app.ui.chat_width;
@@ -2511,6 +2511,50 @@ mod tests {
             }]);
         }
         assert!(!crate::planning::active(&app, &k), "Plan toggle must not open the review pane");
+    }
+
+    #[test]
+    fn a_shown_draft_takes_its_default_instance_only_once_the_rate_limits_are_known() {
+        use hird_protocol::attach::{AccountInstance, AccountRateLimits};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        for _ in 0..6 { app.pump_demo(); }
+        let local = hird_protocol::TargetId::new("local");
+        let target = app.client.state.targets.iter_mut().find(|t| t.entry.id == local).unwrap();
+        for p in &mut target.providers {
+            p.status = hird_protocol::ProviderStatus::Ready;
+        }
+        assert!(target.providers.len() >= 2, "two ready instances on local");
+        let (first, second) = (target.providers[0].instance.clone(), target.providers[1].instance.clone());
+        let id = app.client.new_thread("local".into(), Some("/home/dev/api".into()));
+        let instance = |app: &HirdApp| app.client.state.new_threads.iter().find(|d| d.id == id).unwrap().instance.clone();
+        // Attached, targets ready, the limits not answered yet: drawing the draft pins nothing.
+        app.client.state.rate_limits.accounts.clear();
+        app.client.state.rate_limits.loaded = false;
+        app.pin_shown_draft_instance(id);
+        assert_eq!(instance(&app), None);
+        // The limits arrive with the first instance's account at 100%: the default is the other.
+        app.client.state.rate_limits.accounts = vec![AccountRateLimits {
+            key: "k".into(),
+            kind: hird_protocol::ProviderKind::new("any"),
+            label: None,
+            email: None,
+            windows: vec![hird_protocol::RateLimitWindow {
+                id: "session".into(),
+                label: "5h".into(),
+                scope: None,
+                used_percent: 100,
+                resets_at: Some(hird_protocol::Timestamp::new("2999-01-01T00:00:00Z")),
+                window_minutes: Some(300),
+            }],
+            at: hird_protocol::Timestamp::new("2026-12-17T12:00:00Z"),
+            targets: vec![local.clone()],
+            instances: vec![AccountInstance { target: local, instance: first }],
+            stale: false,
+        }];
+        app.client.state.rate_limits.loaded = true;
+        app.pin_shown_draft_instance(id);
+        assert_eq!(instance(&app), Some(second));
     }
 
     #[test]

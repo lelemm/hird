@@ -2468,6 +2468,20 @@ impl HirdApp {
     /// (effort, mode, speed, Plan) is set — so images, skills, Plan and Send all read the same
     /// instance and a later limit cannot move the draft's settings to another harness.
     pub(crate) fn pin_draft_instance(&mut self, id: u64) {
+        self.pin_draft_instance_when(id, false);
+    }
+
+    /// [`Self::pin_draft_instance`] when the draft is drawn: only once the hub's rate limits
+    /// are known, so a draft drawn just after attaching is not pinned to an instance whose limit
+    /// has not arrived yet.
+    pub(crate) fn pin_shown_draft_instance(&mut self, id: u64) {
+        self.pin_draft_instance_when(id, true);
+    }
+
+    fn pin_draft_instance_when(&mut self, id: u64, drawn: bool) {
+        if drawn && !self.client.state.rate_limits.loaded {
+            return;
+        }
         let now = self.now();
         let state = &self.client.state;
         let Some(d) = state.new_threads.iter().find(|d| d.id == id && d.instance.is_none()) else { return };

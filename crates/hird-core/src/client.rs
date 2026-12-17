@@ -2624,6 +2624,10 @@ impl Client {
     }
 
     fn on_error(&mut self, call: Call, error: &ErrorObject) {
+        if matches!(call, Call::RateLimits) {
+            // Answered, if only with an error (a hub without rate limits): nothing more to wait for.
+            self.state.rate_limits.loaded = true;
+        }
         if let Call::Sync { target, .. } = &call {
             // Answered, if only with an error: the index is as known as it will get.
             self.state.hub.index_pending.remove(target);

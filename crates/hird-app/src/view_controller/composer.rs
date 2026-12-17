@@ -122,7 +122,7 @@ pub(super) fn upkeep(app: &mut HirdApp) {
     let Some(draft) = app.open_composer() else { return };
     // The instance the draft shows is its own from now on (as on the desktop, `draft_view`).
     if let DraftRef::New(id) = &draft {
-        app.pin_draft_instance(*id);
+        app.pin_shown_draft_instance(*id);
     }
     // The new-thread sentence lists the project's checkouts on disk (P609).
     if let DraftRef::New(id) = &draft
