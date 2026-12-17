@@ -259,6 +259,12 @@ No new listener, connection to a target or arbitrary probe destination is expose
 - No second SSH session, `wsl.exe` or side channel to a target, except the short sessions the
   invariant lists. The window owns no target connection.
 - Cross-target traffic passes only through the user's own hub, between targets the user added.
+- One name per project (cross-machine-projects): a project's name reported by one target can
+  make the hub send `project/rename` to the other registrations of the same repository identity
+  on the user's other targets. Only the name moves, as text, through the existing method with
+  the hub's own operation ids; a name is never a path or a command. A target that reports
+  another repository's identity reaches that project's name on the other targets — the same
+  reach it already has over the shared icon (P481).
 
 ### Authentication of agents (invariant 13, P442, D183)
 

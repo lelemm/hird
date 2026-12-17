@@ -201,10 +201,17 @@ export class ProjectStore {
     });
   }
 
+  /**
+   * Renames a project. `renamedAt` notes when the name last changed, so that a hub keeping one
+   * name per project across targets lets the later of two renames win (cross-machine-projects).
+   * The same name again changes nothing.
+   */
   rename(id: string, name: string): Promise<Project> {
     return this.update((draft) => {
       const p = this.require(id, draft);
+      if (p.name === name) return { changed: false, value: wire(p) };
       p.name = name;
+      p.renamedAt = nowIso();
       return { changed: true, value: wire(p) };
     });
   }

@@ -1062,10 +1062,43 @@ generated icon, replacing or removing the icon on any copy affects every registr
 that shares it. Separate hubs have separate libraries.
 
 **Migration (P601, orchestrator under owner delegation, 2026-12-05).** Existing registrations
-remain per target. The upgrade never merges, renames or moves projects or their threads. Compute
+remain per target. The upgrade never merges, renames or moves projects or their threads (renaming: superseded by [one name per project](#one-name-per-project), 2026-12-17). Compute
 repository identities lazily from existing registration folders. As no pre-upgrade icons exist,
 the first explicit icon choice on any copy supplies the shared icon. Unresolved identities
 retain registration-local icons; if later resolved, conflicting artwork is retained for review.
+
+#### One name per project
+
+**Confirmed (owner, 2026-12-17), [cross-machine-projects](decisions/cross-machine-projects.md).**
+Registrations with the same P481 repository identity (`ProjectIconRepoIdentity::Known`) are
+one project and carry one name. The hub keeps it, using the icon library's bindings of
+registrations to identities (no second binding):
+
+- **Migration, once.** At the first start of a hub with this change, each identity whose
+  registrations carry different names takes the name of its earliest registration (`createdAt`;
+  target id, then project id, break ties), and every other registration is renamed to it with
+  `project/rename`, each with its own operation id. The hub records durably that the migration
+  ran. Registrations on targets that are offline then come from the hub's durable catalog and
+  are renamed when their target reconnects. A target the hub first sees afterwards joins
+  (below). This supersedes P601's "never renames" for names only.
+- **Renaming** any registration — from Settings, from another hub, on any target — renames the
+  project: the hub sends `project/rename` to every other registration of the identity. Each
+  owed rename is queued durably; a target away at the time is renamed when it reconnects.
+- **Renamed while apart.** When two registrations were renamed while their targets were apart,
+  the later rename wins (by the `renamedAt` `hirdd` stamps; from an older `hirdd`, the time
+  the hub saw the new name). The other registration is renamed to it, and the hub shows a
+  notice saying which name replaced which, on which machines.
+  A rename on a target that already had the project's current name always wins: it came
+  after that name, so the clocks of different machines are never compared for it.
+- **Joining.** A registration created later, or one that enters the identity on Change Folder,
+  takes the project's name. The first registration of a new identity names the project.
+- **No blind retries.** The hub marks an owed rename as sent before writing it. If the
+  connection or the hub stops before the answer, the rename is shown as uncertain and never
+  sent again; a refused rename is shown too. A later rename of the project is a new operation.
+- Registrations without a known identity (no origin, an ambiguous or local origin, an older
+  `hirdd`) are projects on their own and are never renamed by the hub. A fork (a different
+  effective origin) is a different project. The name stays on the target, so `hirdd` knows it
+  without the hub.
 
 **Proposed (P481).** The shared key combines the repository's normalised fetch
 `origin` and the project's path relative to the Git checkout root. Use `.` for the root

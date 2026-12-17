@@ -97,6 +97,9 @@ struct State {
     page_items: usize,
     deliver_fails: bool,
     projects: Vec<hird_protocol::Project>,
+    /// Every `project/rename` received; `hold_renames`: never answered (the connection drops).
+    project_renames: Vec<hird_protocol::ProjectRenameParams>,
+    hold_renames: bool,
     usage_reports: Vec<hird_protocol::MeshUsageParams>,
     usage_exhausted: bool,
     /// Conversations beyond the discovery caps: not in the index, found by `thread/lookup`.
@@ -572,6 +575,20 @@ impl FakeDaemon {
         self.lock().projects = projects;
     }
 
+    pub fn projects(&self) -> Vec<hird_protocol::Project> {
+        self.lock().projects.clone()
+    }
+
+    /// Every `project/rename` received.
+    pub fn project_renames(&self) -> Vec<hird_protocol::ProjectRenameParams> {
+        self.lock().project_renames.clone()
+    }
+
+    /// Leave `project/rename` unanswered (it is still recorded).
+    pub fn hold_project_renames(&self, hold: bool) {
+        self.lock().hold_renames = hold;
+    }
+
     /// What `provider/list` answers.
     pub fn set_providers(&self, providers: Vec<Value>) {
         self.lock().providers = providers;
@@ -948,6 +965,9 @@ impl FakeDaemon {
                         s.held_voice_start = Some((conn_id, reply));
                         return;
                     }
+                }
+                if method == names::PROJECT_RENAME && self.lock().hold_renames {
+                    return;
                 }
                 if matches!(method.as_str(), names::THREAD_LOOKUP | names::MESH_QUERY | names::SEARCH_TEXT) {
                     let mut s = self.lock();
@@ -1430,6 +1450,24 @@ impl FakeDaemon {
                 Ok(json!({ "receipt": receipt }))
             }
             names::PROJECT_LIST => Ok(json!({ "projects": s.projects })),
+            names::PROJECT_RENAME => {
+                let p: hird_protocol::ProjectRenameParams = serde_json::from_value(params).map_err(bad)?;
+                s.project_renames.push(p.clone());
+                if s.hold_renames {
+                    return Ok(Value::Null);
+                }
+                let Some(project) = s.projects.iter_mut().find(|x| x.id == p.project_id) else {
+                    return Err(ErrorObject::new(ErrorCode::InvalidParams, "no such project"));
+                };
+                project.name = p.name;
+                project.renamed_at = Some(hird_protocol::Timestamp::new("2026-12-17T12:00:00Z"));
+                let project = project.clone();
+                let update = frame(&Message::notification(names::PROJECT_UPDATED, json!({ "projects": s.projects })));
+                for c in s.conns.values() {
+                    let _ = c.tx.send(update.clone());
+                }
+                Ok(json!({ "project": project }))
+            }
             names::THREAD_SET_MODE => {
                 s.mode_changes
                     .push(serde_json::from_value(params).map_err(bad)?);

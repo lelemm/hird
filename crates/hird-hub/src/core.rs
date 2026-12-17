@@ -145,6 +145,9 @@ pub(crate) enum CoreEvent {
     /// A thread read the hub answered from its cache (P617); `None`: the target must answer it.
     CacheRead { client: ClientKey, id: RpcId, key: Key, params: Value, outcome: Option<Result<Value, String>> },
     ProjectIconsChanged { snapshot: attach::HubProjectIconListResult, notification: Option<Message> },
+    /// `project/rename`s owed to connected targets (already marked sent) and name notices
+    /// no window has shown (cross-machine-projects).
+    ProjectNames { renames: Vec<crate::project_icons::NameRename>, notices: Vec<(i64, crate::project_icons::NameNotice)> },
     ProjectIconRead { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
     ProjectIconChunk { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
     FamilyStarted(Box<retention::StartResult>),
@@ -429,6 +432,8 @@ enum Pending {
     /// A peer request forwarded to another target; its answer goes back to the source.
     PeerForward { source: TargetId, generation: u64, peer_id: RpcId, method: &'static str },
     ProjectList,
+    /// A `project/rename` the hub sent to keep one name per project.
+    ProjectName { op: OpId },
     /// `inbox/list` after a connection is ready (P418).
     InboxList,
     Discovery,
@@ -1321,6 +1326,7 @@ impl Core {
                 self.reply(client, id, result);
             }
             CoreEvent::StoreError(e) => log(format!("store: {e}")),
+            CoreEvent::ProjectNames { renames, notices } => self.project_names(renames, notices),
             CoreEvent::CacheEvicted { keys, store_error, retention_error } => {
                 if let Some(e) = store_error {
                     log(format!("store: {e}"));
@@ -2400,6 +2406,11 @@ impl Core {
         {
             self.agent_call_android_attached(client);
         }
+        if first && state == Hello::Attached {
+            // Project name notices no window has shown yet (cross-machine-projects).
+            self.worker.submit(|s| s.project_icons.name_notices().ok().filter(|n| !n.is_empty())
+                .map(|notices| CoreEvent::ProjectNames { renames: Vec::new(), notices }));
+        }
         // The same window run attaching again: its old connection is dead even if this hub
         // has not seen it close (a phone's stalled link, P618). Its dictations end now, so the
         // window can start them again on this connection (one per thread on a target).
@@ -3118,8 +3129,10 @@ impl Core {
         // Batched events of this connection are still valid: commit them.
         self.flush_batches();
         let mut transfer_asks = Vec::new();
+        let mut renames = Vec::new();
         for (_, pending) in conn.pending {
             match pending {
+                Pending::ProjectName { op } => renames.push(op),
                 Pending::Transfer(ask) => transfer_asks.push(ask),
                 Pending::Routed { client, id: rid, method, op, read, .. } => {
                     if let Some(thread) = read && let Some(c) = self.clients.get_mut(&client) {
@@ -3180,6 +3193,13 @@ impl Core {
             for (client, rid, _) in sub.waiters {
                 self.view_prepared(client, &key, rid, Err(err(ErrorCode::TargetOffline, "the connection to the target dropped")));
             }
+        }
+        if !renames.is_empty() {
+            // Never sent again (invariant 10): the user is told it may not have happened.
+            self.worker.submit(move |s| {
+                if let Err(e) = s.project_icons.renames_uncertain(&renames) { return Some(CoreEvent::StoreError(e)); }
+                s.project_icons.name_notices().map_or_else(|e| Some(CoreEvent::StoreError(e)), |notices| Some(CoreEvent::ProjectNames { renames: Vec::new(), notices }))
+            });
         }
         self.uploads_on_closed(id);
         self.transfer_closed(id, &transfer_asks);
@@ -3464,6 +3484,43 @@ impl Core {
         None
     }
 
+    /// Sends the `project/rename`s owed to connected targets (cross-machine-projects). The
+    /// store marks them sent before they are written, so none is ever sent twice.
+    fn flush_project_names(&mut self) {
+        let ready: Vec<TargetId> = self.targets.iter().filter(|(_, t)| t.conn.as_ref().is_some_and(|c| c.ready)).map(|(id, _)| id.clone()).collect();
+        self.worker.submit(move |s| {
+            let renames = match s.project_icons.take_renames(&ready) { Ok(r) => r, Err(e) => return Some(CoreEvent::StoreError(e)) };
+            let notices = s.project_icons.name_notices().unwrap_or_default();
+            (!renames.is_empty() || !notices.is_empty()).then_some(CoreEvent::ProjectNames { renames, notices })
+        });
+    }
+
+    fn project_names(&mut self, renames: Vec<crate::project_icons::NameRename>, notices: Vec<(i64, crate::project_icons::NameNotice)>) {
+        let mut unsent = Vec::new();
+        for r in renames {
+            let params = hird_protocol::ProjectRenameParams { op_id: r.op_id.clone(), project_id: r.project_id, name: r.name };
+            if !self.send::<methods::ProjectRename>(&r.target, &params, Pending::ProjectName { op: r.op_id.clone() }) {
+                unsent.push(r.op_id);
+            }
+        }
+        if !unsent.is_empty() {
+            self.worker.submit(move |s| s.project_icons.renames_unsent(&unsent).err().map(CoreEvent::StoreError));
+        }
+        if notices.is_empty() { return; }
+        let ids: Vec<i64> = notices.iter().map(|(id, _)| *id).collect();
+        // Kept until a window has shown them.
+        if !self.clients.values().any(|c| c.hello == Hello::Attached) {
+            self.worker.submit(move |s| { s.project_icons.name_notices_unclaimed(&ids); None });
+            return;
+        }
+        let names: HashMap<TargetId, String> = self.settings.targets.iter().map(|d| (d.id.clone(), d.name.to_string())).collect();
+        for (_, n) in notices {
+            let text = n.text(|t| names.get(t).cloned().unwrap_or_else(|| "another machine".into()));
+            self.notify_all(attach::names::PROJECT_NAME_NOTICE, to_value(&attach::HubProjectNameNotice { text }));
+        }
+        self.worker.submit(move |s| s.project_icons.name_notices_shown(&ids).err().map(CoreEvent::StoreError));
+    }
+
     /// Broadcasts a target's state again (its update changed).
     fn refresh_state(&mut self, id: &TargetId) {
         if let Some(s) = self.targets.get(id).map(|t| t.state.clone()) {
@@ -3668,6 +3725,14 @@ impl Core {
                     if let Err(e) = s.cache.replace_projects(&target, &result.projects) { return Some(CoreEvent::StoreError(e.to_string())); }
                     Some(CoreEvent::ProjectIconsChanged { snapshot: s.project_icons.list(), notification: Some(Message::notification(ext::names::PROJECTS_CHANGED,json!({"target":target}))) })
                 });
+                self.flush_project_names();
+            }
+            Pending::ProjectName { op } => {
+                let outcome = outcome.and_then(|w| self.decode_typed::<methods::ProjectRename>(id, w)).map(|_| ()).map_err(|e| e.message);
+                self.worker.submit(move |s| {
+                    if let Err(e) = s.project_icons.rename_answered(&op, outcome) { return Some(CoreEvent::StoreError(e)); }
+                    s.project_icons.name_notices().map_or_else(|e| Some(CoreEvent::StoreError(e)), |notices| Some(CoreEvent::ProjectNames { renames: Vec::new(), notices }))
+                });
             }
             Pending::Discovery => {
                 let Ok(result) = outcome.and_then(|w| self.decode_typed::<DiscoveryCapsMethod>(id, w)) else { return };
@@ -3846,6 +3911,7 @@ impl Core {
                     if let Err(e) = s.cache.replace_projects(&target, &p.projects) { return Some(CoreEvent::StoreError(e.to_string())); }
                     Some(CoreEvent::ProjectIconsChanged { snapshot: s.project_icons.list(), notification: Some(Self::routed_notification(&target,names::PROJECT_UPDATED,to_value(&p))) })
                 });
+                self.flush_project_names();
             }
             Inbound::StreamCredit(p) => {
                 if !self.attach_tunnel_target_credit(id, &p) && !self.voice_input_credit(id, &p) {

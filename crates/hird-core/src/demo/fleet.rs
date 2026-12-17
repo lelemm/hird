@@ -1016,6 +1016,7 @@ impl Fleet {
             icon_repo_identity: None,
             folder_missing: None,
             created_at,
+            renamed_at: None,
             discovery: Some(hird_protocol::ProjectDiscovery::Enabled),
             default_tier: Some(hird_protocol::ProjectDefaultTier::HarnessDefault),
         };

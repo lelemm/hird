@@ -3229,6 +3229,10 @@ impl Client {
             }
             return;
         }
+        if method == attach::names::PROJECT_NAME_NOTICE {
+            if let Ok(n) = serde_json::from_value::<attach::HubProjectNameNotice>(params) { self.notice(n.text); }
+            return;
+        }
         if method == attach::names::PROJECT_ICON_CHANGED {
             if let Ok(snapshot) = serde_json::from_value(params) { self.state.project_icons = Some(snapshot); }
             return;
