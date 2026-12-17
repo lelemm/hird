@@ -1740,15 +1740,40 @@ quiet samples (about 60 seconds). Missing metrics
 are not zero. Non-Linux equivalents remain to be implemented.
 
 The Linux target daemon samples without an attached host. When it has active
-HIRD-controlled threads and an available provider advertises Full access, it
+or measurably heavy HIRD-controlled threads and an available provider advertises Full access, it
 fences one coordinator launch durably before sending it to that provider. An
 uncertain launch is not retried, even after restart, until a new pressure
 episode. The coordinator has its own root thread, with no parent delegation.
-The detector writes one HIRD-authored notice per eligible active local thread,
+The detector writes one HIRD-authored notice per eligible active or heavy local thread,
 including the coordinator address, into the mesh and transcript. It attempts
 steering or the provider's native mid-turn delivery; if neither is possible,
 the notice is visible immediately and stays queued for the next supported
 boundary instead of silently stopping the turn.
+
+Whether a thread has a turn running is not evidence of cost: a harness's
+background job (a build started with `run_in_background`, say) keeps running
+after the turn ends, while HIRD shows the thread idle. So while any PSI reading
+is above its high level, and during an incident, the daemon also reads
+`/proc/*/stat` every sample and attributes CPU time and resident memory over the
+interval to threads ([resource-pressure-attribution](decisions/resource-pressure-attribution.md),
+Proposed). Every harness marks the commands it runs with the conversation id in
+an environment variable (`processEnvKeys`: `CODEX_THREAD_ID`,
+`ANTIGRAVITY_CONVERSATION_ID`, `CLAUDE_CODE_SESSION_ID`;
+[verified](research/harness-surfaces.md#which-conversation-a-process-belongs-to-verified-2026-12-16)),
+which survives `nohup`, `setsid` and reparenting; a mark naming a native
+subagent counts for the thread that runs it. A process carrying a mark belongs
+to that thread; when a harness runs inside another thread's shell, the inner
+mark wins. Without a mark, a process descending from a harness process that
+serves one conversation (`processRoots`, Claude Code) belongs to that thread.
+Anything else is matched by working folder to the most specific thread folder,
+never the home folder; a folder shared by more than three threads is reported
+as unclear. A thread with at
+least half a core or 1 GiB attributed joins the notified threads even when
+idle; its notice states the measured load and job. The coordinator's prompt
+lists the measured threads, the total and the unattributed remainder, so load
+is called "outside HIRD" only when it is. Job names are the outermost non-shell
+command below the harness, truncated and with likely credentials redacted. One
+scan of about 1,500 processes takes about 60 ms and runs only under pressure.
 
 The coordinator asks what work is in progress, identifies costly workloads,
 and introduces their threads to one another to negotiate resource-intensive

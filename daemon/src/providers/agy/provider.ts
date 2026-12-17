@@ -544,6 +544,12 @@ export class AgyProvider implements HarnessProvider {
 
   // ── Probe ─────────────────────────────────────────────────────────────────────────────────
 
+  /** Verified on agy cli-1.5.32 (2026-12-16): commands carry the ACP session id; a
+   *  subagent's commands also carry its root conversation's. */
+  processEnvKeys(): readonly string[] {
+    return ["ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID"];
+  }
+
   async probe(): Promise<ProbeResult> {
     const storeBase = {
       key: agyStoreKey(this.opts.homeDir),

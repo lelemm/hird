@@ -5258,6 +5258,45 @@ ${plan.markdown}` : p.feedback!;
 
   // ── Agent mesh API (WP7) ───────────────────────────────────────────────────────────────
 
+  /** Harness process pid → thread id, where one process serves one conversation. */
+  harnessProcessRoots(): Map<number, string> {
+    const roots = new Map<number, string>();
+    for (const instance of this.registry.all()) {
+      let listed: { thread: NativeId; pid: number }[] = [];
+      try { listed = instance.provider?.processRoots?.() ?? []; } catch { continue; }
+      for (const { thread, pid } of listed) {
+        const rt = this.threadByNative(instance.config.id, thread);
+        if (rt && Number.isInteger(pid) && pid > 1) roots.set(pid, rt.id);
+      }
+    }
+    return roots;
+  }
+
+  /** Environment marks harnesses put on their commands, and the root HIRD thread a mark names
+   *  (a native subagent's load belongs to the thread that runs it). */
+  harnessProcessMarks(): { keys: string[]; threadOf(key: string, value: string): string | undefined } {
+    const byKey = new Map<string, string[]>();
+    for (const instance of this.registry.all()) {
+      let keys: readonly string[] = [];
+      try { keys = instance.provider?.processEnvKeys?.() ?? []; } catch { continue; }
+      for (const key of keys) byKey.set(key, [...(byKey.get(key) ?? []), instance.config.id]);
+    }
+    return {
+      keys: [...byKey.keys()],
+      threadOf: (key, value) => {
+        for (const instance of byKey.get(key) ?? []) {
+          let rt = this.threadByNative(instance, value);
+          for (let depth = 0; rt && depth < 8; depth++) {
+            const parent = rt.committedRecord.subagent ? rt.committedRecord.nativeParent : null;
+            if (!parent) return rt.id;
+            rt = this.threadByNative(instance, parent);
+          }
+        }
+        return undefined;
+      },
+    };
+  }
+
   /** The thread a provider instance knows by this native id. */
   threadByNative(instance: string, native: NativeId): ThreadRuntime | undefined {
     const id = this.byNative.get(instance, native, this.storeNow(instance));

@@ -1032,6 +1032,11 @@ export class CodexProvider implements HarnessProvider {
 
   // ── Probe ────────────────────────────────────────────────────────────────────────────────
 
+  /** Verified on Codex 0.178 (2026-12-16): commands carry the conversation's `Thread.id`. */
+  processEnvKeys(): readonly string[] {
+    return ["CODEX_THREAD_ID"];
+  }
+
   async probe(): Promise<ProbeResult> {
     let conn: CodexConnection;
     try {

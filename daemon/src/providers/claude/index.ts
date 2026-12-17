@@ -632,6 +632,15 @@ export class ClaudeProvider implements HarnessProvider {
     });
   }
 
+  /** Verified on Claude Code 2.1.332 (2026-12-16): the session id is the native conversation id. */
+  processEnvKeys(): readonly string[] {
+    return ["CLAUDE_CODE_SESSION_ID"];
+  }
+
+  processRoots(): { thread: NativeId; pid: number }[] {
+    return [...this.live.values()].flatMap((l) => l.pid !== null && !l.ended ? [{ thread: l.native, pid: l.pid }] : []);
+  }
+
   /** Native ids of the threads that have a live query now, least recently used first. */
   liveThreads(): NativeId[] {
     return [...this.live.values()].sort((a, b) => a.lastUsed - b.lastUsed).map((l) => l.native);

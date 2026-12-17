@@ -2,7 +2,7 @@
 // unknown provider outcome cannot spawn another coordinator for the same pressure episode.
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { RESOURCES, PRESSURE_SAMPLE_MS, ResourcePressureDetector, sampleResourcePressure, type Resource, type PressureSample } from "./resource-pressure.js";
+import { RESOURCES, PRESSURE_SAMPLE_MS, ResourcePressureDetector, pressureElevated, sampleResourcePressure, type Resource, type PressureSample } from "./resource-pressure.js";
 
 interface Incident {
   id: string;
@@ -15,6 +15,10 @@ interface ResourceCoordinatorOptions {
   setIncident(id: string | undefined): void;
   prepare(id: string, resources: readonly Resource[], sample: PressureSample): (() => Promise<void>) | undefined;
   notify(id: string, resources: readonly Resource[]): Promise<void>;
+  /** Measure which threads carry the load; called only while pressure is elevated. */
+  observeLoad?(): Promise<unknown>;
+  /** Forget the measurement once pressure is gone. */
+  resetLoad?(): void;
   log(line: string): void;
   sample?(): Promise<PressureSample>;
 }
@@ -94,6 +98,11 @@ export class ResourceCoordinator {
       this.opts.log("resource pressure: recovered");
     }
     const incident = this.incident;
+    if (incident || pressureElevated(sample)) {
+      // Two snapshots make one measurement; the trigger window leaves time for many.
+      await this.opts.observeLoad?.().catch(error => this.opts.log(`resource pressure: load attribution: ${(error as Error).message}`));
+      if (this.stopping) return;
+    } else this.opts.resetLoad?.();
     if (!incident) return;
     if (!this.attempted) {
       const launch = this.opts.prepare(incident.id, incident.resources, sample);

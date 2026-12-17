@@ -42,6 +42,11 @@ const RECOVERY_SAMPLES = 12;
 const HIGH: Record<Resource, number> = { cpu: 50, io: 25, memory: 10 };
 const LOW: Record<Resource, number> = { cpu: 15, io: 5, memory: 2 };
 
+/** Some resource is above its trigger level now: worth measuring who carries the load. */
+export function pressureElevated(sample: PressureSample): boolean {
+  return RESOURCES.some(resource => (sample[resource] ?? 0) >= HIGH[resource]);
+}
+
 export type PressureTransition =
   | { kind: "started"; resources: Resource[] }
   | { kind: "recovered" };
