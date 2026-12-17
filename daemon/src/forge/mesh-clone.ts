@@ -61,6 +61,8 @@ export interface CloneOp {
   total?: number;
   /** The clone was moved from its staging folder into `dest`: what is there is this clone's. */
   moved?: boolean;
+  /** The finished clone was left in its staging folder for the user (the move failed): never swept. */
+  kept?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -332,7 +334,7 @@ export class MeshClones {
   private sweepStaging(projectsFolder: string): void {
     let names: string[];
     try { names = fs.readdirSync(projectsFolder); } catch { return; }
-    const live = new Set(Object.values(this.ops).filter((o) => o.state === "running" || o.state === "needsBundle").map((o) => path.basename(this.stagingOf(o))));
+    const live = new Set(Object.values(this.ops).filter((o) => o.state === "running" || o.state === "needsBundle" || o.kept).map((o) => path.basename(this.stagingOf(o))));
     for (const name of names) {
       if (!/^\..+\.hird-clone-[A-Za-z0-9_-]+$/.test(name) || live.has(name)) continue;
       try { fs.rmSync(path.join(projectsFolder, name), { recursive: true, force: true }); } catch { /* tried again next time */ }
@@ -387,7 +389,7 @@ export class MeshClones {
       }
       const why = failure instanceof Error ? failure.message : String(failure);
       this.update(op, {
-        state: "uncertain", step: undefined,
+        state: "uncertain", step: undefined, kept: true,
         error: `The clone is finished on ${this.deps.targetName()} in ${staging}, but it could not be moved to ${op.dest} (${why}). It was left there: move it to ${op.dest} and add it as a project, or delete it.`,
       });
       return;

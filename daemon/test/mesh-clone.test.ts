@@ -486,6 +486,15 @@ test("a move refused by something holding a file is tried again; one that keeps 
   assert.ok(fs.existsSync(path.join(staging, "README.md")), "the finished clone is kept");
   assert.deepEqual(fs.readdirSync(dest), [], "the empty folder is back");
   assert.equal(always.h.registered.length, 0);
+  // The user was told to move it: the next clone into this projects folder never sweeps it,
+  // also after hirdd restarts.
+  await always.start("op-next", "other");
+  assert.ok(fs.existsSync(path.join(staging, "README.md")), "a kept clone is not swept");
+  const again = harness(path.join(home, "b"), fakeRunner(new FakeGh()));
+  assert.equal(again.clones.op("op-stuck")!.state, "uncertain");
+  await again.clones.start("tg_self/t1", { opId: "op-later", identity: IDENTITY, url: URL_SSH, name: "App", folderName: "later" });
+  await again.clones.settled.get("op-later");
+  assert.ok(fs.existsSync(path.join(staging, "README.md")), "nor after a restart");
   fs.rmSync(home, { recursive: true, force: true });
 });
 
