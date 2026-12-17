@@ -337,6 +337,7 @@ mod tests {
             name: hird_protocol::TargetName::new("w"),
             transport: serde_json::from_value(serde_json::json!({ "kind": "wsl", "distro": "ubuntu", "user": "dev" })).unwrap(),
             enabled: true,
+            default_tier: None,
             extra: Default::default(),
         });
         s.save(&paths.settings_file()).unwrap();

@@ -595,6 +595,14 @@ confirmed.
   mode cannot be named is not started. A run
   cannot answer an approval or a question. Reading events uses the target's existing forge
   login and opens no listener.
+- **Target default tier (`target-default-tier`).** A target's new threads may start in a
+  never-ask mode, confirmed once by the user in Settings → Targets, naming the target. It is
+  stored in the hub's `hub.json` and set only through the attach protocol
+  (`hub/targets/update`), so any attached window — including an Android client admitted over
+  Tailscale — can set it, as it can already choose a never-ask mode for one thread. No MCP tool
+  reads or writes it, and `hirdd` never sees it: it only picks the mode the window sends on a
+  user's own `thread/start`. A worker spawned by an agent (`spawn_thread`) and a schedule never
+  start in it, so an agent cannot use it to raise its own or its workers' tier.
 - **Project default tier (P628).** The stored tier is never `fullAccess`: `hirdd` refuses any
   value but `harnessDefault`, `ask` and `auto`, and reads anything else found in `projects.json`
   as `harnessDefault`; the wire type has no Full access value, and the window never picks a mode

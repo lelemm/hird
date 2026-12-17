@@ -602,6 +602,7 @@ impl Target {
             transport: self.def.transport.clone(),
             enabled: self.def.enabled,
             state: self.state.clone(),
+            default_tier: Some(self.def.default_tier.clone().unwrap_or(hird_protocol::attach::TargetDefaultTier::HarnessDefault)),
         }
     }
 
@@ -2847,6 +2848,7 @@ impl Core {
             name: TargetName::new(name),
             transport: p.transport,
             enabled: p.enabled,
+            default_tier: None,
             extra: serde_json::Map::new(),
         };
         self.settings.targets.push(def.clone());
@@ -2877,6 +2879,14 @@ impl Core {
         let transport_changed = p.transport.as_ref().is_some_and(|t| *t != before.transport);
         if let Some(transport) = p.transport {
             self.settings.targets[index].transport = transport;
+        }
+        if let Some(tier) = p.default_tier {
+            if matches!(tier, hird_protocol::attach::TargetDefaultTier::Other(_)) {
+                self.settings.targets[index] = before;
+                return Err(err(ErrorCode::InvalidParams, "unknown default tier"));
+            }
+            self.settings.targets[index].default_tier =
+                (tier != hird_protocol::attach::TargetDefaultTier::HarnessDefault).then_some(tier);
         }
         if transport_changed {
             // A new route: the move's reason for turning it off no longer holds (P441).

@@ -54,6 +54,11 @@ pub(super) fn show(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
         let columns = Columns::new(ui, section);
         for row in &section.rows {
             target_row(ui, app, actions, row, &columns);
+            if row.target.is_some() && app.ui.set.target_defaults.as_ref().is_some_and(|d| Some(&d.target) == row.target.as_ref()) {
+                ui.add_space(space::S);
+                defaults_plate(ui, app, &row.name);
+                ui.add_space(space::S);
+            }
         }
         if let Some(note) = &section.note {
             ui.add_space(section.note_gap());
@@ -407,6 +412,9 @@ fn target_action(
         return;
     }
     match action.id {
+        ActionId::Defaults => {
+            app.ui.set.target_defaults = hird_core::target_defaults::Plate::open(&app.client.state, target);
+        }
         ActionId::Retry => actions.push(Action::Retry(target.clone())),
         ActionId::UpdateDaemon => actions.push(Action::UpdateDaemon(target.clone())),
         ActionId::SetUp => {
@@ -892,6 +900,79 @@ pub(crate) fn inline_plate<R>(
         },
     );
     frame
+}
+
+/// **Defaults…** (target-default-tier): the target's **New threads start in** — Harness
+/// default, Read only, Ask, Auto or Full access, by tier, from the descriptor Android's panel also
+/// uses. Saving Full access first asks once, naming the target.
+fn defaults_plate(ui: &mut Ui, app: &mut HirdApp, target_name: &str) {
+    use hird_core::target_defaults as td;
+    let Some(mut plate) = app.ui.set.target_defaults.clone() else { return };
+    let p = app.p;
+    let mut save = false;
+    let mut cancel = false;
+    let mut confirm = false;
+    let blocked = plate.save_blocked(&app.client.state);
+    let title = if plate.confirming { td::confirm_title(target_name) } else { td::TITLE.to_owned() };
+    inline_plate(ui, &p, "settings.targets.defaults", &title, |ui, p| {
+        if plate.confirming {
+            ui.label(egui::RichText::new(td::confirm_body(target_name)).color(p.text));
+        } else {
+            ui.label(td::FIELD);
+            for option in td::options() {
+                let response = ui.radio(plate.key == option.key, option.label);
+                if response.clicked() {
+                    plate.key = option.key;
+                    plate.error = None;
+                }
+                ux_side::record_visible(ui, format!("settings.targets.defaults.{}", option.key),
+                    Anchor { visual: response.rect, hit: Some(response.rect), text: None });
+                ui.label(egui::RichText::new(option.detail).color(p.text2));
+                ui.add_space(space::S);
+            }
+            ui.label(egui::RichText::new(td::NOTE).color(p.text2));
+        }
+        if let Some(error) = &plate.error {
+            ui.label(egui::RichText::new(error).color(p.needs));
+        }
+        ui.add_space(space::L);
+        ui.horizontal(|ui| {
+            if plate.confirming {
+                // Cancel first and focused by default: the dangerous choice is a deliberate act.
+                cancel = ui.button("Cancel").clicked();
+                let r = ui.add(egui::Button::new(egui::RichText::new(td::CONFIRM_FULL_ACCESS).color(p.needs)));
+                ux_side::record_visible(ui, "settings.targets.defaults.confirm", Anchor { visual: r.rect, hit: Some(r.rect), text: None });
+                confirm = r.clicked();
+            } else {
+                let r = ui.add_enabled(blocked.is_none(), egui::Button::new(td::SAVE));
+                ux_side::record_visible(ui, "settings.targets.defaults.submit", Anchor { visual: r.rect, hit: Some(r.rect), text: None });
+                save = r.clicked();
+                if let Some(reason) = blocked {
+                    r.on_disabled_hover_text(reason);
+                }
+                cancel = ui.button("Cancel").clicked();
+            }
+        });
+    });
+    if save && plate.needs_confirmation() {
+        plate.confirming = true;
+    } else if (save || confirm) && let Some(option) = td::option(plate.key) {
+        if app.client.set_target_default_tier(&plate.target, option.tier) {
+            app.ui.set.target_defaults = None;
+            return;
+        }
+        plate.confirming = false;
+        plate.error = Some("This hub cannot keep a target's default mode; update it first.".into());
+    }
+    if cancel || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if plate.confirming {
+            plate.confirming = false;
+        } else {
+            app.ui.set.target_defaults = None;
+            return;
+        }
+    }
+    app.ui.set.target_defaults = Some(plate);
 }
 
 fn reveal_flow(ui: &Ui, rect: Rect) {

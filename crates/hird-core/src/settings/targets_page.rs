@@ -41,10 +41,12 @@ pub enum ActionId {
     RetryRevoke,
     RemovedByHand,
     Close,
+    /// A target row's **Defaults…** (target-default-tier).
+    Defaults,
 }
 
 impl ActionId {
-    pub const ROW_SLOTS: [Self; 4] = [Self::Retry, Self::Revoke, Self::UpdateDaemon, Self::Remove];
+    pub const ROW_SLOTS: [Self; 5] = [Self::Retry, Self::Revoke, Self::UpdateDaemon, Self::Defaults, Self::Remove];
 
     pub fn row_slot(self) -> Self {
         if self == Self::SetUp { Self::Revoke } else { self }
@@ -79,7 +81,8 @@ impl ActionId {
             | Self::Done
             | Self::TryAgain
             | Self::Copy
-            | Self::Close => false,
+            | Self::Close
+            | Self::Defaults => false,
         }
     }
 
@@ -119,6 +122,7 @@ impl ActionId {
             Self::RetryRevoke => "retryRevoke",
             Self::RemovedByHand => "removedByHand",
             Self::Close => "close",
+            Self::Defaults => "defaults",
         }
     }
 }
@@ -827,6 +831,21 @@ pub fn targets_page(
             },
             note: None,
         });
+    }
+
+    // Defaults… (target-default-tier): on every target row whose hub keeps a default tier; the
+    // caption says what new threads start in when it is not the harness default.
+    for row in sections.iter_mut().flat_map(|s| s.rows.iter_mut()) {
+        let Some(tier) = row.target.as_ref().and_then(|t| crate::target_defaults::current(state, t)) else { continue };
+        let at = row.actions.iter().position(|a| a.id == A::Remove || a.id == A::RemoveOnly).unwrap_or(row.actions.len());
+        row.actions.insert(at, ActionView::new(A::Defaults, crate::target_defaults::MENU_ITEM));
+        if let Some(starts) = crate::target_defaults::status(&tier) {
+            row.caption = Some(match row.caption.take() {
+                // First, so a long caption's ellipsis never hides it.
+                Some(c) if !c.is_empty() => format!("{starts} · {c}"),
+                _ => starts,
+            });
+        }
     }
 
     TargetsPage {

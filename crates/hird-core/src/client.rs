@@ -4723,7 +4723,7 @@ impl Client {
         if let Some(e) = &draft.effort {
             params["effort"] = json!(e);
         }
-        // The user's choice, else the project's default tier (P628) on this instance.
+        // The user's choice, else the target's or the project's default tier on this instance.
         if let Some(md) = crate::project_defaults::draft_mode(&self.state, &chosen) {
             params["mode"] = json!(md);
         }
@@ -5925,6 +5925,20 @@ impl Client {
         }
         let params = json!({ "id": target, "enabled": enabled });
         self.request(attach::names::TARGETS_ENABLE, params, Call::TargetChanged);
+    }
+
+    /// Set the permission tier new threads on a target start in (`hub/targets/update` with
+    /// `defaultTier`, target-default-tier). Only for a hub whose entries carry `defaultTier`;
+    /// returns whether it was sent. Full access is sent only after the user's confirmation, which
+    /// the caller shows.
+    pub fn set_target_default_tier(&mut self, target: &TargetId, tier: attach::TargetDefaultTier) -> bool {
+        let Some(t) = self.state.targets.iter_mut().find(|t| &t.entry.id == target && t.entry.default_tier.is_some()) else {
+            return false;
+        };
+        t.entry.default_tier = Some(tier.clone());
+        let params = json!({ "id": target, "defaultTier": tier });
+        self.request(attach::names::TARGETS_UPDATE, params, Call::TargetChanged);
+        true
     }
 
     /// Remove (forget) a target. Its cache rows go with it.
@@ -7526,6 +7540,7 @@ mod voice_tests {
             transport: TargetTransport::Local(LocalTransport {}),
             enabled: true,
             state: ConnectionState { status: ConnectionStatus::Connected, detail: None, daemon: None, update: None },
+            default_tier: None,
         });
         client.state.set_targets(entries);
         client.state.apply_providers(&TargetId::new(id), providers, true);

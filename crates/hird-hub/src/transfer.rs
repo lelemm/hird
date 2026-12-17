@@ -708,7 +708,7 @@ mod tests {
     use hird_protocol::TargetName;
 
     fn def(id: &str, transport: TargetTransport) -> TargetDef {
-        TargetDef { id: TargetId::new(id), name: TargetName::new(id), transport, enabled: true, extra: Default::default() }
+        TargetDef { id: TargetId::new(id), name: TargetName::new(id), transport, enabled: true, default_tier: None, extra: Default::default() }
     }
 
     fn ssh(host: &str) -> TargetTransport {

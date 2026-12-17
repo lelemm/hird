@@ -251,6 +251,10 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("13", "settings-targets"),
     ("13d", "settings-wsl-add"),
     ("13d@menu", "settings-wsl-distros"),
+    ("13td", "settings-target-defaults"),
+    ("13tc", "settings-target-defaults-confirm"),
+    ("13ts", "settings-target-defaults-saved"),
+    ("13tn", "target-defaults-new-thread"),
     ("13d@hover", "settings-wsl-refresh-hover"),
     ("13h", "settings-navigation-hover"),
     ("13f", "settings-action-focus"),
@@ -2659,6 +2663,34 @@ git diff --check
                 _ => vec![],
             };
             crate::ux_side::set_forced(forced.into_iter().map(|(anchor, interaction)| (anchor.into(), interaction)).collect());
+        }
+        "13tn" => {
+            // A new thread on a target whose default is Full access: its mode control shows it.
+            app.pump_demo();
+            let target = hird_protocol::TargetId::new("devbox");
+            app.client.set_target_default_tier(&target, hird_protocol::attach::TargetDefaultTier::FullAccess);
+            app.pump_demo();
+            app.client.new_thread(target, Some("/home/dev/api".into()));
+            if let Some(d) = app.client.state.new_threads.last_mut() {
+                d.draft.text = "Clean up the build cache and rerun the suite.".into();
+            }
+            app.ui.focus_composer = false;
+        }
+        "13td" | "13tc" | "13ts" => {
+            // A target's default tier (target-default-tier): the plate, its Full access
+            // confirmation, and the row once saved.
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Targets;
+            app.pump_demo();
+            let target = hird_protocol::TargetId::new("devbox");
+            if id == "13ts" {
+                app.client.set_target_default_tier(&target, hird_protocol::attach::TargetDefaultTier::FullAccess);
+                app.pump_demo();
+            } else if let Some(mut plate) = hird_core::target_defaults::Plate::open(&app.client.state, &target) {
+                plate.key = "fullAccess";
+                plate.confirming = id == "13tc";
+                app.ui.set.target_defaults = Some(plate);
+            }
         }
         "14" | "22" | "22k" | "15" => {
             app.ui.settings = true;

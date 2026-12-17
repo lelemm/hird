@@ -400,6 +400,10 @@ fn targets_add_update_enable_and_remove_persist() {
         c.wait_status(&b.id, ConnectionStatus::Disabled);
         wait_until("beta dropped", || !beta.connected());
         c.call(attach::names::TARGETS_UPDATE, json!({ "id": a.id, "name": "alpha" })).unwrap();
+        // A target's default tier (target-default-tier): stored with the target, sent on every entry.
+        assert_eq!(c.targets().iter().find(|t| t.id == a.id).unwrap().default_tier, Some(attach::TargetDefaultTier::HarnessDefault));
+        c.call(attach::names::TARGETS_UPDATE, json!({ "id": a.id, "defaultTier": "fullAccess" })).unwrap();
+        assert!(c.call(attach::names::TARGETS_UPDATE, json!({ "id": a.id, "defaultTier": "sometimes" })).is_err(), "an unknown tier is refused");
         (a.id, b.id)
     };
     hub.shutdown();
@@ -412,6 +416,7 @@ fn targets_add_update_enable_and_remove_persist() {
         (b_id.clone(), "beta".to_owned(), false)
     ]);
     assert!(!beta.connected(), "a disabled target stays disconnected across restarts");
+    assert_eq!(targets.iter().find(|t| t.id == a_id).unwrap().default_tier, Some(attach::TargetDefaultTier::FullAccess), "kept across restarts");
     assert!(home.cache().target_row_count(&a_id).unwrap() > 0);
 
     c.call(attach::names::TARGETS_REMOVE, json!({ "id": a_id })).unwrap();

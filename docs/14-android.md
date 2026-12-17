@@ -664,6 +664,11 @@ where the hub reads it, and the field says so.
   over Settings, as the icon actions do ([07](07-ui.md#projects)). *Built:* the dialog lists the
   tiers as radio rows with their lines, from the same descriptor as the egui plate; the row's
   status says *Starts in Auto*.
+- **Target defaults (`target-default-tier`).** **Defaults…** on a target row in Settings →
+  Targets opens a panel under its section with the five tiers as radio rows, from the same
+  descriptor as the egui plate. Saving Full access carries the client's own confirmation
+  (*Use Full access*); a submit whose choice differs from the one confirmed is refused. The row's
+  line begins with *Starts in Full access* (or the tier chosen).
 - **Tell me when it finishes (P629).** Built. In a thread's menu (the action sheet shows
   **Notify**, **Call me** and **Turn off** under it); the row shows a bell. Its notification
   or ring reaches a phone in the background at once ([07](07-ui.md#tell-me-when-it-finishes)).

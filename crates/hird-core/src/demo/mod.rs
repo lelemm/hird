@@ -899,6 +899,7 @@ impl Inner {
                     transport,
                     enabled: true,
                     state: ConnectionState { status: ConnectionStatus::Connected, detail: None, daemon: None, update: None },
+                    default_tier: Some(attach::TargetDefaultTier::HarnessDefault),
                 };
                 self.fleet.targets.push(entry.clone());
                 self.fleet.providers.entry(entry.id.clone()).or_insert_with(|| vec![fleet::codex("codex", None, hird_protocol::ProviderStatus::Ready)]);
@@ -936,6 +937,19 @@ impl Inner {
                     Some(t) => self.ready.push_back(result(id, json!({ "target": t }))),
                     None => self.ready.push_back(error(id, ErrorCode::TargetUnknown, "no such target")),
                 }
+            }
+            attach::names::TARGETS_UPDATE => {
+                let target = params.get("id").and_then(Value::as_str).map(TargetId::new);
+                let tier = params.get("defaultTier").cloned().and_then(|v| serde_json::from_value::<attach::TargetDefaultTier>(v).ok());
+                let Some(t) = self.fleet.targets.iter_mut().find(|t| Some(&t.id) == target.as_ref()) else {
+                    self.ready.push_back(error(id, ErrorCode::TargetUnknown, "no such target"));
+                    return;
+                };
+                if let Some(tier) = tier {
+                    t.default_tier = Some(tier);
+                }
+                let t = t.clone();
+                self.ready.push_back(result(id, json!({ "target": t })));
             }
             attach::names::REQUEST => {
                 let Ok(req) = serde_json::from_value::<RoutedRequest>(params) else {
