@@ -218,6 +218,7 @@ private fun SettingsPage(view: JsonElement?, send: (String, Any?) -> Unit, pageT
                 }
             }
             if (updateRequired) item("required-update") { UpdatesRow(required = true, inset = metrics.zero) }
+            if (view["page"].str == "advanced") item("phone-battery") { BatteryGuidance(permanent = true) }
             for (section in view["sections"].objects) {
                 val sid = section["id"].str
                 val sectionActions = section["actions"].objects

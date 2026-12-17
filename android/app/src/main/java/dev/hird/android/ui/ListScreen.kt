@@ -307,6 +307,9 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             } else {
                 // Dialogs integrators raised without a thread (P418), above every thread.
                 if (shell["inbox"].list.isNotEmpty()) item("inbox") { InboxRows(shell["inbox"], send) }
+                if (dev.hird.android.core.HirdRuntime.selected?.hub != null) item("phone-battery") {
+                    BatteryGuidance()
+                }
                 for ((index, section) in listSections.withIndex()) {
                     val sid = section["id"].str
                     if (selection.isEmpty() && section["emptyGroup"].flag()) {
