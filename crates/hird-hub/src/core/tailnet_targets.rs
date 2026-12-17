@@ -102,9 +102,9 @@ impl Core {
                 self.tailnet_machines(client, id);
                 Ok(None)
             }
-            attach::names::TAILNET_SWITCH => parse::<HubTailnetSwitchParams>(params).and_then(|p| self.tailnet_switch(client, id, p)),
+            attach::names::TAILNET_SWITCH => parse::<HubTailnetSwitchParams>(params).and_then(|p| self.tailnet_switch(client, id, &p)),
             attach::names::TAILNET_ADD => parse::<HubTailnetAddParams>(params).and_then(|p| self.tailnet_add(client, id, p)),
-            attach::names::TAILNET_REMOVE => parse::<HubTailnetRemoveParams>(params).and_then(|p| self.tailnet_remove(client, id, p)),
+            attach::names::TAILNET_REMOVE => parse::<HubTailnetRemoveParams>(params).and_then(|p| self.tailnet_remove(client, id, &p)),
             _ => Err(err(ErrorCode::MethodNotFound, format!("unknown hub method {method}"))),
         };
         match outcome {
@@ -167,7 +167,7 @@ impl Core {
 
     // ── switch ──────────────────────────────────────────────────────────────────────────
 
-    fn tailnet_switch(&mut self, client: ClientKey, id: &RpcId, p: HubTailnetSwitchParams) -> Result<Option<Value>, ErrorObject> {
+    fn tailnet_switch(&mut self, client: ClientKey, id: &RpcId, p: &HubTailnetSwitchParams) -> Result<Option<Value>, ErrorObject> {
         let t = self.targets.get(&p.id).ok_or_else(|| err(ErrorCode::TargetUnknown, "no such target"))?;
         let TargetTransport::Ssh(s) = &t.def.transport else {
             return Err(unavailable("Use Tailscale is for a target reached over SSH"));
@@ -189,6 +189,7 @@ impl Core {
     }
 
     /// The hub knows its node: send `tailnet/enroll` (switch) or `tailnet/release` (remove).
+    #[allow(clippy::needless_pass_by_value, reason = "the event's value is handed over")]
     fn tailnet_on_hub(&mut self, op: OpId, hub: Result<TailnetHub, String>) {
         let Some(o) = self.tailnet_ops.ops.get(&op) else { return };
         let Some(target) = o.target.clone() else { return };
@@ -393,7 +394,7 @@ impl Core {
         let token = d.gate.setup(&ident).ok_or_else(|| {
             hub_err(codes::TARGET_CONNECTED, format!("{} is connected (or being set up): the add session runs only while it has no live connection", ident.label()))
         })?;
-        self.tailnet_begin(&op_id, client, id, None, Kind::Add { name: TargetName::new(trimmed), host: host.clone() })?;
+        self.tailnet_begin(&op_id, client, id, None, Kind::Add { name: TargetName::new(trimmed), host })?;
         let client_info = crate::ssh::add::Client { build: self.cfg.build.clone(), host: self.cfg.host_name.clone(), id: self.settings.client_id.clone() };
         let hub = self.cfg.tailnet.hub_node();
         let tx = self.tx.clone();
@@ -438,7 +439,7 @@ impl Core {
 
     // ── remove ──────────────────────────────────────────────────────────────────────────
 
-    fn tailnet_remove(&mut self, client: ClientKey, id: &RpcId, p: HubTailnetRemoveParams) -> Result<Option<Value>, ErrorObject> {
+    fn tailnet_remove(&mut self, client: ClientKey, id: &RpcId, p: &HubTailnetRemoveParams) -> Result<Option<Value>, ErrorObject> {
         let t = self.targets.get(&p.id).ok_or_else(|| err(ErrorCode::TargetUnknown, "no such target"))?;
         if !matches!(t.def.transport, TargetTransport::Tailnet(_)) {
             return Err(unavailable("this target is not reached over Tailscale: remove it with hub/targets/remove"));

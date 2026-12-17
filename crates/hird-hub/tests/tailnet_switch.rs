@@ -102,7 +102,7 @@ impl Rig {
     }
 
     /// Writes settings before the hub starts: `targets`, and an SSH record of HIRD's key.
-    fn seed(&self, targets: Value, ssh: Value) {
+    fn seed(&self, targets: &Value, ssh: &Value) {
         let file = self.home.paths().settings_file();
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, serde_json::to_vec(&json!({ "targets": targets, "ssh": ssh })).unwrap()).unwrap();
@@ -223,11 +223,11 @@ fn hirds_key_is_shown_to_remove_by_hand_when_it_cannot_be_revoked_and_kept_while
     rig.daemon.set_family_answer(names::TAILNET_ENROLL, Ok(enrolled(true)));
     second.set_family_answer(names::TAILNET_ENROLL, Ok(enrolled(true)));
     rig.seed(
-        json!([
+        &json!([
             { "id": "t-box", "name": "box", "transport": { "kind": "ssh", "host": "box.lan", "user": "dev" }, "enabled": true },
             { "id": "t-again", "name": "box-again", "transport": { "kind": "ssh", "host": "box.lan", "user": "dev" }, "enabled": true }
         ]),
-        json!([{ "host": "box.lan", "port": 22, "user": "dev", "record": { "kind": "installedByHird", "line": line, "comment": "hird:test-host:abc123", "atMs": 1 } }]),
+        &json!([{ "host": "box.lan", "port": 22, "user": "dev", "record": { "kind": "installedByHird", "line": line, "comment": "hird:test-host:abc123", "atMs": 1 } }]),
     );
     let hub = rig.start();
     let c = hub.client();
