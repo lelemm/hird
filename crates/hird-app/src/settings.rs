@@ -103,6 +103,12 @@ pub(crate) struct SettingsUi {
     pub ssh: Option<SshPanel>,
     ssh_opener: Option<egui::Id>,
     pub revoke: Option<RevokePanel>,
+    /// The Add machine flow's draft (name, user, sign-in method and the zeroised secrets). The
+    /// flow itself is the client's (`state.tailnet.add`).
+    pub tailnet_draft: Option<SshPanel>,
+    /// Android: Use Tailscale was pressed on this SSH target; its confirmation is shown inline.
+    #[allow(dead_code, reason = "used by the Android controller")]
+    pub tailnet_confirm: Option<TargetId>,
     /// Remove was pressed on a connection HIRD set up: offer Revoke first.
     #[allow(dead_code, reason = "used by the Android controller")]
     pub remove_confirm: Option<TargetId>,

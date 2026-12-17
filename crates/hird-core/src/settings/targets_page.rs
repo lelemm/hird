@@ -45,13 +45,32 @@ pub enum ActionId {
     Defaults,
     /// The target's projects folder (cross-machine-projects): opens its editor.
     ProjectsFolder,
+    /// **Use Tailscale…** on a connected SSH row (opens its confirmation).
+    UseTailscale,
+    /// The confirmation's **Use Tailscale** (`hub/tailnet/switch`).
+    SwitchTailnet,
+    /// The confirmation's **Remove** of a tailnet target (`hub/tailnet/remove`).
+    RemoveTailnet,
+    /// **Add machine…** in the Tailscale section's header.
+    AddMachine,
+    /// One listed machine of the Add machine flow (its node id is the argument).
+    ChooseMachine,
+    /// **Continue** from the machine's name and user: read its host key.
+    ReachMachine,
+    /// Back to the machine list.
+    Back,
 }
 
 impl ActionId {
     pub const ROW_SLOTS: [Self; 6] = [Self::ProjectsFolder, Self::Retry, Self::Revoke, Self::UpdateDaemon, Self::Defaults, Self::Remove];
 
     pub fn row_slot(self) -> Self {
-        if self == Self::SetUp { Self::Revoke } else { self }
+        match self {
+            Self::SetUp => Self::Revoke,
+            // SSH rows never offer Update now: Use Tailscale takes that column there.
+            Self::UseTailscale => Self::UpdateDaemon,
+            other => other,
+        }
     }
 
     /// Whether dispatch removes a key or configuration, independent of the control's style.
@@ -62,7 +81,9 @@ impl ActionId {
             | Self::Revoke
             | Self::RevokeReady
             | Self::RetryRevoke
-            | Self::RemovedByHand => true,
+            | Self::RemovedByHand
+            | Self::SwitchTailnet
+            | Self::RemoveTailnet => true,
             Self::AddSsh
             | Self::Import
             | Self::ImportHost
@@ -85,7 +106,12 @@ impl ActionId {
             | Self::Copy
             | Self::Close
             | Self::Defaults
-            | Self::ProjectsFolder => false,
+            | Self::ProjectsFolder
+            | Self::UseTailscale
+            | Self::AddMachine
+            | Self::ChooseMachine
+            | Self::ReachMachine
+            | Self::Back => false,
         }
     }
 
@@ -127,6 +153,13 @@ impl ActionId {
             Self::Close => "close",
             Self::Defaults => "defaults",
             Self::ProjectsFolder => "projectsFolder",
+            Self::UseTailscale => "useTailscale",
+            Self::SwitchTailnet => "switchTailnet",
+            Self::RemoveTailnet => "removeTailnet",
+            Self::AddMachine => "addMachine",
+            Self::ChooseMachine => "chooseMachine",
+            Self::ReachMachine => "reachMachine",
+            Self::Back => "back",
         }
     }
 }
@@ -187,7 +220,7 @@ pub struct ActionView {
 }
 
 impl ActionView {
-    fn new(id: ActionId, label: impl Into<String>) -> Self {
+    pub fn new(id: ActionId, label: impl Into<String>) -> Self {
         Self {
             id,
             label: label.into(),
@@ -351,6 +384,9 @@ pub struct Row {
     pub status: Option<Status>,
     pub toggle: Option<bool>,
     pub actions: Vec<ActionView>,
+    /// What the machine still needs (tailnet rows): warnings under the row, each with the
+    /// command that fixes it as its detail.
+    pub warnings: Vec<Status>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -508,6 +544,10 @@ pub enum Step {
     Revoke,
     Revoked,
     CouldNotRevoke,
+    /// Add machine: the list of the tailnet's machines.
+    Machines,
+    /// A tailnet target was removed.
+    Removed,
 }
 
 impl Step {
@@ -524,6 +564,8 @@ impl Step {
             Self::Revoke => "revoke",
             Self::Revoked => "revoked",
             Self::CouldNotRevoke => "couldNotRevoke",
+            Self::Machines => "machines",
+            Self::Removed => "removed",
         }
     }
 }
@@ -599,6 +641,9 @@ pub struct TargetsPage {
     pub sections: Vec<Section>,
     pub add_distro: Option<AddDistro>,
     pub ssh_flow: Option<Flow>,
+    /// Use Tailscale, Add machine… or a tailnet Remove, under the Tailscale section
+    /// ([`tailnet_flow`]; renderers set it).
+    pub tailnet_flow: Option<Flow>,
 }
 
 pub fn ssh_header_action_anchor(action: ActionId) -> String {
@@ -669,6 +714,7 @@ pub fn targets_page(
                     status,
                     toggle: Some(on),
                     actions: vec![],
+                    warnings: Vec::new(),
                 }
             })
         })
@@ -712,6 +758,7 @@ pub fn targets_page(
                     status: (row.enabled && status.text != "Off").then_some(status),
                     toggle: Some(row.enabled),
                     actions,
+                    warnings: Vec::new(),
                 }
             })
             .collect();
@@ -724,10 +771,10 @@ pub fn targets_page(
         });
     }
 
-    // Machines reached over Tailscale. There is no Add here yet: they are added by the
-    // tailnet flows of docs/decisions/tailnet-transport.md.
-    if !view.tailnet.is_empty() {
-        let rows = view
+    // Machines reached over Tailscale (docs/decisions/tailnet-transport.md). Shown whenever
+    // the hub can add them, with **Add machine…** in the header.
+    if !view.tailnet.is_empty() || view.tailnet_targets {
+        let rows: Vec<Row> = view
             .tailnet
             .into_iter()
             .map(|row| {
@@ -742,12 +789,22 @@ pub fn targets_page(
                         }
                     })
                     .collect();
-                actions.push(remove_action(&row.name, false, false));
+                actions.push(if view.tailnet_targets {
+                    let remove = tailnet_remove_action(&row.name);
+                    if state.tailnet.busy() { remove.unavailable(super::TAILNET_BUSY) } else { remove }
+                } else {
+                    remove_action(&row.name, false, false)
+                });
                 let (status, detail) = row_status(&row.line, row.mark);
                 let caption = caption(
                     &row.address,
                     row.daemon.iter().map(String::as_str).chain(detail),
                 );
+                let warnings = row
+                    .warnings
+                    .into_iter()
+                    .map(|need| Status { text: need.message, tone: Tone::Warning, detail: need.command })
+                    .collect();
                 Row {
                     id: format!("tailnet:{}", row.id),
                     target: Some(row.id),
@@ -757,15 +814,34 @@ pub fn targets_page(
                     status: (row.enabled && status.text != "Off").then_some(status),
                     toggle: Some(row.enabled),
                     actions,
+                    warnings,
                 }
             })
             .collect();
+        let mut actions = Vec::new();
+        if view.tailnet_targets {
+            let add = ActionView::new(A::AddMachine, "Add machine…");
+            actions.push(if let Some(why) = &view.tailnet_unavailable {
+                add.unavailable(why.clone())
+            } else if !state.tailnet.hub_known() {
+                add.unavailable(TAILNET_LOOKING)
+            } else if state.tailnet.busy() {
+                add.unavailable(super::TAILNET_BUSY)
+            } else if ssh_busy {
+                add.unavailable(SSH_BUSY)
+            } else {
+                add
+            });
+        }
+        let note = view.tailnet_unavailable.clone().or_else(|| {
+            (rows.is_empty() && view.tailnet_targets).then(|| TAILNET_EMPTY.to_owned())
+        });
         sections.push(Section {
             id: SectionId::Tailnet,
             title: "Tailscale".into(),
             rows,
-            actions: vec![],
-            note: None,
+            actions,
+            note,
         });
     }
 
@@ -788,13 +864,17 @@ pub fn targets_page(
                     SshAction::RevokeUnavailable(reason) => {
                         ActionView::new(A::Revoke, "Revoke").unavailable(reason)
                     }
+                    SshAction::UseTailscale => use_tailscale_action(&row.name),
+                    SshAction::UseTailscaleUnavailable(reason) => {
+                        ActionView::new(A::UseTailscale, "Use Tailscale…").unavailable(reason)
+                    }
                     SshAction::Remove => remove_action(&row.name, installed, ssh_busy),
                 })
                 .collect();
             let actions = actions
                 .into_iter()
                 .map(|action: ActionView| {
-                    if ssh_busy && matches!(action.id, A::Revoke | A::SetUp) && action.enabled {
+                    if ssh_busy && matches!(action.id, A::Revoke | A::SetUp | A::UseTailscale) && action.enabled {
                         action.unavailable(SSH_BUSY)
                     } else {
                         action
@@ -812,6 +892,7 @@ pub fn targets_page(
                 status: (row.switch != Some(false) && status.text != "Off").then_some(status),
                 toggle: row.switch,
                 actions,
+                warnings: Vec::new(),
             }
         })
         .collect::<Vec<_>>();
@@ -849,6 +930,7 @@ pub fn targets_page(
             status: None,
             toggle: Some(state.wsl_on),
             actions: vec![],
+            warnings: Vec::new(),
         }];
         if state.wsl_on {
             rows.extend(view.wsl.into_iter().map(|row| {
@@ -868,6 +950,7 @@ pub fn targets_page(
                     status: None,
                     toggle: Some(row.enabled),
                     actions: vec![action],
+                    warnings: Vec::new(),
                 }
             }));
             add_distro = distro.map(|input| distro_controls(state, input));
@@ -926,6 +1009,7 @@ pub fn targets_page(
         sections,
         add_distro,
         ssh_flow,
+        tailnet_flow: None,
     }
 }
 
@@ -939,7 +1023,7 @@ fn remove_action(name: &str, installed: bool, ssh_busy: bool) -> ActionView {
             alternate
         };
         (
-            format!("HIRD installed a key on {name}. Revoke it before removing?"),
+            format!("HIRD installed a key on {name}. Revoke it before removing? Removing forgets the connection and its cached threads. {REMOVE_KEEPS}"),
             vec![
                 ActionView::new(A::RemoveOnly, "Remove only").styled(ActionStyle::Danger),
                 alternate,
@@ -947,7 +1031,7 @@ fn remove_action(name: &str, installed: bool, ssh_busy: bool) -> ActionView {
         )
     } else {
         (
-            format!("HIRD will forget the connection to {name}."),
+            format!("HIRD forgets the connection to {name} and its cached threads. {REMOVE_KEEPS}"),
             vec![ActionView::new(A::RemoveOnly, "Remove").styled(ActionStyle::Danger)],
         )
     };
@@ -955,6 +1039,46 @@ fn remove_action(name: &str, installed: bool, ssh_busy: bool) -> ActionView {
         "Remove target",
         body,
         choices.into_iter().chain([cancel("Cancel")]).collect(),
+    )
+}
+
+/// What Remove keeps (the hub keeps threads' view state by target id; defect 4 of
+/// docs/decisions/tailnet-transport.md).
+pub const REMOVE_KEEPS: &str = "Threads' pinned, muted and settled marks are kept, and come back if this target is added again.";
+
+/// The Tailscale section's note when it has no rows.
+pub const TAILNET_EMPTY: &str = "No machines are reached over Tailscale yet. Add machine… adds one of your tailnet's machines; Use Tailscale… switches a connected SSH server.";
+
+/// **Add machine…** before the hub said which machine it is on the tailnet.
+pub const TAILNET_LOOKING: &str = "Asking the hub which machine it is on the tailnet…";
+
+/// **Remove** of a tailnet target: the hub tells the machine to stop serving it first.
+fn tailnet_remove_action(name: &str) -> ActionView {
+    use ActionId as A;
+    ActionView::new(A::Remove, "Remove").confirm(
+        "Remove target",
+        format!(
+            "HIRD tells {name} to stop serving this hub, and stops its service there when no other hub uses it. Then HIRD forgets the connection and its cached threads. {REMOVE_KEEPS}"
+        ),
+        vec![
+            ActionView::new(A::RemoveTailnet, "Remove").styled(ActionStyle::Danger),
+            cancel("Cancel"),
+        ],
+    )
+}
+
+/// **Use Tailscale…** on a connected SSH row, with what it will do.
+fn use_tailscale_action(name: &str) -> ActionView {
+    use ActionId as A;
+    ActionView::new(A::UseTailscale, "Use Tailscale…").confirm(
+        "Use Tailscale",
+        format!(
+            "HIRD will serve this hub over Tailscale on {name}: it installs HIRD's service there, which starts at login. It removes the SSH key HIRD installed on {name}, if it installed one, and switches this target to Tailscale. The threads stay the same."
+        ),
+        vec![
+            ActionView::new(A::SwitchTailnet, "Use Tailscale").styled(ActionStyle::Primary),
+            cancel("Cancel"),
+        ],
     )
 }
 
@@ -1299,6 +1423,257 @@ pub fn revoke_flow(revoke: &Revoke, record: Option<&SetupRecord>) -> Flow {
     }
 }
 
+/// What the Tailscale flow's sign-in step needs from the renderer's draft (never the secret).
+#[derive(Clone, Copy, Debug)]
+pub struct TailnetFlowInput {
+    pub method: SignInMethod,
+    pub credential_revealed: bool,
+    pub local_key_picker: bool,
+}
+
+/// The Tailscale section's flow: a **Use Tailscale** or tailnet **Remove** under way or just
+/// finished, else the **Add machine…** flow, else none.
+pub fn tailnet_flow(state: &AppState, input: TailnetFlowInput) -> Option<Flow> {
+    if let Some(op) = &state.tailnet.op {
+        return Some(tailnet_op_flow(op));
+    }
+    state.tailnet.add.as_ref().map(|add| add_machine_flow(state, add, input))
+}
+
+fn need_status(need: &hird_protocol::TailnetNeed) -> Status {
+    Status { text: need.message.clone(), tone: Tone::Warning, detail: need.command.clone() }
+}
+
+fn tailnet_op_flow(op: &crate::tailnet_targets::TailnetOp) -> Flow {
+    use crate::tailnet_targets::{TailnetOpKind as K, TailnetOutcome as O};
+    use hird_protocol::attach::HubTailnetKey;
+    let name = &op.name;
+    let (verb, failed_title) = match op.kind {
+        K::Switch => ("Use Tailscale", "Could not use Tailscale"),
+        K::Remove => ("Remove target", "Could not remove"),
+    };
+    let mut flow = match &op.outcome {
+        None => {
+            let mut flow = Flow::new(Step::Progress, verb);
+            let text = op.progress.clone().unwrap_or_else(|| match op.kind {
+                K::Switch => format!("Asking the hub to switch {name} to Tailscale…"),
+                K::Remove => format!("Asking the hub to remove {name}…"),
+            });
+            flow.statuses.push(Status::new(text, Tone::Working));
+            flow
+        }
+        Some(O::Switched { needs, key }) => {
+            let mut flow = Flow::new(Step::Ready, "Using Tailscale");
+            flow.statuses.push(Status::new(format!("{name} now uses Tailscale. Its threads are the same."), Tone::Connected));
+            flow.statuses.extend(needs.iter().map(need_status));
+            match key {
+                Some(HubTailnetKey::Revoked) => {
+                    flow.statuses.push(Status::new(format!("HIRD's SSH key was removed from {name}."), Tone::Neutral));
+                }
+                Some(HubTailnetKey::Kept { reason }) => {
+                    flow.statuses.push(Status::new(format!("HIRD's SSH key was kept: {reason}"), Tone::Neutral));
+                }
+                Some(HubTailnetKey::RemoveByHand { line, reason }) => {
+                    flow.statuses.push(Status::new(reason, Tone::Warning));
+                    flow.code = Some(removal_line(
+                        format!("HIRD's key remains on {name}. To remove it by hand, delete this line from ~/.ssh/authorized_keys there:"),
+                        line,
+                    ));
+                }
+                Some(HubTailnetKey::None) | None => {}
+            }
+            flow.actions = vec![primary(ActionId::Done, "Done")];
+            flow
+        }
+        Some(O::NotSwitched { needs }) => {
+            let mut flow = Flow::new(Step::Failed, "Not switched");
+            let mut status = Status::new(format!("{name} does not serve this hub over Tailscale yet."), Tone::Warning);
+            status.detail = Some("Nothing was changed: it still uses SSH.".into());
+            flow.statuses.push(status);
+            flow.statuses.extend(needs.iter().map(need_status));
+            flow.actions = vec![cancel("Close")];
+            flow
+        }
+        Some(O::Removed { note, released }) => {
+            let mut flow = Flow::new(Step::Removed, "Removed");
+            flow.statuses.push(Status::new(format!("HIRD forgot {name}."), Tone::Connected));
+            match released {
+                Some(r) if r.uninstalled => {
+                    flow.statuses.push(Status::new(format!("HIRD's service on {name} was stopped and uninstalled."), Tone::Neutral));
+                }
+                Some(r) if !r.remaining.is_empty() => {
+                    flow.statuses.push(Status::new(
+                        format!("HIRD's service on {name} keeps running for {}.", r.remaining.join(", ")),
+                        Tone::Neutral,
+                    ));
+                }
+                _ => {}
+            }
+            if let Some(note) = note {
+                flow.statuses.push(Status::new(note, Tone::Warning));
+            }
+            flow.note = Some(REMOVE_KEEPS.into());
+            flow.actions = vec![cancel("Close")];
+            flow
+        }
+        Some(O::Failed { message, uncertain }) => {
+            let mut flow = Flow::new(Step::Failed, failed_title);
+            let mut status = Status::new(message, Tone::Failed);
+            if !uncertain {
+                status.detail = Some("Nothing was changed.".into());
+            }
+            flow.statuses.push(status);
+            flow.actions = vec![cancel("Close")];
+            flow
+        }
+    };
+    flow.summary = Some(name.clone());
+    flow
+}
+
+/// Said on the sign-in step: why it is asked, and that nothing is kept.
+pub const MACHINE_SIGN_IN_NOTE: &str = "The machine did not let HIRD in with Tailscale SSH or your own SSH setup. Sign in once: HIRD installs its service there and keeps no key.";
+
+/// The text of a machine that has no SSH server HIRD can reach.
+pub const MACHINE_UNREACHABLE: &str = "This machine has no SSH server HIRD can reach. A machine like this joins from the machine itself, by installing HIRD there; that is not available yet.";
+
+fn add_machine_flow(state: &AppState, add: &crate::tailnet_targets::AddMachine, input: TailnetFlowInput) -> Flow {
+    use crate::tailnet_targets::AddPhase as P;
+    use ActionId as A;
+    use FieldId as F;
+    const TITLE: &str = "Add machine";
+    let host = add.machine.as_ref().map_or("", |m| m.host.as_str());
+    let mut flow = match &add.phase {
+        P::Choose => {
+            let mut flow = Flow::new(Step::Machines, TITLE);
+            match &state.tailnet.machines {
+                None => flow.statuses.push(Status::new("Asking the hub for the machines of its tailnet…", Tone::Working)),
+                Some(Err(e)) => flow.statuses.push(Status::new(e, Tone::Failed)),
+                Some(Ok(r)) => {
+                    let view = super::hubs::tailnet_view(&r.tailnet);
+                    flow.choices = r
+                        .tailnet
+                        .machines
+                        .iter()
+                        .zip(&view.machines)
+                        .filter(|(m, _)| !m.node.is_empty())
+                        .map(|(m, row)| {
+                            let mut action = ActionView::new(A::ChooseMachine, format!("{} · {}", row.name, row.caption));
+                            action.argument = Some(m.node.clone());
+                            action
+                        })
+                        .collect();
+                    flow.note = Some(if flow.choices.is_empty() {
+                        view.line.unwrap_or_else(|| super::hubs::TAILNET_NONE.to_owned())
+                    } else {
+                        "Machines of this hub's Tailscale login that are online and not targets yet. HIRD signs in to the one you choose once, over SSH, installs its service there, and from then on reaches it over Tailscale.".into()
+                    });
+                }
+            }
+            flow.actions = vec![cancel("Cancel")];
+            flow
+        }
+        P::Form => {
+            let mut flow = Flow::new(Step::Form, TITLE);
+            let placeholder = add.machine.as_ref().map_or("", |m| m.name.as_str());
+            let mut user = Field::new(F::User, "User (optional)", "Your user on the hub's computer");
+            user.detail = Some("The user HIRD signs in as, and runs as, on that machine.".into());
+            flow.fields = vec![Field::new(F::Name, "Name", placeholder), user];
+            flow.actions = vec![primary(A::ReachMachine, "Continue"), ActionView::new(A::Back, "Back"), cancel("Cancel")];
+            flow
+        }
+        P::Reaching => {
+            let mut flow = Flow::new(Step::Probe, TITLE);
+            flow.statuses.push(Status::new(format!("Reading the host key of {host}…"), Tone::Working));
+            flow
+        }
+        P::ConfirmHost => {
+            let mut flow = Flow::new(Step::ConfirmHost, "Confirm the machine");
+            if let Some(key) = &add.key {
+                flow.code = Some(Code {
+                    label: format!("This machine's key fingerprint · {}", key.algorithm),
+                    text: key.fingerprint.clone(),
+                    action: None,
+                });
+            }
+            flow.note = Some("Check it against the machine's own host key. HIRD trusts it for this one sign-in.".into());
+            flow.actions = vec![primary(A::ConfirmHost, "This is the right machine"), cancel("Cancel")];
+            flow
+        }
+        P::Adding { .. } => {
+            let mut flow = Flow::new(Step::Progress, TITLE);
+            let text = add.progress.clone().unwrap_or_else(|| format!("Signing in to {host}…"));
+            flow.statuses.push(Status::new(text, Tone::Working));
+            flow
+        }
+        P::SignIn { error } => {
+            let mut flow = Flow::new(Step::SignIn, "Sign in");
+            flow.choices = vec![ActionView::new(A::Password, "Password"), ActionView::new(A::KeyFile, "Key file")];
+            let reveal = ActionView::new(A::Reveal, if input.credential_revealed { HIDE_CREDENTIAL } else { SHOW_CREDENTIAL });
+            match input.method {
+                SignInMethod::Password => {
+                    flow.selected = Some(A::Password);
+                    let mut field = Field::new(F::Password, "Password", "");
+                    field.detail = Some("Used once. HIRD does not save it.".into());
+                    flow.fields = vec![field];
+                    flow.actions.push(reveal);
+                }
+                SignInMethod::KeyFile => {
+                    flow.selected = Some(A::KeyFile);
+                    let mut key = Field::new(F::KeyPath, "Key file", "/path/to/key.pem");
+                    if input.local_key_picker {
+                        flow.actions.push(ActionView::new(A::Browse, "Browse…"));
+                    } else {
+                        key.detail = Some("Use a path on the hub's computer.".into());
+                    }
+                    let mut passphrase = Field::new(F::Passphrase, "Passphrase (optional)", "");
+                    passphrase.detail = Some("HIRD uses the file and passphrase once. It installs no key.".into());
+                    flow.fields = vec![key, passphrase];
+                    flow.actions.push(reveal);
+                }
+            }
+            if let Some(error) = error {
+                flow.statuses.push(Status::new(error, Tone::Failed));
+            }
+            flow.note = Some(MACHINE_SIGN_IN_NOTE.into());
+            flow.actions.extend([primary(A::Connect, "Connect"), cancel("Cancel")]);
+            flow
+        }
+        P::Added { needs, .. } => {
+            let mut flow = Flow::new(Step::Ready, "Machine added");
+            flow.statuses.push(Status::new(
+                format!("{} was added. HIRD reaches it over Tailscale and kept no key.", add.name),
+                Tone::Connected,
+            ));
+            flow.statuses.extend(needs.iter().map(need_status));
+            flow.actions = vec![primary(A::Done, "Done")];
+            flow
+        }
+        P::Unreachable { message } => {
+            let mut flow = Flow::new(Step::Failed, "Cannot reach this machine");
+            flow.statuses.push(Status::new(message, Tone::Failed));
+            flow.note = Some(MACHINE_UNREACHABLE.into());
+            flow.actions = vec![primary(A::TryAgain, "Try again"), cancel("Close")];
+            flow
+        }
+        P::Failed { message, .. } => {
+            let mut flow = Flow::new(Step::Failed, "Could not add the machine");
+            flow.statuses.push(Status::new(message, Tone::Failed));
+            flow.actions = vec![primary(A::TryAgain, "Try again"), cancel("Close")];
+            flow
+        }
+    };
+    if !matches!(add.phase, P::Choose | P::Form)
+        && let Some(machine) = &add.machine
+    {
+        let at = add.user.as_ref().map_or_else(|| machine.host.clone(), |u| format!("{u}@{}", machine.host));
+        flow.summary = Some(format!("{} · {at}", add.name));
+    } else if let (P::Form, Some(machine)) = (&add.phase, &add.machine) {
+        flow.summary = Some(format!("{} · {}", machine.name, machine.host));
+    }
+    flow
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1330,6 +1705,11 @@ mod tests {
             TryAgain,
             Copy,
             Close,
+            UseTailscale,
+            AddMachine,
+            ChooseMachine,
+            ReachMachine,
+            Back,
         ];
         let destructive = [
             RemoveOnly,
@@ -1338,6 +1718,8 @@ mod tests {
             RevokeReady,
             RetryRevoke,
             RemovedByHand,
+            SwitchTailnet,
+            RemoveTailnet,
         ];
         for id in nondestructive {
             assert!(
@@ -1422,6 +1804,143 @@ mod tests {
         setup.confirm_host(&mut backend);
         setup.steps.last_mut().unwrap().text.clear();
         assert_eq!(setup_flow(&setup, input()).step, Step::Probe);
+    }
+
+    fn tailnet_state(targets: serde_json::Value) -> AppState {
+        let mut s = AppState::new();
+        s.set_targets(serde_json::from_value(targets).unwrap());
+        s
+    }
+
+    fn tailnet_section(s: &AppState) -> Option<Section> {
+        targets_page(s, false, None, None).sections.into_iter().find(|x| x.id == SectionId::Tailnet)
+    }
+
+    #[test]
+    fn the_tailscale_section_offers_add_machine_whenever_the_hub_can_add_one() {
+        use hird_protocol::attach::{HubTailnetMachines, HubTailnetMachinesResult};
+        let mut s = tailnet_state(serde_json::json!([]));
+        assert!(tailnet_section(&s).is_none(), "an older hub and no tailnet target: no section");
+        s.hub.tailnet_targets = true;
+        let section = tailnet_section(&s).expect("shown with no rows");
+        assert!(section.rows.is_empty());
+        assert_eq!(section.note.as_deref(), Some(TAILNET_EMPTY));
+        assert_eq!(section.actions[0].id, ActionId::AddMachine);
+        assert_eq!(section.actions[0].reason.as_deref(), Some(TAILNET_LOOKING));
+        s.tailnet.machines = Some(Ok(HubTailnetMachinesResult {
+            hub: None,
+            tailnet: HubTailnetMachines { machines: Vec::new(), unavailable: Some("Tailscale is stopped.".into()) },
+        }));
+        let section = tailnet_section(&s).unwrap();
+        assert_eq!(section.actions[0].reason.as_deref(), Some("Tailscale is stopped."), "says why");
+        assert_eq!(section.note.as_deref(), Some("Tailscale is stopped."));
+        s.tailnet.machines = Some(Ok(HubTailnetMachinesResult {
+            hub: Some(hird_protocol::TailnetHub { node: "nHub".into(), name: "hub".into() }),
+            tailnet: HubTailnetMachines::default(),
+        }));
+        assert!(tailnet_section(&s).unwrap().actions[0].enabled);
+    }
+
+    #[test]
+    fn tailnet_rows_show_warnings_and_remove_releases_the_machine_first() {
+        let mut s = tailnet_state(serde_json::json!([{ "id": "t1", "name": "box",
+            "transport": { "kind": "tailnet", "node": "nBox", "host": "box.tail0.ts.net" }, "enabled": true, "state": { "status": "connected" } }]));
+        s.tailnet.warnings.insert(TargetId::new("t1"), vec![hird_protocol::TailnetNeed {
+            kind: "linger".into(), message: "The service stops when you log out.".into(), command: Some("sudo loginctl enable-linger me".into()),
+        }]);
+        let row = &tailnet_section(&s).unwrap().rows[0];
+        assert_eq!(row.warnings[0].tone, Tone::Warning);
+        assert_eq!(row.warnings[0].detail.as_deref(), Some("sudo loginctl enable-linger me"));
+        let remove = row.actions.iter().find(|a| a.id == ActionId::Remove).unwrap().confirm.as_deref().unwrap();
+        assert!(remove.actions.iter().any(|a| a.id == ActionId::RemoveOnly), "an older hub: hub/targets/remove");
+        s.hub.tailnet_targets = true;
+        let row = &tailnet_section(&s).unwrap().rows[0];
+        let remove = row.actions.iter().find(|a| a.id == ActionId::Remove).unwrap().confirm.as_deref().unwrap();
+        assert!(remove.body.contains("tells box to stop serving this hub") && remove.body.contains(REMOVE_KEEPS), "{}", remove.body);
+        assert!(remove.actions.iter().any(|a| a.id == ActionId::RemoveTailnet && a.destructive));
+        assert!(!remove.actions.iter().any(|a| a.id == ActionId::RemoveOnly));
+    }
+
+    #[test]
+    fn remove_says_what_it_forgets_and_what_it_keeps() {
+        let plain = remove_action("devbox", false, false).confirm.unwrap();
+        assert!(plain.body.contains("forgets the connection to devbox and its cached threads") && plain.body.contains(REMOVE_KEEPS));
+        let installed = remove_action("devbox", true, false).confirm.unwrap();
+        assert!(installed.body.starts_with("HIRD installed a key on devbox.") && installed.body.contains(REMOVE_KEEPS));
+    }
+
+    #[test]
+    fn use_tailscale_confirms_what_it_will_do_and_takes_the_update_column() {
+        let action = use_tailscale_action("devbox");
+        assert_eq!(action.id.row_slot(), ActionId::UpdateDaemon);
+        let confirm = action.confirm.unwrap();
+        for words in ["serve this hub over Tailscale on devbox", "removes the SSH key HIRD installed", "switches this target", "threads stay the same"] {
+            assert!(confirm.body.contains(words), "{words}: {}", confirm.body);
+        }
+        assert_eq!(confirm.actions[0].id, ActionId::SwitchTailnet);
+    }
+
+    #[test]
+    fn the_add_machine_flow_lists_machines_then_signs_in_without_any_secret_in_the_view() {
+        use crate::tailnet_targets::{AddMachine, AddPhase, MachineKey};
+        use hird_protocol::attach::{HubTailnetMachine, HubTailnetMachines, HubTailnetMachinesResult};
+        let mut s = tailnet_state(serde_json::json!([]));
+        s.hub.tailnet_targets = true;
+        let input = TailnetFlowInput { method: SignInMethod::Password, credential_revealed: false, local_key_picker: false };
+        assert!(tailnet_flow(&s, input).is_none());
+        s.tailnet.add = Some(AddMachine::new());
+        let flow = tailnet_flow(&s, input).unwrap();
+        assert_eq!((flow.step, flow.statuses[0].tone), (Step::Machines, Tone::Working));
+        let spare = HubTailnetMachine { name: "spare".into(), host: "spare.tail0.ts.net".into(), os: "linux".into(), tailscale_ssh: true, node: "nSpare".into() };
+        s.tailnet.machines = Some(Ok(HubTailnetMachinesResult {
+            hub: Some(hird_protocol::TailnetHub { node: "nHub".into(), name: "hub".into() }),
+            tailnet: HubTailnetMachines { machines: vec![spare.clone()], unavailable: None },
+        }));
+        let flow = tailnet_flow(&s, input).unwrap();
+        assert_eq!(flow.choices[0].id, ActionId::ChooseMachine);
+        assert_eq!(flow.choices[0].argument.as_deref(), Some("nSpare"));
+        assert_eq!(flow.choices[0].label, "spare · Linux · spare.tail0.ts.net · Tailscale SSH");
+
+        let add = s.tailnet.add.as_mut().unwrap();
+        add.machine = Some(spare);
+        add.name = "spare".into();
+        add.key = Some(MachineKey { algorithm: "ssh-ed25519".into(), fingerprint: "SHA256:abc".into() });
+        add.phase = AddPhase::ConfirmHost;
+        let flow = tailnet_flow(&s, input).unwrap();
+        assert_eq!(flow.code.as_ref().unwrap().text, "SHA256:abc");
+        assert_eq!(flow.summary.as_deref(), Some("spare · spare.tail0.ts.net"));
+
+        s.tailnet.add.as_mut().unwrap().phase = AddPhase::SignIn { error: None };
+        let flow = tailnet_flow(&s, input).unwrap();
+        assert_eq!(flow.fields[0].id, FieldId::Password);
+        assert_eq!(flow.note.as_deref(), Some(MACHINE_SIGN_IN_NOTE));
+        assert!(serde_json::to_value(&flow).unwrap()["fields"][0].get("value").is_none());
+
+        s.tailnet.add.as_mut().unwrap().phase = AddPhase::Unreachable { message: "Connection refused.".into() };
+        assert_eq!(tailnet_flow(&s, input).unwrap().note.as_deref(), Some(MACHINE_UNREACHABLE));
+    }
+
+    #[test]
+    fn a_switch_that_could_not_revoke_shows_the_line_to_remove_by_hand() {
+        use crate::tailnet_targets::{TailnetOp, TailnetOpKind, TailnetOutcome};
+        let mut s = AppState::new();
+        s.tailnet.op = Some(TailnetOp {
+            op_id: hird_protocol::OpId::new("op-1"), kind: TailnetOpKind::Switch, target: TargetId::new("s1"), name: "box".into(),
+            progress: Some("Removing HIRD's SSH key…".into()), outcome: None,
+        });
+        let input = TailnetFlowInput { method: SignInMethod::Password, credential_revealed: false, local_key_picker: false };
+        let flow = tailnet_flow(&s, input).unwrap();
+        assert_eq!((flow.step, flow.statuses[0].text.as_str()), (Step::Progress, "Removing HIRD's SSH key…"));
+        assert!(flow.actions.is_empty(), "nothing to cancel while the hub works");
+        s.tailnet.op.as_mut().unwrap().outcome = Some(TailnetOutcome::Switched {
+            needs: vec![hird_protocol::TailnetNeed { kind: "linger".into(), message: "m".into(), command: None }],
+            key: Some(hird_protocol::attach::HubTailnetKey::RemoveByHand { line: "ssh-ed25519 AAAA hird:h:1".into(), reason: "read-only".into() }),
+        });
+        let flow = tailnet_flow(&s, input).unwrap();
+        assert_eq!(flow.code.as_ref().unwrap().text, "ssh-ed25519 AAAA hird:h:1");
+        assert_eq!(flow.code.as_ref().unwrap().action.as_ref().unwrap().id, ActionId::Copy);
+        assert!(flow.statuses.iter().any(|x| x.text == "read-only" && x.tone == Tone::Warning));
+        assert_eq!(flow.actions[0].id, ActionId::Done);
     }
 
     #[test]

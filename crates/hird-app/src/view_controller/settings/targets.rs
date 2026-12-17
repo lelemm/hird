@@ -9,12 +9,14 @@ pub(super) fn model(app: &HirdApp) -> shared::TargetsPage {
         distro: &app.ui.set.wsl_distro,
         user: &app.ui.set.wsl_user,
     });
-    shared::targets_page(
+    let mut page = shared::targets_page(
         &app.client.state,
         app.host_windows,
         draft,
         crate::settings::targets::flow_view(app),
-    )
+    );
+    page.tailnet_flow = super::tailnet::flow(app);
+    page
 }
 
 fn section_action(section: SectionId, control: &ActionView) -> Value {
@@ -22,6 +24,7 @@ fn section_action(section: SectionId, control: &ActionView) -> Value {
         ActionId::AddSsh => "ssh.add",
         ActionId::Import => "ssh.import",
         ActionId::OpenDistro => "wsl.open",
+        ActionId::AddMachine => "tailnet.add",
         _ => unreachable!("unexpected action in {:?}", section),
     };
     target_action(command, &format!("settings.section.{}.action.{}", section.as_str(), control.id.as_str()), control)
@@ -75,6 +78,7 @@ pub(super) fn view(app: &HirdApp) -> Value {
                     ActionId::Defaults => "target.defaults",
                     // Edited on the desktop for now; the row's caption names it here too.
                     ActionId::ProjectsFolder => continue,
+                    ActionId::UseTailscale => "tailnet.useTailscale",
                     _ => unreachable!("unexpected target row action"),
                 };
                 actions.push(args(target_action(id, &format!("{base}.action.{}", control.id.as_str()), &control),
@@ -94,6 +98,7 @@ pub(super) fn view(app: &HirdApp) -> Value {
                 "tone": if row.status.as_ref().is_some_and(|status| status.tone == Tone::Muted) { "muted" } else { "normal" },
                 "actions": actions,
             }));
+            rows.extend(super::tailnet::warning_rows(&base, &row.warnings));
         }
         if let Some(note) = group.note {
             rows.push(json!({
@@ -116,6 +121,9 @@ pub(super) fn view(app: &HirdApp) -> Value {
             let mut panel = ssh_flow(app, flow);
             panel["focusReturn"] = json!(ssh_focus_return);
             sections.push(panel);
+        }
+        if group.id == SectionId::Tailnet && let Some(flow) = &page.tailnet_flow {
+            sections.push(super::tailnet::panel(app, flow));
         }
         if group.id == SectionId::Wsl && let Some(add) = &page.add_distro {
             sections.push(distro(app, add));

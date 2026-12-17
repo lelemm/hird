@@ -1081,6 +1081,10 @@ pub(crate) enum Action {
     Theme(ThemeChoice),
     TargetEnabled(TargetId, bool),
     RemoveTarget(TargetId),
+    /// The confirmed **Use Tailscale** on a connected SSH target (`hub/tailnet/switch`).
+    TailnetSwitch(TargetId),
+    /// The confirmed **Remove** of a tailnet target (`hub/tailnet/remove`).
+    TailnetRemove(TargetId),
     AddTarget(String, TargetTransport),
     SetRecord(TargetId, SetupRecord),
     WslOn(bool),
@@ -3208,6 +3212,10 @@ impl HirdApp {
                     self.ui.menu = None;
                     self.ui.history.visit(Place::Settings(p), None);
                     self.wsl_section_opened();
+                    if p == Page::Targets {
+                        // The hub's own tailnet node and the machines it can add.
+                        self.client.load_tailnet_machines();
+                    }
                 }
                 Action::Nav(n) => self.nav(n),
                 Action::Theme(ThemeChoice::Custom) if self.ui.themes.current().is_none() => self.import_theme(),
@@ -3217,6 +3225,12 @@ impl HirdApp {
                 }
                 Action::TargetEnabled(t, e) => self.client.set_target_enabled(&t, e),
                 Action::RemoveTarget(t) => self.client.remove_target(&t),
+                Action::TailnetSwitch(t) => {
+                    self.client.tailnet_switch(&t);
+                }
+                Action::TailnetRemove(t) => {
+                    self.client.tailnet_remove(&t);
+                }
                 Action::AddTarget(name, transport) => self.client.add_target(&name, &transport),
                 Action::SetRecord(t, r) => {
                     // With a hub, its records win; it only needs to hear what the user did by hand.

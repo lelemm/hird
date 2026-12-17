@@ -354,6 +354,9 @@ pub struct HubState {
     /// The hub lists the other machines of its tailnet for **Transfer hub** (`hub/hello`'s
     /// `tailnetMachines`, P632).
     pub tailnet_machines: bool,
+    /// The hub answers `hub/tailnet/*` (`hub/hello`'s `tailnetTargets`): **Use Tailscale**,
+    /// **Add machine…** and tailnet **Remove** (docs/decisions/tailnet-transport.md).
+    pub tailnet_targets: bool,
     /// The hub supports durable sending-device stamps.
     pub message_source: bool,
     /// A lost attach is being replaced. The last target and transcript state stays visible.
@@ -688,6 +691,9 @@ pub struct AppState {
     pub wsl_on: bool,
     /// The installed WSL distros (`hub/wsl/distros`) and the one chosen to add.
     pub wsl_distros: crate::settings::WslDistros,
+    /// Tailnet targets: the machines the hub listed, the switch, add or remove under way, and
+    /// what each machine still needs (`hub/tailnet/*`).
+    pub tailnet: crate::tailnet_targets::TailnetTargets,
     /// `thread/forkPreview` answers, by source thread and destination instance.
     pub fork_previews: BTreeMap<(ThreadKey, InstanceId), ForkPreviewState>,
     /// `fs/list` answers, by target and directory asked for ("" for the home directory).

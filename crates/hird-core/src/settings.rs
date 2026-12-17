@@ -97,6 +97,11 @@ pub enum SshAction {
     Revoke,
     /// Revoke is not possible, and why ("HIRD installed nothing on this server").
     RevokeUnavailable(String),
+    /// **Use Tailscale** (`hub/tailnet/switch`): the target is connected, its `hirdd` answers
+    /// `tailnet/enroll`, and the hub knows its own tailnet node.
+    UseTailscale,
+    /// **Use Tailscale** is offered but must wait, and why (another tailnet operation runs).
+    UseTailscaleUnavailable(String),
     /// Forget the connection (offering Revoke first when it applies).
     Remove,
 }
@@ -199,6 +204,9 @@ pub struct TailnetRow {
     pub enabled: bool,
     /// Actions, in order (Remove is added by the page).
     pub actions: Vec<TargetAction>,
+    /// What the machine still needs, from the switch or add that made it a tailnet target
+    /// (kept in the window's memory).
+    pub warnings: Vec<hird_protocol::TailnetNeed>,
 }
 
 /// Where a tailnet target is, for its caption: "‹host› · Tailscale", or "‹distro› on ‹host› ·
@@ -224,6 +232,23 @@ pub struct TargetsView {
     pub wsl: Vec<WslRow>,
     /// Machines reached over Tailscale.
     pub tailnet: Vec<TailnetRow>,
+    /// The hub answers `hub/tailnet/*`: the Tailscale section is shown, with **Add machine…**.
+    pub tailnet_targets: bool,
+    /// Why **Add machine…** and **Use Tailscale** are not offered (the hub does not know its
+    /// own tailnet node, or could not list the machines), once it has answered.
+    pub tailnet_unavailable: Option<String>,
+}
+
+/// Said on **Use Tailscale** and **Add machine…** while another tailnet operation runs.
+pub const TAILNET_BUSY: &str = "Wait for the current Tailscale operation to finish.";
+
+/// Whether **Use Tailscale** can be offered on this SSH target: it is connected, its `hirdd`
+/// answers `tailnet/enroll`, and the hub answers `hub/tailnet/*` and knows its own node.
+fn use_tailscale_offered(state: &AppState, t: &TargetRecord) -> bool {
+    state.hub.tailnet_targets
+        && state.tailnet.hub_known()
+        && t.connected()
+        && t.entry.state.daemon.as_ref().is_some_and(|d| d.tailnet_enroll)
 }
 
 /// The one-line legend under the SSH list.
@@ -238,7 +263,7 @@ fn mark_of(t: &TargetRecord) -> Mark {
     }
 }
 
-fn ssh_row(t: &TargetRecord, record: Option<&SetupRecord>) -> Option<SshRow> {
+fn ssh_row(state: &AppState, t: &TargetRecord, record: Option<&SetupRecord>) -> Option<SshRow> {
     let TargetTransport::Ssh(ssh) = &t.entry.transport else { return None };
     let mut address = ssh.host.clone();
     if let Some(u) = &ssh.user {
@@ -298,6 +323,13 @@ fn ssh_row(t: &TargetRecord, record: Option<&SetupRecord>) -> Option<SshRow> {
             (Mark::Off, format!("Not set up · removed by hand on {date}"), None)
         }
     };
+    if use_tailscale_offered(state, t) {
+        actions.push(if state.tailnet.busy() {
+            SshAction::UseTailscaleUnavailable(TAILNET_BUSY.to_owned())
+        } else {
+            SshAction::UseTailscale
+        });
+    }
     actions.push(SshAction::Remove);
     Some(SshRow { id: t.entry.id.clone(), name: t.entry.name.to_string(), address, mark, line, switch, actions })
 }
@@ -367,7 +399,7 @@ fn windows_row(t: &TargetRecord) -> Option<WindowsRow> {
     })
 }
 
-fn tailnet_row(t: &TargetRecord) -> Option<TailnetRow> {
+fn tailnet_row(state: &AppState, t: &TargetRecord) -> Option<TailnetRow> {
     let TargetTransport::Tailnet(n) = &t.entry.transport else { return None };
     let (daemon, update) = daemon_line(t);
     let mut actions = Vec::new();
@@ -384,6 +416,7 @@ fn tailnet_row(t: &TargetRecord) -> Option<TailnetRow> {
         daemon,
         enabled: t.entry.enabled,
         actions,
+        warnings: state.tailnet.warnings.get(&t.entry.id).cloned().unwrap_or_default(),
     })
 }
 
@@ -398,9 +431,9 @@ pub fn targets_view(state: &AppState) -> TargetsView {
     for t in &state.targets {
         match &t.entry.transport {
             TargetTransport::Local(_) if local.is_none() => local = Some((t.entry.id.clone(), t.entry.enabled)),
-            TargetTransport::Ssh(_) => ssh.extend(ssh_row(t, state.ssh_records.get(&t.entry.id))),
+            TargetTransport::Ssh(_) => ssh.extend(ssh_row(state, t, state.ssh_records.get(&t.entry.id))),
             TargetTransport::WindowsInterop(_) => windows.extend(windows_row(t)),
-            TargetTransport::Tailnet(_) => tailnet.extend(tailnet_row(t)),
+            TargetTransport::Tailnet(_) => tailnet.extend(tailnet_row(state, t)),
             TargetTransport::Wsl(w) => {
                 let second = !seen.insert(w.distro.clone());
                 wsl.push(WslRow {
@@ -415,7 +448,9 @@ pub fn targets_view(state: &AppState) -> TargetsView {
             _ => {}
         }
     }
-    TargetsView { local, windows, ssh, wsl, tailnet }
+    let tailnet_targets = state.hub.tailnet_targets;
+    let tailnet_unavailable = tailnet_targets.then(|| state.tailnet.unavailable()).flatten();
+    TargetsView { local, windows, ssh, wsl, tailnet, tailnet_targets, tailnet_unavailable }
 }
 
 // ── WSL: the installed distros ──────────────────────────────────────────────────────────
@@ -1067,6 +1102,69 @@ mod tests {
             ("Ubuntu on box.tail0.ts.net · Tailscale", "Offline · box.tail0.ts.net is offline on the tailnet", vec![TargetAction::Retry]),
         ]);
         assert_eq!(s.targets[0].transport_word(), Some("Tailscale"));
+    }
+
+    fn ssh_entry(status: &str, tailnet_enroll: bool) -> TargetEntry {
+        serde_json::from_value(json!({
+            "id": "s1", "name": "box", "transport": { "kind": "ssh", "host": "box.example.com" }, "enabled": true,
+            "state": { "status": status, "daemon": { "build": "b", "older": false, "canUpdate": false, "schemaHashMatches": true, "tailnetEnroll": tailnet_enroll } }
+        }))
+        .unwrap()
+    }
+
+    fn hub_on_tailnet(known: bool) -> hird_protocol::attach::HubTailnetMachinesResult {
+        hird_protocol::attach::HubTailnetMachinesResult {
+            hub: known.then(|| hird_protocol::TailnetHub { node: "nHub".into(), name: "hub".into() }),
+            tailnet: hird_protocol::attach::HubTailnetMachines {
+                machines: Vec::new(),
+                unavailable: (!known).then(|| "Tailscale is not running on this host.".into()),
+            },
+        }
+    }
+
+    #[test]
+    fn use_tailscale_is_offered_only_when_the_target_its_hirdd_and_the_hub_can_switch() {
+        use super::SshAction;
+        let offered = |s: &AppState| targets_view(s).ssh[0].actions.iter().any(|a| matches!(a, SshAction::UseTailscale));
+        let mut s = AppState::new();
+        s.set_targets(vec![ssh_entry("connected", true)]);
+        assert!(!offered(&s), "the hub did not say it answers hub/tailnet/*");
+        assert!(!targets_view(&s).tailnet_targets);
+        s.hub.tailnet_targets = true;
+        assert!(!offered(&s), "the hub has not said which machine it is yet");
+        assert_eq!(targets_view(&s).tailnet_unavailable, None, "nothing to say before it answers");
+        s.tailnet.machines = Some(Ok(hub_on_tailnet(false)));
+        assert!(!offered(&s), "Tailscale cannot say which node the hub is");
+        assert_eq!(targets_view(&s).tailnet_unavailable.as_deref(), Some("Tailscale is not running on this host."));
+        s.tailnet.machines = Some(Ok(hub_on_tailnet(true)));
+        assert!(offered(&s));
+        assert_eq!(targets_view(&s).tailnet_unavailable, None);
+        let actions = &targets_view(&s).ssh[0].actions;
+        assert!(matches!(actions.last(), Some(SshAction::Remove)), "Remove stays last: {actions:?}");
+
+        s.set_targets(vec![ssh_entry("offline", true)]);
+        assert!(!offered(&s), "only a connected target");
+        s.set_targets(vec![ssh_entry("connected", false)]);
+        assert!(!offered(&s), "its hirdd does not answer tailnet/enroll");
+
+        s.set_targets(vec![ssh_entry("connected", true)]);
+        s.tailnet.op = Some(crate::tailnet_targets::TailnetOp {
+            op_id: hird_protocol::OpId::new("op-1"), kind: crate::tailnet_targets::TailnetOpKind::Remove,
+            target: hird_protocol::TargetId::new("t9"), name: "other".into(), progress: None, outcome: None,
+        });
+        assert!(targets_view(&s).ssh[0].actions.iter().any(|a| matches!(a, SshAction::UseTailscaleUnavailable(why) if why == super::TAILNET_BUSY)));
+    }
+
+    #[test]
+    fn a_tailnet_row_carries_what_its_machine_still_needs() {
+        let mut s = AppState::new();
+        let entry: TargetEntry = serde_json::from_value(json!({ "id": "t1", "name": "box",
+            "transport": { "kind": "tailnet", "node": "nBox", "host": "box.tail0.ts.net" }, "enabled": true, "state": { "status": "connected" } })).unwrap();
+        s.set_targets(vec![entry]);
+        assert!(targets_view(&s).tailnet[0].warnings.is_empty());
+        let need = hird_protocol::TailnetNeed { kind: "linger".into(), message: "The service stops when you log out.".into(), command: Some("sudo loginctl enable-linger me".into()) };
+        s.tailnet.warnings.insert(hird_protocol::TargetId::new("t1"), vec![need.clone()]);
+        assert_eq!(targets_view(&s).tailnet[0].warnings, [need]);
     }
 
     #[test]

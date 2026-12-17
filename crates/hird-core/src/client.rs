@@ -302,6 +302,16 @@ enum Call {
     CatalogEdit(RpcId),
     /// `hub/ssh/records`.
     SshRecords,
+    /// `hub/tailnet/machines`.
+    TailnetMachines,
+    /// `hub/tailnet/switch` (**Use Tailscale**) with this operation id.
+    TailnetSwitch(OpId),
+    /// `hub/tailnet/remove` with this operation id.
+    TailnetRemove(OpId),
+    /// `hub/ssh/reach` for **Add machine…**.
+    TailnetReach,
+    /// `hub/tailnet/add` with this operation id.
+    TailnetAdd(OpId),
     /// `hub/wsl/distros`.
     WslDistros,
     /// `forge/prs` for a thread's row (D119).
@@ -354,6 +364,7 @@ mod schedules;
 mod desktops;
 pub use schedules::ScheduleAction;
 mod ssh;
+mod tailnet;
 mod target_browser;
 mod uploads;
 mod wsl;
@@ -1843,6 +1854,7 @@ impl Client {
                 self.state.hub.thread_wake = hello.thread_wake == Some(true);
                 self.state.hub.finish_notice = hello.finish_notice == Some(true);
                 self.state.hub.tailnet_machines = hello.tailnet_machines == Some(true);
+                self.state.hub.tailnet_targets = hello.tailnet_targets == Some(true);
                 self.state.hub.message_source = hello.message_source == Some(true);
                 // Only an unsettled result is reopened on attach. A settled one was shown to the
                 // window that ran it; reopening it on every attach showed it forever (owner, 2026-12-05).
@@ -1901,6 +1913,7 @@ impl Client {
                 self.load_inboxes();
                 self.load_rate_limits();
                 self.load_ssh_records();
+                self.load_tailnet_machines();
                 let ids: Vec<(TargetId, bool)> =
                     hello.targets.iter().map(|t| (t.id.clone(), t.state.status == attach::ConnectionStatus::Connected)).collect();
                 self.state.set_targets(hello.targets);
@@ -2284,6 +2297,9 @@ impl Client {
             Call::Ssh(id) => self.ssh_replies.push((id, Ok(result))),
             Call::SshRecords => self.on_ssh_records(&result),
             Call::WslDistros => self.on_wsl_distros(result),
+            c @ (Call::TailnetMachines | Call::TailnetSwitch(_) | Call::TailnetRemove(_) | Call::TailnetReach | Call::TailnetAdd(_)) => {
+                self.on_tailnet_result(c, result);
+            }
             Call::Inboxes => self.on_inboxes(result),
             Call::InboxRespond { target, request_id } => self.clear_dialog_request(&target, &request_id),
             Call::InboxCheck(target) => self.on_inbox_check(&target, result),
@@ -3226,6 +3242,9 @@ impl Client {
             Call::Troubleshoot(id) => self.troubleshoot_reply = Some((id, Err(error.message.clone()))),
             Call::Ssh(id) => self.ssh_replies.push((id, Err(error.clone()))),
             Call::WslDistros => self.on_wsl_distros_error(error),
+            c @ (Call::TailnetMachines | Call::TailnetSwitch(_) | Call::TailnetRemove(_) | Call::TailnetReach | Call::TailnetAdd(_)) => {
+                self.on_tailnet_error(c, error);
+            }
             Call::Inboxes | Call::InboxCheck(_) => {}
             Call::InboxRespond { target, request_id } => self.on_inbox_respond_error(&target, &request_id, &error),
             c @ (Call::ForgePrs(_) | Call::ForgePrepare(_) | Call::ForgeCreate(_) | Call::ForgeAsk(_)) => self.on_forge_error(c, error),
@@ -3300,6 +3319,7 @@ impl Client {
         match method {
             attach::names::UPDATE_PROGRESS => self.on_host_update_progress(params),
             attach::names::TRANSFER_PROGRESS => self.on_transfer_progress(params),
+            attach::names::TAILNET_PROGRESS => self.on_tailnet_progress(params),
             attach::names::MOVED => self.record_hub_move(params),
             attach::names::BROWSER_HOST_CHANGED => {
                 if let Ok(state) = serde_json::from_value::<attach::BrowserHostState>(params) {
@@ -3382,8 +3402,10 @@ impl Client {
             attach::names::RATE_LIMITS_CHANGED => self.on_rate_limits(params),
             hub_names::TARGETS_CHANGED => {
                 if let Ok(r) = serde_json::from_value::<attach::TargetsListResult>(params) {
+                    let before = self.tailnet_roster();
                     self.state.set_targets(r.targets);
                     self.sync_target_notices();
+                    self.targets_changed_for_tailnet(&before);
                 }
             }
             hub_names::PROJECTS_CHANGED => {
