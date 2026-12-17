@@ -17,6 +17,7 @@ const MENU_ACTIONS: &[(MenuAction, &str)] = &[
     (MenuAction::Settle, "settle"),
     (MenuAction::Unsettle, "unsettle"),
     (MenuAction::Unpin, "unpin"),
+    (MenuAction::Tags, "tags"),
     (MenuAction::Mute, "mute"),
     (MenuAction::Unmute, "unmute"),
     (MenuAction::ChangeMute, "changeMute"),
@@ -879,6 +880,10 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                 "machineChild": desktop && !rail && crate::sidebar::head_depth(app, s) > 0,
                 "depth": if desktop && !rail { crate::sidebar::head_depth(app, s) } else { 0 },
                 "projectHeading": matches!(s.kind, SectionKind::Project(_)),
+                // Grouped by tag: the tag's colour mark and its description.
+                "tag": h.tag.as_deref().and_then(|id| state.tag(id)).map(|t| json!({
+                    "id": t.id, "color": t.color, "description": t.description,
+                })),
             })
         });
         let rows: Vec<_> = s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| crate::sidebar::settled_visible(app,s,if rail { "" } else { &app.ui.search }))).map(|r| {
@@ -922,6 +927,8 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                 // A schedule's run (P627), with or without a git line.
                 "schedule": hird_core::schedules::run_of(state, &r.key),
                 "logo": logo.map(|(logo, _)| crate::logos::source(logo).0), "logoColor": color,
+                // The thread's tags, as dots of their colours (names for the screen reader).
+                "tags": state.thread_tags(&r.key).iter().map(|t| json!({ "name": t.name, "color": t.color })).collect::<Vec<_>>(),
             })
         }).collect();
         let drop = if !stale && moving::can_drag(grouping) && s.kind == SectionKind::Group {
@@ -981,6 +988,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
         action(id, label, enabled)
     })
     .collect::<Vec<_>>();
+    bulk.push(action("bulk.tags", "Tags…", true));
     if state.hub.thread_family_delete && !picked.is_empty() && picked.iter().all(|key|
         hird_core::worker_family::is_orphan(state, key) && !hird_core::worker_family::kept(state, key))
     {
@@ -1013,6 +1021,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
             check("group.project", "Group by project", grouping.project),
             check("group.machine", "Group by machine", grouping.machine),
             check("group.worktree", "Group by worktree", grouping.worktree),
+            check("group.tag", "Group by tag", grouping.tag),
             check("group.dismissed", "Show dismissed", grouping.show_dismissed),
             check("group.older", "Show older", grouping.show_older),
         ],
@@ -1121,15 +1130,19 @@ pub(super) fn command(
     let ordering = &mut app.ui.ordering;
     let action = match id {
         "group.machine" => {
-            grouping.machine = !grouping.machine;
+            grouping.toggle(hird_core::sidebar::Level::Machine);
             None
         }
         "group.project" => {
-            grouping.project = !grouping.project;
+            grouping.toggle(hird_core::sidebar::Level::Project);
             None
         }
         "group.worktree" => {
-            grouping.worktree = !grouping.worktree;
+            grouping.toggle(hird_core::sidebar::Level::Worktree);
+            None
+        }
+        "group.tag" => {
+            grouping.toggle(hird_core::sidebar::Level::Tag);
             None
         }
         "group.dismissed" => {
@@ -1173,6 +1186,7 @@ pub(super) fn command(
         "bulk.delete" => Some(Action::OpenBulkDelete(selection(app, p))),
         "bulk.keep" => Some(Action::KeepOrphans(selection(app, p), true)),
         "bulk.mute" => Some(Action::OpenBulkMute(selection(app, p))),
+        "bulk.tags" => Some(Action::OpenTags(selection(app, p))),
         "bulk.unmute" => Some(Action::UnmuteMany(selection(app, p))),
         "move.undo" => Some(Action::UndoMove),
         "move.dismiss" => Some(Action::DismissMoveNotice),

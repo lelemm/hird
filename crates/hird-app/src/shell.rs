@@ -391,6 +391,7 @@ fn finish_shell(ui: &mut egui::Ui, app: &mut HirdApp, actions: &mut Vec<Action>)
     crate::dialogs::fork(ui.ctx(), app, actions);
     crate::dialogs::delete(ui.ctx(), app, actions);
     crate::dialogs::archive(ui.ctx(), app, actions);
+    crate::dialogs::tags(ui.ctx(), app, actions);
     crate::dialogs::bulk_archive(ui.ctx(), app, actions);
     crate::dialogs::move_dialog(ui.ctx(), app, actions);
     crate::dialog_ui::inbox_modal(ui.ctx(), app, actions);

@@ -776,12 +776,7 @@ pub(crate) fn run_step(app: &mut HirdApp, cmd: Cmd, value: StepValue, actions: &
             }
         }
         StepValue::Grouping(f) => {
-            let g = &mut app.ui.grouping;
-            match f {
-                cmds::GroupField::Machine => g.machine = !g.machine,
-                cmds::GroupField::Project => g.project = !g.project,
-                cmds::GroupField::Worktree => g.worktree = !g.worktree,
-            }
+            app.ui.grouping.toggle(f.level());
         }
         StepValue::Theme(t) => actions.push(Action::Theme(t)),
         StepValue::Retry(t) => actions.push(Action::Retry(t)),

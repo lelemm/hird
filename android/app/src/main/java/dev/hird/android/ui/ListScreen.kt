@@ -596,6 +596,12 @@ private fun SectionHeader(header: JsonObject?, collapsed: Boolean, outlined: Boo
             horizontalArrangement = Arrangement.spacedBy(metrics.xs),
         ) {
             ProjectIcon(header["projectIcon"], 20.dp, send)
+            // Grouped by tag: the tag's colour, its description read out with the heading.
+            parseColor(header["tag"]["color"].text)?.let { tint ->
+                val description = header["tag"]["description"].text.orEmpty()
+                Spacer(Modifier.size(10.dp).background(tint, CircleShape)
+                    .semantics { if (description.isNotEmpty()) contentDescription = description })
+            }
             T(header["label"].str, type.ui.copy(fontStyle = if (header["temporary"].flag()) FontStyle.Italic else FontStyle.Normal),
                 c.muted, maxLines = 1, modifier = Modifier.weight(1f))
             val machine = listOfNotNull(header["machine"].text, header["connection"].text).joinToString(" · ")
@@ -674,7 +680,7 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
 
     val detail = row["detail"].text
     val schedule = row["schedule"].text
-    val hasMeta = line2 != null || detail != null || schedule != null || row["badge"].obj() != null || hasMark || unseen || row["readOnly"].flag()
+    val hasMeta = line2 != null || detail != null || schedule != null || row["badge"].obj() != null || hasMark || unseen || row["readOnly"].flag() || row["tags"].list.isNotEmpty()
     val rowHeight = if (hasMeta) metrics.twoLine else metrics.oneLine
     Row(
         m.tapAndHold(onOpen, onHold)
@@ -755,6 +761,14 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
                             DesignIcon("lock", c.muted, Modifier.padding(start = metrics.xs).semantics { contentDescription = "Read-only" })
                         }
                         badge?.let { Spacer(Modifier.width(metrics.xs)); PrBadge(it, prAction, prOthers, prMenu) }
+                    }
+                    // The thread's tags: dots of their colours, named for the screen reader.
+                    val tags = row["tags"].objects
+                    if (tags.isNotEmpty()) Row(
+                        Modifier.semantics { contentDescription = "Tags: " + tags.joinToString(", ") { it["name"].str } },
+                        horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        for (t in tags.take(6)) parseColor(t["color"].text)?.let { Spacer(Modifier.size(7.dp).background(it, CircleShape)) }
                     }
                     val workers = line2?.get("workers").int ?: 0
                     if (workers > 0) Row(horizontalArrangement = Arrangement.spacedBy(metrics.xs), verticalAlignment = Alignment.CenterVertically) {

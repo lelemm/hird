@@ -199,6 +199,8 @@ pub(super) fn view(app: &HirdApp) -> Value {
         }
     } else if let Some(d) = &u.archive {
         described("archive", d.view())
+    } else if let Some(d) = &u.tags {
+        described(hird_core::tags::DIALOG_ID, d.view(&app.client.state))
     } else if let Some(d) = &u.delete {
         described("delete", d.view())
     } else if let Some(d) = &u.bulk_archive {
@@ -662,6 +664,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             "newWorktree" => app.client.state.new_worktree = None,
             "hubRename" => u.hub_rename = None,
             "archive" => u.archive = None,
+            hird_core::tags::DIALOG_ID => u.tags = None,
             "familyArchive" | "familyDelete" | "familyArchiveBlocked" => app.client.family_archive_review = None,
             "familyArchiveReport" | "familyArchiveStatus" => app.client.close_family_archive_report(),
             "delete" => u.delete = None,
@@ -703,6 +706,18 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         }
         return Ok(());
     }
+    if name == "dialog.action" && id == hird_core::tags::DIALOG_ID {
+        if p["action"] == hird_core::tags::MANAGE_ACTION {
+            app.ui.tags = None;
+            app.apply(vec![Action::Settings(true), Action::SettingsPage(hird_core::settings::Page::Tags)]);
+        } else if p["action"] == "save" {
+            tags_values(app, v);
+            app.apply(vec![Action::SaveTags]);
+        } else {
+            app.ui.tags = None;
+        }
+        return Ok(());
+    }
     if name == "dialog.action" && id == "project" {
         project_action(app, p);
         return Ok(());
@@ -736,6 +751,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
                     *error = None;
                 }
             }
+            hird_core::tags::DIALOG_ID => tags_values(app, v),
             "delete" => {
                 if let Some(d) = &mut app.ui.delete && let Some(checked) = v["harness"].as_bool() {
                     d.also_in_harness = checked;
@@ -881,6 +897,10 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             .archive
             .as_ref()
             .map(|d| Action::Archive(d.key.clone())),
+        hird_core::tags::DIALOG_ID => {
+            tags_values(app, v);
+            app.ui.tags.as_ref().map(|_| Action::SaveTags)
+        }
         "familyArchive" | "familyDelete" => Some(Action::ConfirmFamilyArchive),
         // Android's form puts P612's Remove from HIRD on its submit; elsewhere it is an action.
         "familyArchiveBlocked" if app.ui.platform == hird_core::input::Platform::Android => forget_from_review(app),
@@ -1334,3 +1354,15 @@ mod tests {
     }
 }
 
+
+/// The Tags dialog's boxes as a client sent them (`{ <tag id>: bool }`): each one it names is set.
+fn tags_values(app: &mut HirdApp, v: &Value) {
+    let (Some(d), Some(values)) = (app.ui.tags.as_mut(), v.as_object()) else { return };
+    for (id, on) in values {
+        if let Some(on) = on.as_bool()
+            && d.chosen.contains(id) != on
+        {
+            d.set(id, on);
+        }
+    }
+}

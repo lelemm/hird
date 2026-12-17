@@ -203,6 +203,12 @@ pub(crate) struct UiState {
     pub paste_pending: bool,
     /// The Archive confirmation (D111).
     pub archive: Option<hird_core::thread_menu::ArchiveDialog>,
+    /// The Tags dialog of one thread or a selection.
+    pub tags: Option<hird_core::tags::TagsDialog>,
+    /// Settings → Tags: the tag being written, if any.
+    pub tag_draft: Option<hird_core::tags::TagDraft>,
+    /// Settings → Tags: the tag whose Delete asks for a second click.
+    pub tag_delete: Option<String>,
     /// **Update now**'s confirmation, while turns would be interrupted.
     pub update_now: Option<hird_core::components::UpdateNowDialog>,
     /// The bulk Archive confirmation (D138).
@@ -466,6 +472,9 @@ impl UiState {
             os_pastes: std::collections::VecDeque::new(),
             paste_pending: false,
             archive: None,
+            tags: None,
+            tag_draft: None,
+            tag_delete: None,
             update_now: None,
             bulk_archive: None,
             move_dialog: None,
@@ -964,6 +973,10 @@ pub(crate) enum Action {
     ConfirmFamilyArchive,
     /// Ask before archiving (D111).
     OpenArchive(ThreadKey),
+    /// Open the Tags dialog for these threads.
+    OpenTags(Vec<ThreadKey>),
+    /// Save the open Tags dialog.
+    SaveTags,
     /// Ask before deleting (D110).
     OpenDelete(ThreadKey),
     /// Delete; `true`: the harness's session too.
@@ -1719,6 +1732,7 @@ pub(crate) enum Modal {
     Fork,
     Delete,
     Archive,
+    Tags,
     BulkArchive,
     FamilyArchive,
     Move,
@@ -1767,6 +1781,7 @@ impl Modal {
         Self::Fork,
         Self::Delete,
         Self::Archive,
+        Self::Tags,
         Self::BulkArchive,
         Self::FamilyArchive,
         Self::Move,
@@ -1832,6 +1847,7 @@ impl HirdApp {
             Modal::Fork => shell && ui.fork.as_ref().is_some_and(|d| hird_core::fork::view(state, &d.key, &d.choice).is_some()),
             Modal::Delete => shell && ui.delete.is_some(),
             Modal::Archive => shell && ui.archive.is_some(),
+            Modal::Tags => shell && ui.tags.is_some(),
             Modal::BulkArchive => shell && ui.bulk_archive.is_some(),
             Modal::FamilyArchive => self.client.family_archive_review.is_some() || self.client.family_archive_report.is_some(),
             Modal::Move => shell && ui.move_dialog.is_some(),
@@ -1872,6 +1888,7 @@ impl HirdApp {
             Modal::Fork => "fork",
             Modal::Delete => "delete",
             Modal::Archive => "archive",
+            Modal::Tags => hird_core::tags::DIALOG_ID,
             Modal::BulkArchive => "bulk-archive",
             Modal::FamilyArchive => if self.client.family_archive_review.is_some() {
                 hird_core::family_archive::REVIEW_DIALOG_ID
@@ -2907,6 +2924,17 @@ impl HirdApp {
                         self.client.unarchive(&k);
                     }
                     self.ui.menu = None;
+                }
+                Action::OpenTags(keys) => {
+                    self.ui.tags = hird_core::tags::TagsDialog::new(&self.client.state, &keys);
+                    self.ui.menu = None;
+                }
+                Action::SaveTags => {
+                    if let Some(d) = self.ui.tags.take() {
+                        for (key, tags) in d.changes(&self.client.state) {
+                            self.client.set_thread_tags(&key, tags);
+                        }
+                    }
                 }
                 Action::OpenArchive(k) => {
                     if !self.client.review_family_archive(&k, hird_protocol::ThreadFamilyAction::Archive) {

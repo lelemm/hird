@@ -18,7 +18,7 @@ use hird_protocol::attach::ConnectionStatus;
 const API: &str = "@github.com/acme/api#.";
 
 fn g(project: bool, machine: bool, worktree: bool) -> Grouping {
-    Grouping { machine, project, worktree, show_dismissed: false, show_older: false }
+    Grouping { machine, project, worktree, tag: false, show_dismissed: false, show_older: false }
 }
 
 fn list(c: &hird_core::client::Client, grouping: Grouping) -> Vec<Section> {

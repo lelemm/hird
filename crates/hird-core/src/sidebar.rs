@@ -4,6 +4,8 @@
 //! order (cross-machine-projects): a project is every registration sharing a P481 repository
 //! identity, on whichever machines; whatever is ticked composes the header text, and with
 //! nothing ticked there are no headers, newest first (docs/05-threads.md#sidebar-grouping).
+//! Grouping by tag stands alone: one section per tag in the tag list's order, then "No tag"
+//! (docs/05-threads.md#tags).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -16,8 +18,9 @@ use crate::state::AppState;
 use crate::time;
 use crate::worker_family::{self, Ancestors, Ancestry, Parent};
 
-/// The three grouping checkboxes, plus "Show dismissed" and "Show older". (Archived threads have their own
-/// section, D93; there is no "Show archived" switch.)
+/// The grouping checkboxes — Machine, Project and Worktree, which compose, or Tag, which stands
+/// alone — plus "Show dismissed" and "Show older". (Archived threads have their own section,
+/// D93; there is no "Show archived" switch.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Grouping {
     /// Group by machine (target).
@@ -26,6 +29,10 @@ pub struct Grouping {
     pub project: bool,
     /// Group by worktree.
     pub worktree: bool,
+    /// Group by tag: one section per tag, then "No tag"; a thread with several tags is listed
+    /// under each. Turning it on turns the three levels above off, and turning one of them on
+    /// turns this off ([`Grouping::set`]).
+    pub tag: bool,
     /// Dismissed threads are listed too.
     pub show_dismissed: bool,
     /// Reveal older-session paging and results.
@@ -35,9 +42,59 @@ pub struct Grouping {
 impl Default for Grouping {
     fn default() -> Self {
         // Each row carries its branch, so sections are per project by default.
-        Self { machine: true, project: true, worktree: false, show_dismissed: false, show_older: false }
+        Self { machine: true, project: true, worktree: false, tag: false, show_dismissed: false, show_older: false }
     }
 }
+
+/// A grouping level of the Group menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Machine,
+    Project,
+    Worktree,
+    Tag,
+}
+
+impl Grouping {
+    /// Ticks or unticks a level. Tag excludes the other three: ticking it clears them, and
+    /// ticking one of them clears Tag.
+    pub fn set(&mut self, level: Level, on: bool) {
+        match level {
+            Level::Machine => self.machine = on,
+            Level::Project => self.project = on,
+            Level::Worktree => self.worktree = on,
+            Level::Tag => self.tag = on,
+        }
+        if on {
+            if level == Level::Tag {
+                self.machine = false;
+                self.project = false;
+                self.worktree = false;
+            } else {
+                self.tag = false;
+            }
+        }
+    }
+
+    /// Flips a level ([`Grouping::set`]).
+    pub fn toggle(&mut self, level: Level) {
+        let on = match level {
+            Level::Machine => self.machine,
+            Level::Project => self.project,
+            Level::Worktree => self.worktree,
+            Level::Tag => self.tag,
+        };
+        self.set(level, !on);
+    }
+
+    /// Whether any level is ticked (sections have headers).
+    pub fn any(&self) -> bool {
+        self.machine || self.project || self.worktree || self.tag
+    }
+}
+
+/// The id prefix of a tag's section (`g|tag:<id>`; "No tag" is `g|tag:`).
+pub const TAG_GROUP_PREFIX: &str = "g|tag:";
 
 /// Which collapsed sections the user opened.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -282,6 +339,9 @@ pub struct Header {
     /// The user project the section is (`projects::Project::id`), for the header's project
     /// items: thread discovery on or off (P428).
     pub project: Option<String>,
+    /// The tag the section is (grouping by tag), for its colour mark and description; `None`
+    /// for "No tag" and every other section.
+    pub tag: Option<String>,
     /// The machine.
     pub machine: Option<String>,
     /// The machine's connection, shown only when it is not connected: mark and word.
@@ -1019,6 +1079,10 @@ pub fn section_of(state: &AppState, grouping: Grouping, key: &ThreadKey) -> Opti
     let s = state.summary(key)?;
     if state.is_settled(key) && !state.is_unseen(key) && !s.archived { return Some("settled".into()); }
     if s.resource_incident.is_some() && !s.archived { return Some(RESOURCE_COORDINATORS_ID.into()); }
+    if grouping.tag {
+        // The first of its tags (it is listed under each).
+        return Some(format!("{TAG_GROUP_PREFIX}{}", state.thread_tags(key).first().map_or("", |t| t.id.as_str())));
+    }
     Some(group_id(state, key, s, grouping))
 }
 
@@ -1304,6 +1368,20 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             pinned.push((key, s));
             continue;
         }
+        if grouping.tag {
+            let tags = state.thread_tags(key);
+            if tags.is_empty() {
+                groups.entry(TAG_GROUP_PREFIX.to_owned())
+                    .or_insert_with(|| (Some(simple_header("No tag".into())), Vec::new()))
+                    .1.push((key, s));
+            }
+            for tag in tags {
+                groups.entry(format!("{TAG_GROUP_PREFIX}{}", tag.id))
+                    .or_insert_with(|| (Some(Header { tag: Some(tag.id.clone()), ..simple_header(tag.name.clone()) }), Vec::new()))
+                    .1.push((key, s));
+            }
+            continue;
+        }
         write_group_id(state, key, s, grouping, &mut id_buf);
         if let Some(group) = groups.get_mut(id_buf.as_str()) {
             group.1.push((key, s));
@@ -1398,32 +1476,43 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             .collect();
         built_groups.push((latest, id, header, rows));
     }
-    // A project's sections stay together, and within it each machine's (cross-machine-projects):
-    // projects by their latest activity, then machines, then groups.
-    let cluster = |h: &Option<Header>| -> (String, Option<TargetId>) {
-        let h = h.as_ref();
-        (
-            h.filter(|_| grouping.project).and_then(|h| h.identity.clone()).unwrap_or_default(),
-            h.filter(|_| grouping.machine).and_then(|h| h.target.clone()),
-        )
+    let ordered: Vec<(i64, String, Option<Header>, Vec<ThreadRow>)> = if grouping.tag {
+        // The tag list's order, then "No tag" (its id is the bare prefix).
+        let rank = |id: &str| {
+            let tag = id.strip_prefix(TAG_GROUP_PREFIX).unwrap_or(id);
+            if tag.is_empty() { usize::MAX } else { state.tags.iter().position(|t| t.id == tag).unwrap_or(usize::MAX - 1) }
+        };
+        built_groups.sort_by(|a, b| rank(&a.1).cmp(&rank(&b.1)).then_with(|| a.1.cmp(&b.1)));
+        built_groups
+    } else {
+        // A project's sections stay together, and within it each machine's (cross-machine-projects):
+        // projects by their latest activity, then machines, then groups.
+        let cluster = |h: &Option<Header>| -> (String, Option<TargetId>) {
+            let h = h.as_ref();
+            (
+                h.filter(|_| grouping.project).and_then(|h| h.identity.clone()).unwrap_or_default(),
+                h.filter(|_| grouping.machine).and_then(|h| h.target.clone()),
+            )
+        };
+        let mut project_latest: HashMap<String, i64> = HashMap::new();
+        let mut machine_latest: HashMap<(String, Option<TargetId>), i64> = HashMap::new();
+        for (latest, _, header, _) in &built_groups {
+            let (project, machine) = cluster(header);
+            let p = project_latest.entry(project.clone()).or_insert(i64::MIN);
+            *p = (*p).max(*latest);
+            let m = machine_latest.entry((project, machine)).or_insert(i64::MIN);
+            *m = (*m).max(*latest);
+        }
+        let mut keyed: Vec<_> = built_groups.into_iter().map(|g| {
+            let (project, machine) = cluster(&g.2);
+            let pl = project_latest[&project];
+            let ml = machine_latest[&(project.clone(), machine.clone())];
+            ((std::cmp::Reverse(pl), project, std::cmp::Reverse(ml), machine), g)
+        }).collect();
+        keyed.sort_by(|(ka, a), (kb, b)| ka.cmp(kb).then_with(|| b.0.cmp(&a.0)).then_with(|| a.1.cmp(&b.1)));
+        keyed.into_iter().map(|(_, g)| g).collect()
     };
-    let mut project_latest: HashMap<String, i64> = HashMap::new();
-    let mut machine_latest: HashMap<(String, Option<TargetId>), i64> = HashMap::new();
-    for (latest, _, header, _) in &built_groups {
-        let (project, machine) = cluster(header);
-        let p = project_latest.entry(project.clone()).or_insert(i64::MIN);
-        *p = (*p).max(*latest);
-        let m = machine_latest.entry((project, machine)).or_insert(i64::MIN);
-        *m = (*m).max(*latest);
-    }
-    let mut keyed: Vec<_> = built_groups.into_iter().map(|g| {
-        let (project, machine) = cluster(&g.2);
-        let pl = project_latest[&project];
-        let ml = machine_latest[&(project.clone(), machine.clone())];
-        ((std::cmp::Reverse(pl), project, std::cmp::Reverse(ml), machine), g)
-    }).collect();
-    keyed.sort_by(|(ka, a), (kb, b)| ka.cmp(kb).then_with(|| b.0.cmp(&a.0)).then_with(|| a.1.cmp(&b.1)));
-    for (_, (_, id, header, rows)) in keyed {
+    for (_, id, header, rows) in ordered {
         let unseen_keys = unseen_of_rows(&rows);
         out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len(), unseen_keys, discovery: None, rows, settled_rows: Vec::new() });
     }
@@ -1630,6 +1719,11 @@ pub fn try_update_single_summary(
     };
     let sec = &sections[sec_idx];
     if sec.kind != SectionKind::Group {
+        return None;
+    }
+    // Grouped by tag, a thread may be listed under several tags: rebuild, so every copy of its
+    // row agrees.
+    if sec.id.starts_with(TAG_GROUP_PREFIX) {
         return None;
     }
     let run_len = sec.discovery.as_ref().and_then(|d| d.caption_at).unwrap_or(sec.rows.len());

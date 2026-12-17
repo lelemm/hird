@@ -1,8 +1,8 @@
 //! A thread's context menu (D109) and the two confirmations it opens: Delete (D110) and
 //! Archive (D111). The menu's order is fixed by the owner:
 //!
-//! **Copy thread ID, Rename** — separator — **Fork, Move…, Settle/Unsettle, Pin/Unpin, Mute…,
-//! Tell me when it finishes, Archive** —
+//! **Copy thread ID, Rename** — separator — **Fork, Move…, Settle/Unsettle, Pin/Unpin, Tags…,
+//! Mute…, Tell me when it finishes, Archive** —
 //! separator — **Delete** (in the destructive colour). Move… (D144) sits after Fork, the other
 //! entry that takes the thread somewhere else. A thread another program holds has **Take over**
 //! after Fork (D140), where its harness allows it. An archived thread has **Unarchive** where Archive
@@ -45,6 +45,8 @@ pub enum MenuAction {
     Pin,
     /// Unpin.
     Unpin,
+    /// Open the Tags dialog ([`crate::tags::TagsDialog`]).
+    Tags,
     /// Open the Mute dialog.
     Mute,
     /// Unmute a muted thread.
@@ -256,6 +258,7 @@ pub fn thread_menu(state: &AppState, key: &ThreadKey, now: i64) -> Vec<MenuEntry
         } else {
             out.push(item(MenuAction::Pin, "Pin", true, ""));
         }
+        out.push(item(MenuAction::Tags, "Tags…", true, ""));
         if state.is_muted(key, now) {
             out.push(item(MenuAction::Unmute, "Unmute", true, ""));
             out.push(item(MenuAction::ChangeMute, "Change mute…", true, ""));

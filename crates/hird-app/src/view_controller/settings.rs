@@ -25,6 +25,7 @@ mod hubs;
 mod targets;
 pub(super) mod projects;
 mod browsers;
+mod tags;
 
 const REPOSITORY: &str = "https://github.com/lelemm/hird";
 
@@ -233,6 +234,7 @@ pub(super) fn view(app: &HirdApp, target: Option<&TargetId>) -> Value {
         Page::Projects => projects::view(app),
         Page::Providers => providers(app, target),
         Page::Skills => crate::catalog_settings::settings_view(app),
+        Page::Tags => tags::view(app),
         Page::Appearance if app.ui.platform != hird_core::input::Platform::Android => appearance_surface::view(app),
         Page::Appearance => appearance(app),
         Page::Window => window(app),
@@ -1867,6 +1869,9 @@ pub(super) fn command(
     }
     if id.starts_with("catalog.") {
         return crate::catalog_settings::settings_command(app, id, values);
+    }
+    if id.starts_with("tags.") {
+        return tags::command(app, id, values);
     }
     let action = match id {
         "first.start" if first_run::first_run(&app.client.state).can_start => Action::StartFirstThread,
