@@ -388,7 +388,7 @@ impl Core {
         if !ident.valid() {
             return Err(hub_err(codes::SSH_FAILED, "invalid host or user"));
         }
-        let key = self.ssh.take_confirmed(&ident, &fingerprint).ok_or_else(|| hub_err(codes::SSH_FAILED, "that is not the host key HIRD read from this machine: reach it again"))?;
+        let key = self.ssh.confirmed(&ident, &fingerprint).ok_or_else(|| hub_err(codes::SSH_FAILED, "that is not the host key HIRD read from this machine: reach it again"))?;
         crate::ssh::setup::trust(&d, &key).map_err(|f| hub_err(f.code, f.message))?;
         let token = d.gate.setup(&ident).ok_or_else(|| {
             hub_err(codes::TARGET_CONNECTED, format!("{} is connected (or being set up): the add session runs only while it has no live connection", ident.label()))

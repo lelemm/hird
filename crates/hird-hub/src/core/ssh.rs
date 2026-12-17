@@ -96,10 +96,10 @@ impl Task {
 }
 
 impl SshState {
-    /// The host key `reach` read for this server, if the user confirmed this fingerprint;
-    /// taken, so it is trusted once.
-    pub(super) fn take_confirmed(&mut self, ident: &Ident, fingerprint: &str) -> Option<Scanned> {
-        if self.scanned.get(ident).is_some_and(|k| k.fingerprint == fingerprint) { self.scanned.remove(ident) } else { None }
+    /// The host key `reach` read for this server, if the user confirmed this fingerprint.
+    /// Kept: a sign-in retry of the same add uses it again (trusting it twice changes nothing).
+    pub(super) fn confirmed(&self, ident: &Ident, fingerprint: &str) -> Option<Scanned> {
+        self.scanned.get(ident).filter(|k| k.fingerprint == fingerprint).cloned()
     }
 }
 
