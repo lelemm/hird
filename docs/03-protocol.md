@@ -300,8 +300,9 @@ short SSH session that adds a machine.
   `{ node, host, listening, needs }`: this machine's stable node id and MagicDNS name, whether
   the listener is bound now, and what still blocks it. Each `needs` entry is
   `{ kind: "tailscale" | "linger" | "service", message, command? }`. HIRD shows these and fixes
-  none of them itself. The hub switches the target to a `tailnet` transport only when `needs`
-  is empty and `listening` is true.
+  none of them itself. The hub switches the target to a `tailnet` transport when `listening` is
+  true. Any remaining `needs` (for example `linger`: it stops when the user logs out) are shown as
+  warnings.
 - `tailnet/release { opId, node }` removes that hub from `hubs.json`. It returns
   `{ remaining, uninstalled }`. The service is stopped and uninstalled only when no hub is left.
 

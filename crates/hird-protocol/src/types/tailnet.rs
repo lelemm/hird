@@ -51,7 +51,7 @@ pub struct TailnetEnrollResult {
     pub host: String,
     /// `hirdd listen` is running and bound on this machine's Tailscale addresses now.
     pub listening: bool,
-    /// Anything still missing; empty when the hub can switch the target to `tailnet` at once.
+    /// Anything still missing. The hub switches to `tailnet` when `listening`; these are warnings.
     #[serde(default)]
     pub needs: Vec<TailnetNeed>,
 }
