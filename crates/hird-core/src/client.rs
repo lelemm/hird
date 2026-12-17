@@ -4688,8 +4688,6 @@ impl Client {
             }
             return false;
         };
-        // Moved off a limited instance: the other harness's model and settings do not carry over.
-        let draft = crate::controls::draft_on(&draft, Some(&instance)).into_owned();
         if let Some(why) = self.draft_plan_blocked(draft_id) {
             self.error(None, why);
             return false;

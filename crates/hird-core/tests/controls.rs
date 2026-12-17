@@ -2,7 +2,7 @@
 mod common;
 
 use common::{boot, boot_with};
-use hird_core::controls::{ControlRowView, StartedInputs, draft_limit_blocked, draft_on, draft_row, draft_row_in, reconcile_effort, started_row};
+use hird_core::controls::{ControlRowView, StartedInputs, draft_instance, draft_limit_blocked, draft_row, draft_row_in, reconcile_effort, started_row};
 use hird_core::demo::{Scenario, threads};
 use hird_protocol::{Capability, EffortId, InstanceId};
 
@@ -115,15 +115,15 @@ fn a_draft_lists_an_instance_at_its_rate_limit_with_the_reason_and_does_not_choo
     let group = model.groups.iter().find(|g| g.instance == codex).unwrap();
     assert!(!group.enabled && group.models.is_empty());
     assert_eq!(group.reason.as_deref(), Some("limit reached · resets in 2h"));
-    // Claude is not signed in here: no instance is left to start on, and Send says why.
-    assert_eq!(model.instance_label, "No provider");
+    // The chosen instance stays shown; Send says why it cannot start there.
+    assert_eq!(model.instance_label, "Codex");
     assert_eq!(draft_limit_blocked(providers, &draft, &limited).as_deref(), Some("Codex · limit reached · resets in 2h"));
     draft.instance = None;
     assert_eq!(draft_limit_blocked(providers, &draft, &limited).as_deref(), Some("Codex · limit reached · resets in 2h"), "also when nothing was chosen");
 }
 
 #[test]
-fn a_draft_that_moves_off_a_limited_instance_drops_that_harness_model_and_settings() {
+fn a_chosen_instance_at_its_limit_is_never_swapped_silently_but_the_default_skips_it() {
     let (mut c, _) = boot_with(Scenario::Fresh);
     let id = c.new_thread("local".into(), Some("~/code/api".into()));
     let mut draft = c.state.new_threads.iter().find(|d| d.id == id).unwrap().clone();
@@ -133,18 +133,17 @@ fn a_draft_that_moves_off_a_limited_instance_drops_that_harness_model_and_settin
     }
     let codex = providers.iter().find(|p| p.display_name == "Codex").unwrap().instance.clone();
     let claude = providers.iter().find(|p| p.display_name == "Claude").unwrap().instance.clone();
-    draft.instance = Some(codex.clone());
-    draft.model = Some("gpt-6.2-sol".into());
-    draft.effort = Some(EffortId::new("high"));
-    draft.fast = true;
     let limited = |i: &InstanceId| (i == &codex).then(|| "limit reached".to_owned());
-    let moved = draft_on(&draft, Some(&claude));
-    assert_eq!((moved.model.as_ref(), moved.effort.as_ref(), moved.mode.as_ref(), moved.fast), (None, None, None, false));
-    assert_eq!(draft_on(&draft, Some(&codex)).model, draft.model, "unchanged on its own instance");
-    let model = draft_row_in(&providers, "local", &draft, None, &limited).model.unwrap();
-    assert_eq!(model.instance_label, "Claude");
-    let claude_default = providers.iter().find(|p| p.instance == claude).unwrap().models.iter().find(|m| m.is_default).unwrap();
-    assert_eq!(model.model_label, claude_default.display_name, "Claude's default, not Codex's model id");
+    // Chosen and limited: no start instance, the row keeps it, Send says why.
+    draft.instance = Some(codex.clone());
+    draft.effort = Some(EffortId::new("high"));
+    assert_eq!(draft_instance(&providers, &draft, &limited), None);
+    assert_eq!(draft_row_in(&providers, "local", &draft, None, &limited).model.unwrap().instance_label, "Codex");
+    assert_eq!(draft_limit_blocked(&providers, &draft, &limited).as_deref(), Some("Codex · limit reached"));
+    // Nothing chosen: the default is the first ready instance not at its limit.
+    draft.instance = None;
+    assert_eq!(draft_instance(&providers, &draft, &limited), Some(claude));
+    assert_eq!(draft_row_in(&providers, "local", &draft, None, &limited).model.unwrap().instance_label, "Claude");
     assert_eq!(draft_limit_blocked(&providers, &draft, &limited), None);
 }
 

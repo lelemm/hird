@@ -306,8 +306,9 @@ pub fn draft_row(providers: &[ProviderDescriptor], target_name: &str, draft: &Ne
 /// such an instance is listed with that reason and is not chosen.
 pub fn draft_row_in(providers: &[ProviderDescriptor], target_name: &str, draft: &NewThreadDraft,
     project_tier: Option<&hird_protocol::ProjectDefaultTier>, limited: &dyn Fn(&InstanceId) -> Option<String>) -> ControlRow {
-    let instance = draft_instance(providers, draft, limited);
-    let draft = &*draft_on(draft, instance.as_ref());
+    // The chosen instance stays shown even at its limit (its group says why and Send is
+    // refused); only the default skips a limited one.
+    let instance = draft.instance.clone().or_else(|| draft_instance(providers, draft, limited));
     let selected_p = instance.as_ref().and_then(|i| providers.iter().find(|p| &p.instance == i));
     let selected_model = draft
         .model
@@ -560,32 +561,14 @@ pub fn thread_row(state: &crate::state::AppState, key: &crate::key::ThreadKey) -
     })
 }
 
-/// The instance a draft starts on: the chosen one, else the first ready one — never one whose
-/// account has reached its rate limit (`limited`), so a draft whose instance reached it moves to
-/// another, or to none.
+/// The instance a draft starts on: the one the user chose, else the first ready one. Never one
+/// whose account has reached its rate limit (`limited`): a chosen one at its limit gives `None`
+/// (the user picks another; nothing moves the draft silently), and the default skips them.
 pub fn draft_instance(providers: &[ProviderDescriptor], draft: &NewThreadDraft, limited: &dyn Fn(&InstanceId) -> Option<String>) -> Option<InstanceId> {
-    draft
-        .instance
-        .clone()
-        .filter(|i| limited(i).is_none())
-        .or_else(|| providers.iter().find(|p| p.status == ProviderStatus::Ready && limited(&p.instance).is_none()).map(|p| p.instance.clone()))
-}
-
-/// The draft as it starts on `instance`. When it moved off the instance the user chose (that
-/// one reached its rate limit), the chosen model, effort, mode and speed belong to the other
-/// harness and do not carry over: the new instance's defaults apply.
-pub fn draft_on<'a>(draft: &'a NewThreadDraft, instance: Option<&InstanceId>) -> std::borrow::Cow<'a, NewThreadDraft> {
-    if draft.instance.is_none() || draft.instance.as_ref() == instance {
-        return std::borrow::Cow::Borrowed(draft);
+    match &draft.instance {
+        Some(chosen) => limited(chosen).is_none().then(|| chosen.clone()),
+        None => providers.iter().find(|p| p.status == ProviderStatus::Ready && limited(&p.instance).is_none()).map(|p| p.instance.clone()),
     }
-    let mut moved = draft.clone();
-    moved.instance = instance.cloned();
-    moved.model = None;
-    moved.effort = None;
-    moved.mode = None;
-    moved.fast = false;
-    moved.ultrafast = false;
-    std::borrow::Cow::Owned(moved)
 }
 
 /// Why an instance cannot take this draft's new thread at `now`: its account reached its rate
@@ -599,8 +582,8 @@ pub fn draft_limited<'a>(state: &'a crate::state::AppState, draft: &'a NewThread
     }
 }
 
-/// When a draft has no instance to start on only because of rate limits, why — naming the
-/// chosen instance, else the first ready one ("Claude · limit reached · resets in 2h").
+/// When a draft has no instance to start on because of rate limits, why — naming the chosen
+/// instance, else the first ready one ("Claude · limit reached · resets in 2h").
 pub fn draft_limit_blocked(providers: &[ProviderDescriptor], draft: &NewThreadDraft, limited: &dyn Fn(&InstanceId) -> Option<String>) -> Option<String> {
     if draft_instance(providers, draft, limited).is_some() {
         return None;

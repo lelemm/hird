@@ -1986,6 +1986,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut HirdApp, row: &ControlRow, target: &
             if plan["available"] == true
                 && plan_action(ui, &p, plan["enabled"] == true, false, plan["canToggle"] == true, true).clicked()
             {
+                app.pin_draft_instance(*id);
                 app.client.toggle_draft_plan(*id);
             }
         }

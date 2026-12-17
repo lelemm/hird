@@ -2463,6 +2463,20 @@ impl HirdApp {
         }
     }
 
+    /// A draft that has not chosen an instance takes the one it shows (the first ready one not
+    /// at its rate limit) before a setting that belongs to that harness — effort, mode, speed,
+    /// Plan — is set, so a later limit cannot move those settings to another harness.
+    pub(crate) fn pin_draft_instance(&mut self, id: u64) {
+        let now = self.now();
+        let state = &self.client.state;
+        let Some(d) = state.new_threads.iter().find(|d| d.id == id && d.instance.is_none()) else { return };
+        let Some(target) = d.target.as_ref().and_then(|t| state.target(t)) else { return };
+        let Some(instance) = hird_core::controls::draft_instance(&target.providers, d, &hird_core::controls::draft_limited(state, d, now)) else { return };
+        if let Some(d) = self.client.state.new_threads.iter_mut().find(|d| d.id == id) {
+            d.instance = Some(instance);
+        }
+    }
+
     /// Choose a draft's instance and model — not an instance whose account has reached its rate
     /// limit: the draft keeps its own (the picker lists that instance with the reason). A
     /// schedule draft may: it runs later.
@@ -3013,8 +3027,14 @@ impl HirdApp {
                 Action::Rename(k, t) => self.client.rename(&k, &t),
                 Action::SetModel(k, m) => self.client.set_next_model(&k, m),
                 Action::SetFast(k, on) => self.client.set_fast(&k, on),
-                Action::DraftFast(id, on) => self.client.set_draft_fast(id, on),
+                Action::DraftFast(id, on) => {
+                    self.pin_draft_instance(id);
+                    self.client.set_draft_fast(id, on);
+                }
                 Action::ChooseSpeed(draft, speed) => {
+                    if let DraftRef::New(id) = draft {
+                        self.pin_draft_instance(id);
+                    }
                     if self.composer_speed(&draft).is_some_and(|control| control.options().any(|s| s == speed) && control.current() != speed) {
                         let on = speed == Speed::Fast;
                         match (speed, draft) {
@@ -3037,13 +3057,19 @@ impl HirdApp {
                 Action::SetEffort(k, e) => {
                     self.client.state.next_settings.entry(k).or_default().effort = Some(e);
                 }
-                Action::ChooseMode(t, m) => self.client.choose_mode(t, m),
+                Action::ChooseMode(t, m) => {
+                    if let ModeTarget::Draft(id) = t {
+                        self.pin_draft_instance(id);
+                    }
+                    self.client.choose_mode(t, m);
+                }
                 Action::ConfirmModeTree => self.client.confirm_mode_scope(true),
                 Action::ConfirmMode => self.client.confirm_mode(),
                 Action::CancelMode => self.client.cancel_mode(),
                 Action::SetAgents(k, pol) => self.client.set_agents_policy(&k, pol),
                 Action::DraftModel(id, inst, model) => self.draft_model(id, inst, model),
                 Action::DraftEffort(id, e) => {
+                    self.pin_draft_instance(id);
                     if let Some(d) = self.client.state.new_threads.iter_mut().find(|d| d.id == id) {
                         d.effort = Some(e);
                     }
