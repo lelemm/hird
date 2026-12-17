@@ -324,3 +324,72 @@ fn a_project_on_several_targets_is_listed_and_found_from_the_index() {
     assert_eq!(r["total"], 3, "the web project's thread is left out: {r}");
     assert_eq!(beta.queries() + alpha.queries(), 0, "no fan-out to the daemons");
 }
+
+/// Cloning a project for a worker (cross-machine-projects): the clone queries go only to a
+/// destination that announces `meshClone`; a bundle chunk is relayed as it is up to its bound
+/// and refused beyond it, before it reaches the destination; and the destination's answer
+/// comes back to the caller. Nothing else carries the bytes: the same `mesh/query` relay, over
+/// the connections the hub already has.
+#[test]
+fn clone_queries_reach_only_a_capable_destination_and_chunks_are_bounded() {
+    use base64::Engine as _;
+    let home = Home::new();
+    let alpha = FakeDaemon::new("alpha");
+    let old = FakeDaemon::new("old");
+    // An older hirdd: it announces its features, without these.
+    old.set_features(vec![hird_protocol::Capability::FileView]);
+    let gpu = FakeDaemon::new("gpu");
+    gpu.set_features(vec![hird_protocol::Capability::MeshClone, hird_protocol::Capability::ProjectsFolder]);
+    home.fakes.add(&alpha);
+    home.fakes.add(&old);
+    home.fakes.add(&gpu);
+    let hub = home.start();
+    let c = hub.client();
+    let a = c.add_target("alpha").id;
+    let o = c.add_target("old").id;
+    let g = c.add_target("gpu").id;
+    for t in [&a, &o, &g] {
+        c.wait_status(t, ConnectionStatus::Connected);
+    }
+    let caller = Address::new(&a, &ThreadId::new("t_caller"));
+    let identity = json!({ "state": "known", "origin": "github.com/acme/app", "relativeFolder": "." });
+
+    // An older destination: refused in words by the hub, never asked.
+    let id = alpha.originate("mesh/query", json!({ "caller": caller, "target": o, "query": { "tool": "cloneCheck", "identity": identity, "folderName": "app" } })).unwrap();
+    let e = answer(&alpha, id).unwrap_err();
+    assert_eq!(e.code, ErrorCode::CapabilityMissing);
+    assert!(e.message.contains("old's hirdd cannot clone a project for a worker"), "{}", e.message);
+    assert_eq!(old.queries(), 0);
+
+    // A chunk at its bound is relayed unchanged, and the answer comes back.
+    let bytes = vec![7u8; hird_protocol::CLONE_CHUNK_MAX];
+    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let id = alpha.originate("mesh/query", json!({ "caller": caller, "target": g, "query": { "tool": "cloneChunk", "opId": "cl_1", "offset": 0, "total": bytes.len() * 2, "data": data } })).unwrap();
+    let r = answer(&alpha, id).unwrap();
+    assert_eq!(r["tool"], "cloneChunk");
+    assert_eq!(r["state"], "needsBundle");
+    assert_eq!(r["received"], bytes.len());
+    assert_eq!(gpu.last_query().unwrap()["data"], data, "the bytes cross unchanged");
+
+    // One byte more is refused before it reaches the destination.
+    let too_big = base64::engine::general_purpose::STANDARD.encode(vec![7u8; hird_protocol::CLONE_CHUNK_MAX + 3]);
+    let before = gpu.queries();
+    let id = alpha.originate("mesh/query", json!({ "caller": caller, "target": g, "query": { "tool": "cloneChunk", "opId": "cl_1", "offset": bytes.len(), "total": bytes.len() * 2, "data": too_big } })).unwrap();
+    assert_eq!(answer(&alpha, id).unwrap_err().code, ErrorCode::InvalidParams);
+    assert_eq!(gpu.queries(), before);
+
+    // Start and status go through the same way; the caller must still be the source's own thread.
+    let id = alpha.originate("mesh/query", json!({ "caller": caller, "target": g, "query": { "tool": "cloneStatus", "opId": "cl_1", "cancel": true } })).unwrap();
+    assert_eq!(answer(&alpha, id).unwrap()["tool"], "cloneStatus");
+    assert_eq!(gpu.last_query().unwrap()["cancel"], true);
+    let forged = Address::new(&g, &ThreadId::new("t_x"));
+    let id = alpha.originate("mesh/query", json!({ "caller": forged, "target": g, "query": { "tool": "cloneStatus", "opId": "cl_1" } })).unwrap();
+    assert_eq!(answer(&alpha, id).unwrap_err().code, ErrorCode::PolicyDenied);
+
+    // The window learns which targets keep a projects folder.
+    let folder = |t: &hird_protocol::TargetId| c.targets().into_iter().find(|e| &e.id == t).and_then(|e| e.state.daemon).map(|d| d.projects_folder);
+    assert_eq!(folder(&g), Some(true));
+    assert_eq!(folder(&o), Some(false));
+    // A window's projects folder request to a target without it is refused by the hub.
+    assert_eq!(c.routed(&o, "target/projectsFolder", json!({})).unwrap_err().code, ErrorCode::CapabilityMissing);
+}

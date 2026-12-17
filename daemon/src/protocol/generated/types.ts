@@ -1125,7 +1125,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "meshProjects" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "textSearch" | "worktrees" | "worktreeBase" | "targetBrowser" | "targetBrowserSuggest" | "targetBrowserLossless" | "projectDefaultTier" | "threadWake" | "schedules" | "scheduleForgeEvents" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "meshProjects" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "projectsFolder" | "meshClone" | "textSearch" | "worktrees" | "worktreeBase" | "targetBrowser" | "targetBrowserSuggest" | "targetBrowserLossless" | "projectDefaultTier" | "threadWake" | "schedules" | "scheduleForgeEvents" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -1326,6 +1326,169 @@ export interface ClientInfo {
    */
   version: string;
 }
+
+/**
+ * `cloneCheck`: what the destination has for a project before anything is changed there.
+ * Read-only.
+ */
+export interface CloneCheckQuery {
+  /**
+   * The clone's folder name (the repository's name).
+   */
+  folderName: string;
+  /**
+   * The project's P481 identity (`known`).
+   */
+  identity: ProjectIconRepoIdentity;
+}
+
+/**
+ * The answer to `cloneCheck`.
+ */
+export interface CloneCheckReply {
+  /**
+   * What is at `<projects folder>/<folder name>`, when there is a projects folder.
+   */
+  existing: CloneExisting;
+  /**
+   * `<projects folder>/<folder name>`, when there is a projects folder.
+   */
+  path?: TargetPath | null;
+  /**
+   * The destination's projects folder. Absent: not set; the user is asked for one.
+   */
+  projectsFolder?: TargetPath | null;
+  /**
+   * A registration of the identity the destination already has (the project appeared
+   * meanwhile): the spawn goes there.
+   */
+  registered?: TargetPath | null;
+}
+
+/**
+ * `cloneChunk`: the next bytes of the bundle the caller's machine made of the repository
+ * (`git bundle create --all`). At most [`CLONE_CHUNK_MAX`] bytes. Chunks arrive in order; a
+ * chunk at an offset already received is acknowledged again without being written twice.
+ */
+export interface CloneChunkQuery {
+  /**
+   * The bytes, base64.
+   */
+  data: string;
+  /**
+   * Where these bytes start in the bundle.
+   */
+  offset: number;
+  /**
+   * The clone.
+   */
+  opId: OpId;
+  /**
+   * The whole bundle's size.
+   */
+  total: number;
+}
+
+/**
+ * What is at `<projects folder>/<repository name>` on the destination.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type CloneExisting = "none" | "same" | "different";
+
+/**
+ * `cloneStart`: start (or, with the same `opId`, report) a clone of the project on the
+ * destination. Answered at once; the clone runs on and is followed with `cloneStatus`.
+ */
+export interface CloneStartQuery {
+  /**
+   * The clone's folder name inside the projects folder.
+   */
+  folderName: string;
+  /**
+   * The project's P481 identity (`known`): the clone must have it.
+   */
+  identity: ProjectIconRepoIdentity;
+  /**
+   * The project's name, for the new registration.
+   */
+  name: string;
+  /**
+   * Operation id: a repeated one reports the same clone, never a second one.
+   */
+  opId: OpId;
+  /**
+   * The projects folder the user chose in the prompt: saved as the destination's projects
+   * folder first. Absent: the destination's own.
+   */
+  projectsFolder?: string | null;
+  /**
+   * The caller's `origin` URL, as its checkout has it. The clone's `origin` is set to it.
+   */
+  url: string;
+}
+
+/**
+ * Where a clone on the destination stands.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type CloneState = "running" | "needsBundle" | "done" | "failed" | "cancelled" | "uncertain";
+
+/**
+ * `cloneStatus`: where a clone stands; with `cancel`, stop it first.
+ */
+export interface CloneStatusQuery {
+  /**
+   * Stop it. A clone that already finished stays finished.
+   */
+  cancel?: boolean;
+  /**
+   * The clone.
+   */
+  opId: OpId;
+}
+
+/**
+ * The answer to `cloneStart`, `cloneChunk` and `cloneStatus`.
+ */
+export interface CloneStatusReply {
+  /**
+   * Why it failed, or what to look at when the outcome is unknown.
+   */
+  error?: string | null;
+  /**
+   * The new registration's folder, when done.
+   */
+  folder?: TargetPath | null;
+  /**
+   * The clone.
+   */
+  opId: OpId;
+  /**
+   * Bundle bytes received so far.
+   */
+  received?: number;
+  /**
+   * Where it stands.
+   */
+  state: CloneState;
+  /**
+   * What it is doing now, one line ("Cloning with gh's sign-in…").
+   */
+  step?: string | null;
+  /**
+   * How it got the repository, once it has.
+   */
+  via?: CloneVia | null;
+}
+
+/**
+ * How the clone got the repository.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type CloneVia = "registered" | "gh" | "az" | "git" | "bundle";
 
 /**
  * `command/logs`: a bounded output tail for a process on its owning thread.
@@ -3808,7 +3971,9 @@ export type Item = ({
   kind: "meshSpawn";
 } & MeshSpawnItem) | ({
   kind: "meshWait";
-} & MeshWaitItem));
+} & MeshWaitItem) | ({
+  kind: "meshClone";
+} & MeshCloneItem));
 
 /**
  * `itemDelta`: text to append to one field of an item.
@@ -4185,6 +4350,111 @@ export interface MeshBudgetUsage {
 }
 
 /**
+ * The clone a permission prompt asks about (cross-machine-projects).
+ */
+export interface MeshCloneAsk {
+  /**
+   * The machine has no projects folder: ask for one (with that machine's folder picker).
+   * The choice becomes its projects folder.
+   */
+  askFolder?: boolean;
+  /**
+   * `<projects folder>/<folder name>` already holds something that is not this
+   * repository: ask for another folder name.
+   */
+  conflict?: TargetPath | null;
+  /**
+   * The clone's folder name (the repository's name).
+   */
+  folderName: string;
+  /**
+   * The project's name.
+   */
+  project: string;
+  /**
+   * The machine's projects folder, when it has one.
+   */
+  projectsFolder?: TargetPath | null;
+  /**
+   * The machine it would be cloned onto.
+   */
+  target: TargetId;
+  /**
+   * That machine's name.
+   */
+  targetName: string;
+}
+
+/**
+ * `mesh/cloneCancel` (window → the caller's target): **Cancel** on a `meshClone` item. A
+ * clone that already finished is left as it is; the item says what happened.
+ */
+export interface MeshCloneCancelParams {
+  /**
+   * The item's `cloneId`.
+   */
+  cloneId: string;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The thread whose transcript holds the item.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * `meshClone`: a project being cloned onto another machine so a worker can start there
+ * (cross-machine-projects). Updated in place as it goes; **Cancel** is `mesh/cloneCancel`.
+ */
+export interface MeshCloneItem {
+  /**
+   * It can still be cancelled.
+   */
+  cancellable?: boolean;
+  /**
+   * The clone (its job id on the caller's target).
+   */
+  cloneId: string;
+  /**
+   * Where it stands.
+   */
+  phase: MeshClonePhase;
+  /**
+   * The project's name.
+   */
+  project: string;
+  /**
+   * Bundle bytes sent, while sending.
+   */
+  sent?: number | null;
+  /**
+   * The machine it goes to.
+   */
+  target: TargetId;
+  /**
+   * That machine's name.
+   */
+  targetName: string;
+  /**
+   * One line to show as-is ("Sending HIRD to gpu-box: 12 MB of 40 MB").
+   */
+  text: string;
+  /**
+   * The bundle's size, while sending.
+   */
+  total?: number | null;
+}
+
+/**
+ * Where a clone for a worker stands, as its caller's transcript shows it.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type MeshClonePhase = "asking" | "cloning" | "sending" | "starting" | "done" | "failed" | "cancelled" | "uncertain";
+
+/**
  * `mesh/deliver` (hub → target): put a message into a recipient's mailbox. The target
  * answers once it is on disk. Retried by the hub until answered.
  */
@@ -4382,6 +4652,12 @@ export interface MeshPermissionAction {
  */
 export interface MeshPermissionAnswer {
   /**
+   * **Allow cloning this project onto other machines** was on: the rest of the
+   * orchestration may clone without asking again (cross-machine-projects). Only with
+   * `allow`.
+   */
+  allowClone?: boolean;
+  /**
    * Also switch this chat to `allow` (no further prompts in it). Only with `allow`.
    */
   alwaysAllow?: boolean;
@@ -4393,6 +4669,14 @@ export interface MeshPermissionAnswer {
    * Allow or deny.
    */
   decision: MeshPermissionDecision;
+  /**
+   * Another folder name for the clone (when the request's folder held something else).
+   */
+  folderName?: string | null;
+  /**
+   * The projects folder chosen for the clone's machine (when the request asked for one).
+   */
+  projectsFolder?: string | null;
 }
 
 /**
@@ -4416,6 +4700,17 @@ export interface MeshPermissionRequest {
    * The budget it would work within; each field editable before answering.
    */
   budget: MeshBudget;
+  /**
+   * The clone this prompt asks about: a spawn needs the project on a machine that lacks it
+   * and cloning is not allowed yet, or the machine has no projects folder, or the folder
+   * the clone would go into holds something else. Answered by the same Allow / Deny.
+   */
+  clone?: MeshCloneAsk | null;
+  /**
+   * Offer the toggle **Allow cloning this project onto other machines**
+   * (cross-machine-projects). Absent on a request from an older `hirdd`.
+   */
+  offerClone?: boolean;
   /**
    * The orchestration root the answer applies to.
    */
@@ -4603,7 +4898,15 @@ export type MeshQuery = ({
   tool: "projectThreads";
 } & ProjectThreadsQuery) | ({
   tool: "connectionDiagnostics";
-} & ConnectionDiagnosticsQuery);
+} & ConnectionDiagnosticsQuery) | ({
+  tool: "cloneCheck";
+} & CloneCheckQuery) | ({
+  tool: "cloneStart";
+} & CloneStartQuery) | ({
+  tool: "cloneChunk";
+} & CloneChunkQuery) | ({
+  tool: "cloneStatus";
+} & CloneStatusQuery);
 
 /**
  * `mesh/query`. Sent by the source `hirdd` to the hub with `target` = destination; the hub
@@ -4654,7 +4957,15 @@ export type MeshQueryResult = ({
   tool: "projectThreads";
 } & ProjectThreadsReply) | ({
   tool: "connectionDiagnostics";
-} & ConnectionDiagnosticsReply);
+} & ConnectionDiagnosticsReply) | ({
+  tool: "cloneCheck";
+} & CloneCheckReply) | ({
+  tool: "cloneStart";
+} & CloneStatusReply) | ({
+  tool: "cloneChunk";
+} & CloneStatusReply) | ({
+  tool: "cloneStatus";
+} & CloneStatusReply);
 
 /**
  * `mesh/receipt` (hub → source target): a relayed message moved on (for example it reached
@@ -5921,6 +6232,20 @@ export interface ProjectThreadsReply {
    * How many matched in all.
    */
   total: number;
+}
+
+/**
+ * The target's **projects folder** (cross-machine-projects): where HIRD clones a project that
+ * is not on this machine yet (`<projects folder>/<repository name>`), and what Create
+ * project's **Clone into** starts from. Stored on the target; empty until the user sets it.
+ * `target/projectsFolder` reads it; `target/setProjectsFolder` changes it; both answer this,
+ * and `target/projectsFolderChanged` carries it to every window when it changes.
+ */
+export interface ProjectsFolderResult {
+  /**
+   * The folder, absolute on the target. Absent: not set.
+   */
+  folder?: TargetPath | null;
 }
 
 /**
@@ -7334,6 +7659,21 @@ export interface SearchTextReply {
 export type Seq = number;
 
 /**
+ * `target/setProjectsFolder` (`projectsFolder`).
+ */
+export interface SetProjectsFolderParams {
+  /**
+   * The folder: an existing folder on the target (`~` and `~/…` allowed). Absent or empty
+   * clears it.
+   */
+  folder?: string | null;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+}
+
+/**
  * `settingsChanged`: what the harness actually applied changed; carries the recomputed
  * effective capabilities (which include the applied settings).
  */
@@ -7460,6 +7800,12 @@ export interface SpawnThreadQuery {
    * The caller's project, for the frame of the worker's task (a label, like `callerPeer`).
    */
   callerProject?: MeshProjectLabel | null;
+  /**
+   * What HIRD tells the worker about its checkout, framed as a notice from HIRD before the
+   * task (a project cloned from a bundle has no access to `origin` there,
+   * cross-machine-projects). Plain text, written by `hirdd`, never by an agent.
+   */
+  checkoutNote?: string | null;
   /**
    * Working directory on the destination. When absent, the destination resolves "the same
    * project" from `projectKey`; it confirms the directory exists before starting anything.

@@ -64,7 +64,7 @@ import { Wakes, type WakeClock } from "./wakes.js";
 import { RpcError } from "../protocol/rpc.js";
 import { hasModelBestUse, listForAgents } from "../providers/model-best-use.js";
 import { PeerInputDenied } from "../providers/types.js";
-import type { MeshAttachment, MeshHooks, MeshInputMessage, MeshToolCall, MeshToolResult, NativeId } from "../providers/types.js";
+import type { MeshAttachment, MeshHooks, MeshInputMessage, MeshToolCall, MeshToolResult, NativeId, RaisedRequest } from "../providers/types.js";
 import type { ClientSession, MethodHandler } from "../session/client.js";
 import type { ClientLink, Core, CoreMeshHooks, DispatchHandle } from "../session/core.js";
 import type { MeshPermissionDecision, RequestRecord, ThreadRuntime } from "../session/thread.js";
@@ -88,6 +88,8 @@ import { identityBlock, type IdentityParent, PROJECT_ICON_FEATURE_QUERY, AGENT_C
 import type { PressureSample, Resource } from "../session/resource-pressure.js";
 import os from "node:os";
 import { ProcessLoadSampler, type LoadReport, type ThreadLoad } from "../session/process-load.js";
+import { CloneJobs, repoFolderName, type CloneHooks, type CloneJob } from "./clone-jobs.js";
+import type { MeshClones } from "../forge/mesh-clone.js";
 
 // Longer than the hub’s live read deadline, shorter than the MCP bridge deadline.
 const HUB_READ_TIMEOUT_MS = 20_000;
@@ -334,6 +336,10 @@ export class Mesh implements CoreMeshHooks {
   /** A denial is remembered for the turn it answered, so the agent is not asked again at once. */
   private readonly browserDenied = new Map<string, string>();
   private readonly remotePollMs: number;
+  /** This target's side of clones for workers of other machines (cross-machine-projects). */
+  cloneHost: MeshClones | null = null;
+  /** Clones this target's agents asked for (cross-machine-projects). */
+  readonly clones: CloneJobs;
 
   constructor(
     private readonly core: Core,
@@ -369,6 +375,7 @@ export class Mesh implements CoreMeshHooks {
       })()),
     }, opts.wakeClock);
     this.git = gitRunner(opts.env);
+    this.clones = new CloneJobs(this.cloneHooks(gitRunner(opts.env, 60 * 60_000)));
     this.waitMaxMs = Math.min(opts.waitMaxMs ?? WAIT_MAX_SECS * 1000, WAIT_MAX_SECS * 1000);
     this.permissionWaitMs = opts.permissionWaitMs ?? 40_000;
     this.remotePollMs = opts.remotePollMs ?? 5000;
@@ -2279,7 +2286,7 @@ export class Mesh implements CoreMeshHooks {
         const id = randomId("mp-", 12);
         const budget = rs ? { ...rs.allowance } : { ...this.store.state.policy.budget };
         this.permissionRoots.set(id, root);
-        raising = this.core.raiseMeshRequest(rt.id, id, { requestKind: "meshPermission", actions: [action], budget, root })
+        raising = this.core.raiseMeshRequest(rt.id, id, { requestKind: "meshPermission", actions: [action], budget, root, offerClone: true })
           .then(async () => {
             if (each && rt.requests.get(id)?.state === "pending") this.eachPrompt.set(rt.id, id);
             else if (rs) await this.store.edit(draft => {
@@ -2318,6 +2325,18 @@ export class Mesh implements CoreMeshHooks {
   /** `request/respond` for a `meshPermission` (from `Core.requestRespond`). */
   async respond(rt: ThreadRuntime, rec: RequestRecord, response: RequestResponse, client: ClientLink): Promise<void> {
     if (response.requestKind !== "meshPermission") throw new RpcError("invalid_params", "mesh permission answer is required");
+    const job = this.clones.byRequest(rec.requestId);
+    if (job) {
+      // A clone's prompt: journaled first; its answer is the clone's, not the orchestration's.
+      await this.core.resolveOwnRequest(rt, rec, response, client);
+      if (this.isLocalAddress(job.root) && this.store.state.roots[this.normalise(job.root)]) {
+        await this.store.edit(draft => { this.editRoot(draft, job.root).lastHumanAt = Date.now(); });
+      }
+      this.clones.answered(rec.requestId);
+      this.core.updateIndex(rt);
+      this.budgetChanged(job.root);
+      return;
+    }
     const root = this.normalise(this.permissionRoots.get(rec.requestId) ?? rec.permissionDecision?.root ?? this.addressOf(rt.id));
     const commit = (this.permissionCommits.get(root) ?? Promise.resolve()).catch(() => {}).then(() => {
       const seq = (this.rootState(root).permissionSeq ?? 0) + 1;
@@ -2447,6 +2466,7 @@ export class Mesh implements CoreMeshHooks {
       if (response.decision === "allow") {
         next.granted = true;
         next.denied = false;
+        if (response.allowClone) next.cloneGranted = true;
         if (response.budget && typeof response.budget.agentTurns === "number") {
           next.allowance = { agentTurns: Math.max(0, response.budget.agentTurns), threadsSpawned: Math.max(0, response.budget.threadsSpawned), wallClockSecs: Math.max(0, response.budget.wallClockSecs) };
         }
@@ -2548,7 +2568,7 @@ export class Mesh implements CoreMeshHooks {
    * folder when the project has no identity.
    */
   private async spawnPlace(rt: ThreadRuntime, targetId: string, local: boolean, projectIn: string | null):
-    Promise<{ cwd: string } | { identity: KnownIdentity; name: string }> {
+    Promise<{ cwd: string } | { identity: KnownIdentity; name: string } | { missing: { identity: KnownIdentity; name: string; on: string[] } }> {
     const machine = local ? this.selfName() : this.targetNameOf(targetId);
     if (!projectIn) {
       if (local) return { cwd: rt.record.cwd };
@@ -2558,7 +2578,8 @@ export class Mesh implements CoreMeshHooks {
       if (!identity) throw new ToolError(`Name a working directory on ${machine} (cwd): your project "${mine.name}" has no repository identity HIRD can match on other machines.`);
       const found = await this.projectsOnMachines(rt, { identity });
       const info = found?.projects[0];
-      if (info && !info.checkouts.some((c) => c.target === targetId)) throw new ToolError(this.notOnMachine(`"${mine.name}"`, machine, this.machinesOf(info)));
+      // Not there: it can be cloned there (cross-machine-projects).
+      if (info && !info.checkouts.some((c) => c.target === targetId)) return { missing: { identity, name: mine.name, on: this.machinesOf(info) } };
       return { identity, name: mine.name };
     }
     // Another project, by name.
@@ -2580,8 +2601,11 @@ export class Mesh implements CoreMeshHooks {
     }
     const info = found.projects[0]!;
     const here = info.checkouts.filter((c) => c.target === targetId);
-    if (here.length === 0) throw new ToolError(this.notOnMachine(`"${info.name}"`, machine, this.machinesOf(info)));
     const identity = knownIdentity(info.identity);
+    if (here.length === 0) {
+      if (!local && identity) return { missing: { identity, name: info.name, on: this.machinesOf(info) } };
+      throw new ToolError(this.notOnMachine(`"${info.name}"`, machine, this.machinesOf(info)));
+    }
     if (local || !identity) {
       if (local && identity) {
         const folders = this.checkoutsOfIdentity(identity);
@@ -2671,7 +2695,7 @@ export class Mesh implements CoreMeshHooks {
     const cwdIn = typeof a.cwd === "string" && a.cwd.trim() ? a.cwd.trim() : null;
     const projectIn = typeof a.project === "string" && a.project.trim() ? a.project.trim() : null;
     if (cwdIn && projectIn) throw new ToolError("Pass either cwd or project, not both.");
-    const place = cwdIn ? { cwd: cwdIn } : await this.spawnPlace(rt, targetId ?? this.selfId(), local, projectIn);
+    let place = cwdIn ? { cwd: cwdIn } : await this.spawnPlace(rt, targetId ?? this.selfId(), local, projectIn);
     const instanceIn = typeof a.instance === "string" && a.instance.trim() ? a.instance.trim() : null;
     const modelIn = typeof a.model === "string" && a.model.trim() ? a.model.trim() : null;
     if (local && modelIn) {
@@ -2691,6 +2715,13 @@ export class Mesh implements CoreMeshHooks {
       if (!used) throw new ToolError("This orchestration's last turns are being started now; try again shortly.");
       await this.budgetNotice(root, used);
       throw new ToolError(`This orchestration's budget is used up (${why}). Nothing was cancelled; the user can choose Continue to grant more.`);
+    }
+    if ("missing" in place) {
+      // The project is not on that machine: HIRD may clone it there (cross-machine-projects).
+      // This returns at once; the worker starts when the project is there.
+      const cloned = await this.spawnByClone(rt, a, targetId!, place.missing, { title, text, instanceIn, modelIn, modeIn, parentMode, depth, root, caller });
+      if (typeof cloned === "string") return cloned;
+      place = cloned;
     }
     if (local) {
       const reply = await this.spawnLocal({
@@ -2725,7 +2756,7 @@ export class Mesh implements CoreMeshHooks {
       instance: instanceIn ?? "",
       ...(modelIn ? { model: modelIn } : {}),
       ...(typeof a.effort === "string" ? { effort: a.effort } : {}),
-      ...("cwd" in place ? { cwd: place.cwd } : { projectIdentity: place.identity }),
+      ...("cwd" in place ? { cwd: place.cwd } : "identity" in place ? { projectIdentity: place.identity } : {}),
       ...(projectKey ? { projectKey } : {}),
       ...(callerProject ? { callerProject } : {}),
       title,
@@ -2750,6 +2781,148 @@ export class Mesh implements CoreMeshHooks {
     this.publishSpawnItem(rt, spawn);
     const modeNote = r.modeNote ?? "Its mode was not reported (the hirdd there is older): it runs in its harness's default mode there.";
     return `Started ${this.labelOf(r.thread.address)}.\nAddress: ${r.thread.address}\n${modeNote}\n${a.detached === true ? "It is detached: you will get a passive turn notice." : "Its final answer to this task will come back to you once, as a result: call wait to receive it."}`;
+  }
+
+  /**
+   * Whether this thread's orchestration may clone the project onto another machine without
+   * asking: the user turned on **Allow cloning this project onto other machines**, or the
+   * root chat is set to **Agents: allow** (within its budget). A root on another machine is
+   * not known here: its workers are asked in their own thread.
+   */
+  private cloneAllowed(rt: ThreadRuntime): boolean {
+    const mode = this.store.state.policy.mode;
+    if (mode === "alwaysAsk") return false;
+    const root = this.rootOf(rt);
+    if (!this.isLocalAddress(root)) return false;
+    if (this.rootState(root).cloneGranted) return true;
+    const rootRt = this.localOf(root);
+    return mode !== "askFirst" && (rootRt?.committedRecord.agents ?? "ask") === "allow";
+  }
+
+  /**
+   * `spawn_thread` onto a machine that lacks the project: ask the destination what is there,
+   * then make a clone job (`clone-jobs.ts`) and return at once. Returns the place to spawn in
+   * instead when the destination already has the project; throws in words when HIRD cannot
+   * clone it.
+   */
+  private async spawnByClone(rt: ThreadRuntime, a: Record<string, unknown>, targetId: string, missing: { identity: KnownIdentity; name: string; on: string[] },
+    s: { title: string; text: string; instanceIn: string | null; modelIn: string | null; modeIn: string | null; parentMode: ParentMode; depth: number; root: Address; caller: Address }): Promise<string | { cwd: string }> {
+    const machine = this.targetNameOf(targetId);
+    const refuse = (why: string): never => { throw new ToolError(`${this.notOnMachine(`"${missing.name}"`, machine, missing.on)} HIRD cannot clone it there: ${why}`); };
+    // The source is this machine's own checkout of the project.
+    const mine = this.core.projects.list().filter((p) => sameIdentity(p.iconRepoIdentity, missing.identity) && fs.existsSync(p.folder));
+    const local = mine.find((p) => !inWorktreeFolder(p.folder)) ?? mine[0];
+    if (!local) refuse(`it is not on ${this.selfName()} either, so there is nothing to clone from here.`);
+    const top = await this.git(local!.folder, ["rev-parse", "--show-toplevel"]);
+    const origin = await this.git(local!.folder, ["remote", "get-url", "origin"]);
+    if (!top.ok || !origin.ok || !origin.out.trim()) refuse(`its checkout on ${this.selfName()} has no origin to clone.`);
+    const url = origin.out.trim().split(/\r?\n/)[0]!;
+    const source = top.out.trim();
+    const folderName = repoFolderName(url) || path.basename(source);
+    let check: Record<string, unknown>;
+    try {
+      check = await this.hubQuery(s.caller, targetId, { tool: "cloneCheck", identity: missing.identity, folderName } as MeshQuery);
+    } catch (e) {
+      return refuse(CloneJobs.checkFailure(e, machine));
+    }
+    const registered = typeof check.registered === "string" ? check.registered : null;
+    if (registered) return { cwd: registered };
+    const projectsFolder = typeof check.projectsFolder === "string" ? check.projectsFolder : null;
+    const conflict = check.existing === "different" && typeof check.path === "string" ? check.path : null;
+    const allowed = this.cloneAllowed(rt);
+    const ask = !allowed || !projectsFolder || !!conflict;
+    const instanceIn = s.instanceIn;
+    const body = ask ? {
+      requestKind: "meshPermission",
+      actions: [{
+        action: "startThreads",
+        summary: `Clone ${missing.name} onto ${machine} and start a thread there: "${s.title}"`,
+        threads: [{ count: 1, ...(instanceIn ? { instance: instanceIn } : {}), ...(s.modelIn ? { model: s.modelIn } : {}), target: targetId, targetName: machine }],
+      }],
+      budget: { ...(this.isLocalAddress(s.root) ? this.rootState(s.root).allowance : this.store.state.policy.budget) },
+      root: s.root,
+      offerClone: true,
+      clone: {
+        project: missing.name, target: targetId, targetName: machine, folderName,
+        ...(projectsFolder ? { projectsFolder } : {}), askFolder: !projectsFolder, ...(conflict ? { conflict } : {}),
+      },
+    } as unknown as RaisedRequest : null;
+    const callerProject = this.labelOfProject(this.projectOf(rt));
+    const facts = await CloneJobs.facts(async (cwd, args) => { const r = await this.git(cwd, args); return { ok: r.ok, out: r.out, err: r.stderr ?? "" }; }, rt.record.cwd, source);
+    await this.clones.create({
+      thread: rt.id, caller: s.caller, root: this.normalise(s.root), target: targetId, targetName: machine,
+      project: missing.name, identity: missing.identity, url, source, folderName,
+      spawn: {
+        instance: instanceIn ?? "",
+        ...(s.modelIn ? { model: s.modelIn } : {}),
+        ...(typeof a.effort === "string" ? { effort: a.effort } : {}),
+        title: s.title, text: s.text, detached: a.detached === true,
+        ...(a.reportReminder === true ? { reportReminder: true } : {}),
+        depth: s.depth + 1, ancestors: [s.caller, ...this.ancestorsOf(rt)],
+        ...(s.modeIn ? { mode: s.modeIn } : {}),
+        ...(s.parentMode.info ? { parentMode: s.parentMode.info } : {}),
+        callerPeer: this.peerOf(rt),
+        ...(callerProject ? { callerProject } : {}),
+      },
+      facts, turnId: rt.activeTurn ?? "",
+    }, body);
+    const why = !allowed ? "the user is asked to allow cloning it there"
+      : !projectsFolder ? `the user is asked where projects go on ${machine}`
+      : conflict ? `${conflict} holds something else; the user is asked for another folder`
+      : `HIRD is cloning it into ${path.posix.join(projectsFolder.replace(/\\/g, "/"), folderName)}`;
+    return `Preparing ${missing.name} on ${machine}: it is not there yet, and ${why}. spawn_thread does not wait for it. When the worker "${s.title}" starts there — or if it cannot — you are told with a notice: call wait to receive it. Do not call spawn_thread for it again.`;
+  }
+
+  private cloneHooks(longGit: ReturnType<typeof gitRunner>): CloneHooks {
+    return {
+      home: this.opts.home,
+      log: (l) => this.opts.log(`mesh: ${l}`),
+      selfName: () => this.selfName(),
+      query: (caller, target, query) => this.hubQuery(caller, target, query),
+      raise: (thread, id, body) => this.core.raiseMeshRequest(thread, id, body),
+      answer: (thread, id) => {
+        const rt = this.core.thread(thread);
+        if (!rt || rt.deleted) return rt ? { state: "missing" } : { state: "pending" };
+        const rec = rt.requests.get(id);
+        if (!rec) return { state: "pending" };
+        if (rec.state === "pending") return { state: "pending" };
+        const answer = rec.state === "resolved" ? rec.resolution?.answer : undefined;
+        return answer?.requestKind === "meshPermission" ? { state: "answered", answer } : { state: "missing" };
+      },
+      grantClone: async (root) => {
+        if (!this.isLocalAddress(root)) return;
+        await this.store.edit(draft => { this.editRoot(draft, root).cloneGranted = true; });
+      },
+      publish: (thread, item, fresh) => {
+        if (fresh) {
+          this.core.injectItem(thread, "itemStarted", item);
+          this.core.injectItem(thread, "itemCompleted", item);
+        } else this.core.injectItem(thread, "itemUpdated", item);
+      },
+      tell: (thread, root, text) => {
+        const self = this.addressOf(thread);
+        this.notice(self, self, text, root);
+      },
+      spawned: async (job: Readonly<CloneJob>, reply) => {
+        const rt = this.core.thread(job.thread);
+        if (!rt) return;
+        const spawn = await this.store.edit(draft => {
+          const parent = draft.editThread(rt.id);
+          if (!parent.children.includes(reply.thread.address)) parent.children.push(reply.thread.address);
+          const label = draft.row("labels", reply.thread.address) ?? { address: reply.thread.address };
+          draft.setRow("labels", reply.thread.address, { ...label, ...reply.thread, state: "running", seenAt: nowIso() });
+          return this.stageSpawnItem(draft, rt, job.turnId || null, { peer: reply.thread, state: "running" });
+        });
+        this.publishSpawnItem(rt, spawn);
+        this.core.updateIndex(rt);
+      },
+      exhausted: (root) => this.exhaustedReason(root),
+      git: async (cwd, args) => {
+        const r = await longGit(cwd, args);
+        return { ok: r.ok, out: r.out, err: (r.stderr ?? r.failure ?? "").trim() };
+      },
+      threadExists: (thread) => { const rt = this.core.thread(thread); return !!rt && !rt.deleted; },
+    };
   }
 
   /** Starts a worker on this target (for a local caller, or one on another target via `mesh/query`). */
@@ -2777,6 +2950,8 @@ export class Mesh implements CoreMeshHooks {
     mode?: string | null;
     /** The caller's effective mode (D146). */
     parentMode: ParentMode;
+    /** HIRD's note about the checkout, framed before the task (cross-machine-projects). */
+    checkoutNote?: string | null;
   }): Promise<{ thread: MeshPeer; turnId: TurnId; modeNote: string }> {
     const limits = this.store.state.policy.limits;
     if (p.depth > limits.spawnDepth) throw new RpcError("limit_exceeded", `Limit reached: workers can be nested at most ${limits.spawnDepth} deep.`);
@@ -2836,7 +3011,9 @@ export class Mesh implements CoreMeshHooks {
       effort: p.effort,
       mode: choice.mode,
       title: p.title,
-      parts: [{ type: "text", text: frameMessages([input]) }],
+      parts: [{ type: "text", text: frameMessages(p.checkoutNote
+        ? [{ id: `${message.id}_checkout`, kind: "notice", from: message.from, fromLabel: "this checkout", text: p.checkoutNote }, input]
+        : [input]) }],
       journalItems: [received, modeNotice],
       mesh: [input],
       spawnedBy: message.from,
@@ -4355,6 +4532,7 @@ export class Mesh implements CoreMeshHooks {
   private ticking = false;
 
   async tick(): Promise<void> {
+    if (!this.stopping.signal.aborted) this.clones.tick();
     if (this.ticking) return;
     this.ticking = true;
     try { await this.maintainMail(); }
@@ -4396,6 +4574,12 @@ export class Mesh implements CoreMeshHooks {
     m.set("mesh/usage", (_c, p) => this.core.admitMeshInput(p, () => this.onUsage(p)));
     m.set("mesh/policy", (_c, p) => this.core.admitMeshInput(p, () => this.onPolicy(p)));
     m.set("mesh/budget", (_c, p) => this.core.admitMeshInput(p, () => this.onBudget(p)));
+    // **Cancel** on a `meshClone` item (cross-machine-projects).
+    m.set("mesh/cloneCancel", (_c, p) => this.core.ops.run("mesh/cloneCancel", p.opId, async () => {
+      if (typeof p.threadId !== "string" || typeof p.cloneId !== "string") throw new RpcError("invalid_params", "threadId and cloneId are required");
+      await this.clones.cancel(p.threadId, p.cloneId);
+      return {};
+    }));
     return m;
   }
 
@@ -4556,6 +4740,7 @@ export class Mesh implements CoreMeshHooks {
           callerProject: q.callerProject && typeof q.callerProject === "object" && typeof (q.callerProject as MeshProjectLabel).name === "string" ? q.callerProject as MeshProjectLabel : null,
           title: typeof q.title === "string" && q.title ? q.title : "Worker",
           text: String(q.text ?? ""),
+          checkoutNote: typeof q.checkoutNote === "string" && q.checkoutNote.trim() ? q.checkoutNote : null,
           detached: q.detached === true,
           reportReminder: q.reportReminder === true,
           root: typeof q.root === "string" ? q.root : caller,
@@ -4572,6 +4757,19 @@ export class Mesh implements CoreMeshHooks {
           throw e;
         });
         return { tool: "spawnThread", ...reply };
+      }
+      case "cloneCheck":
+      case "cloneStart":
+      case "cloneChunk":
+      case "cloneStatus": {
+        // Cloning a project for a worker of another machine (cross-machine-projects).
+        if (!this.store.state.policy.acceptFromOtherTargets) throw new RpcError("policy_denied", `${this.selfName()} does not accept work from agents on other machines`);
+        const host = this.cloneHost;
+        if (!host) throw new RpcError("capability_missing", `${this.selfName()} cannot clone projects`);
+        if (q.tool === "cloneCheck") return { tool: q.tool, ...(await host.check(q)) };
+        if (q.tool === "cloneStart") return { tool: q.tool, ...(await host.start(caller, q)) };
+        if (q.tool === "cloneChunk") return { tool: q.tool, ...(await host.chunk(q)) };
+        return { tool: q.tool, ...host.status(q) };
       }
       default:
         throw new RpcError("invalid_params", `this target does not answer ${q.tool}`);

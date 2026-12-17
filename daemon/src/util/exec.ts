@@ -20,6 +20,8 @@ export interface RunOptions {
   maxBytes?: number;
   input?: string;
   killSignal?: NodeJS.Signals;
+  /** Stops the program (its result is then a failure, `aborted`). */
+  signal?: AbortSignal;
 }
 
 export function run(program: string, args: string[], opts: RunOptions): Promise<RunResult> {
@@ -28,7 +30,7 @@ export function run(program: string, args: string[], opts: RunOptions): Promise<
       const child = execFile(
         program,
         args,
-        { cwd: opts.cwd, env: opts.env, timeout: opts.timeoutMs, maxBuffer: opts.maxBytes ?? 4 * 1024 * 1024, killSignal: opts.killSignal ?? "SIGTERM", windowsHide: true, encoding: "utf8" },
+        { cwd: opts.cwd, env: opts.env, timeout: opts.timeoutMs, maxBuffer: opts.maxBytes ?? 4 * 1024 * 1024, killSignal: opts.killSignal ?? "SIGTERM", windowsHide: true, encoding: "utf8", ...(opts.signal ? { signal: opts.signal } : {}) },
         (err, stdout, stderr) => {
           if (!err) {
             resolve({ code: 0, stdout, stderr });
@@ -36,7 +38,7 @@ export function run(program: string, args: string[], opts: RunOptions): Promise<
           }
           const e = err as NodeJS.ErrnoException & { code?: number | string; killed?: boolean; signal?: string | null };
           if (typeof e.code === "number") resolve({ code: e.code, stdout: stdout ?? "", stderr: stderr ?? "" });
-          else resolve({ code: null, stdout: stdout ?? "", stderr: stderr ?? "", failure: e.killed ? "timeout" : String(e.code ?? e.signal ?? e.message) });
+          else resolve({ code: null, stdout: stdout ?? "", stderr: stderr ?? "", failure: opts.signal?.aborted ? "aborted" : e.killed ? "timeout" : String(e.code ?? e.signal ?? e.message) });
         },
       );
       if (opts.input !== undefined && child.stdin) {

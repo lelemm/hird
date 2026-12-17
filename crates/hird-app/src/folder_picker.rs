@@ -18,6 +18,11 @@ pub(crate) enum PickerFor {
     SettingsEdit,
     /// Settings → Projects' flow in the view controller (Android).
     SettingsFlow,
+    /// The projects folder an agent's permission prompt asks for (`app.ui.picker_for_prompt`,
+    /// cross-machine-projects).
+    PermissionFolder,
+    /// Settings → Targets › Projects folder (`app.ui.projects_folder_edit`).
+    ProjectsFolderSetting,
 }
 
 /// The open picker.
@@ -46,6 +51,8 @@ pub(crate) fn owner_open(app: &HirdApp, purpose: PickerFor) -> bool {
         PickerFor::CreateProject => app.ui.create_project.is_some(),
         PickerFor::SettingsEdit => crate::settings::projects::editing_folder(app),
         PickerFor::SettingsFlow => crate::view_controller::settings_projects_editing_folder(app),
+        PickerFor::PermissionFolder => app.ui.picker_for_prompt.is_some(),
+        PickerFor::ProjectsFolderSetting => app.ui.projects_folder_edit.is_some(),
     }
 }
 
@@ -88,6 +95,16 @@ fn use_folder(app: &mut HirdApp, purpose: PickerFor, path: &str) {
         }
         PickerFor::SettingsEdit => crate::settings::projects::use_folder(app, path),
         PickerFor::SettingsFlow => crate::view_controller::settings_projects_use_folder(app, path),
+        PickerFor::PermissionFolder => {
+            if let Some(key) = app.ui.picker_for_prompt.take() {
+                app.ui.clone_choices.entry(key).or_default().projects_folder = path.to_owned();
+            }
+        }
+        PickerFor::ProjectsFolderSetting => {
+            if let Some((_, folder)) = app.ui.projects_folder_edit.as_mut() {
+                path.clone_into(folder);
+            }
+        }
     }
 }
 

@@ -144,6 +144,26 @@ every machine, and an agent may have HIRD clone the project onto a machine that 
   and move repository bytes between targets) and an exception to N16: HIRD copies the same
   repository; no agent chooses files. See [threat model](../threat-model.md).
 
+### Built (slice 4), and the details chosen while building it
+
+*Proposed* unless the owner confirms them:
+
+- The prompt that asks for a clone is the same `meshPermission` request with a `clone` part; it
+  holds no turn (spawn_thread has returned). Its **Deny** refuses that clone only — the
+  orchestration stays allowed. The toggle is offered on every `meshPermission` prompt.
+- A worker whose root is on another machine is asked in its own thread (its root's toggle is
+  not known there).
+- Only a project registered on the **caller's machine** is cloned (the bundle's source and the
+  `origin` URL come from that checkout); otherwise the spawn is refused in words as before.
+- The bundle travels as `mesh/query` `cloneChunk` requests of at most 96 KiB each, one at a
+  time, acknowledged; a bundle over 32 GB is refused. LFS smudge is skipped when cloning it.
+- A taken folder suggests `‹name›-2`.
+- The window's **Clone onto ‹machine›…** (draft, slice 2) can call `Client::clone_onto_machine`
+  (`hird-core`): `project/clone` into that machine's projects folder with its own sign-in. The
+  bundle fallback needs a source-side job without a thread and is not wired for it yet.
+- Android shows the projects folder on Settings › Targets; editing it there is desktop-only for
+  now. The permission card on Android takes the folder as typed (no picker).
+
 ## Reasoning
 
 The same repository checked out on several machines is one piece of work to the user; grouping

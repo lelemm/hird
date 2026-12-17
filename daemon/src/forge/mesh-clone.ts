@@ -1,0 +1,439 @@
+// Cloning a project for a worker of another machine (cross-machine-projects, the destination's
+// side). The caller's `hirdd` asks, through the hub, with `mesh/query`:
+//
+//   cloneCheck   what is here: the projects folder, a registration of the identity, and what
+//                `<projects folder>/<repository name>` holds. Read-only.
+//   cloneStart   start the clone (answered at once). A repeated opId reports the same clone.
+//   cloneChunk   the next bytes of the bundle the caller's machine made, when this machine
+//                could not reach `origin` with its own sign-in.
+//   cloneStatus  where it stands; with `cancel`, stop it.
+//
+// How, in order: (1) the target's `gh` / `az` sign-in (P615, `clone.ts`) — for a GitHub
+// project whose `origin` is an SSH URL, over its HTTPS form, `origin` then set back; (2) the
+// target's own git credentials, never interactive (`GIT_TERMINAL_PROMPT=0`, SSH
+// `BatchMode=yes`); (3) a bundle from the caller's machine, cloned here, `origin` pointed back
+// at the original URL so the repository identity matches. A folder already there that is the
+// same repository is registered without cloning.
+//
+// Each clone is recorded on disk before it is acknowledged and on every change
+// (`<home>/mesh-clones.json`; the bundle in `<home>/mesh-clones/<opId>.bundle`), so a repeated
+// request never clones twice (invariant 10). A clone that hirdd stopped in the middle of is
+// reported as uncertain, never run again.
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { CloneCheckReply, CloneState, CloneStatusReply, CloneVia, ProjectIconRepoIdentity } from "../protocol/generated/types.js";
+import { RpcError } from "../protocol/rpc.js";
+import { readJson, writeJsonAtomic, ensureDir, nowIso } from "../util/fsx.js";
+import { credentialFor, gitFailure, headerEnv, strictHttps, validFolderName, type CloneDeps, type Credential } from "./clone.js";
+
+/** The most bundle bytes one `cloneChunk` carries (`CLONE_CHUNK_MAX` in hird-protocol). */
+export const CLONE_CHUNK_MAX = 96 * 1024;
+/** A bundle larger than this is refused. */
+export const BUNDLE_MAX = 32 * 1024 * 1024 * 1024;
+/** Finished clones are forgotten after this long. */
+const KEEP_MS = 14 * 24 * 3600_000;
+
+type Known = Extract<ProjectIconRepoIdentity, { state: "known" }>;
+
+export interface CloneOp {
+  opId: string;
+  caller: string;
+  identity: Known;
+  url: string;
+  name: string;
+  folderName: string;
+  dest: string;
+  state: CloneState;
+  step?: string;
+  via?: CloneVia;
+  folder?: string;
+  error?: string;
+  /** Why this machine could not clone from `origin` (kept for the caller's report). */
+  originError?: string;
+  received: number;
+  total?: number;
+  /** `dest` did not exist when the clone began: what is in it now came from this clone. */
+  created?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MeshCloneDeps extends CloneDeps {
+  home: string;
+  /** The projects folder, and setting it (validated; throws a readable error). */
+  projectsFolder: { get(): string | null; set(folder: string): string | null };
+  /** A registration of `identity` here (its main checkout), or null. */
+  registered(identity: Known): string | null;
+  /** The P481 identity of a folder. */
+  identityOf(folder: string): Promise<ProjectIconRepoIdentity>;
+  /** Registers `folder` as a project called `name`. */
+  register(folder: string, name: string): Promise<void>;
+}
+
+function known(i: unknown): Known | null {
+  const x = i as Known | null;
+  return x && x.state === "known" && typeof x.origin === "string" && typeof x.relativeFolder === "string" ? x : null;
+}
+
+function emptyOrMissing(dest: string): boolean {
+  try {
+    return fs.statSync(dest).isDirectory() && fs.readdirSync(dest).length === 0;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
+function same(a: ProjectIconRepoIdentity, origin: string): boolean {
+  return a.state === "known" && a.origin === origin && a.relativeFolder === ".";
+}
+
+/** The HTTPS form of a GitHub identity's repository, for a sign-in with `gh` (or null). */
+function githubHttps(identity: Known, url: string): string | null {
+  if (strictHttps(url)) return null;
+  const m = /^github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/.exec(identity.origin);
+  return m ? `https://github.com/${m[1]}.git` : null;
+}
+
+export class MeshClones {
+  private readonly file: string;
+  private readonly bundles: string;
+  private ops: Record<string, CloneOp> = {};
+  private readonly running = new Map<string, AbortController>();
+  /** Clones in progress, for tests. */
+  readonly settled = new Map<string, Promise<void>>();
+
+  constructor(private readonly deps: MeshCloneDeps) {
+    this.file = path.join(deps.home, "mesh-clones.json");
+    this.bundles = path.join(deps.home, "mesh-clones");
+    let loaded: { ops?: Record<string, CloneOp> } | undefined;
+    try {
+      loaded = readJson<{ ops?: Record<string, CloneOp> }>(this.file);
+    } catch {
+      loaded = undefined;
+    }
+    const now = Date.now();
+    for (const [id, op] of Object.entries(loaded?.ops ?? {})) {
+      if (!op || typeof op !== "object") continue;
+      const finished = op.state !== "running" && op.state !== "needsBundle";
+      if (finished && now - Date.parse(op.updatedAt) > KEEP_MS) continue;
+      this.ops[id] = op;
+    }
+    this.recover();
+  }
+
+  /** hirdd stopped while clones were running: say what is known, never run them again. */
+  private recover(): void {
+    let changed = false;
+    for (const op of Object.values(this.ops)) {
+      if (op.state === "needsBundle") {
+        const size = this.bundleSize(op.opId);
+        if (size !== op.received) {
+          // Keep only what was recorded as received; the caller sends the rest again.
+          if (size > op.received) fs.truncateSync(this.bundleFile(op.opId), op.received);
+          else op.received = size;
+          changed = true;
+        }
+        continue;
+      }
+      if (op.state !== "running") continue;
+      changed = true;
+      const reg = this.deps.registered(op.identity);
+      if (reg) {
+        Object.assign(op, { state: "done", folder: reg, step: undefined, updatedAt: nowIso() });
+      } else if (op.created && !emptyOrMissing(op.dest)) {
+        Object.assign(op, {
+          state: "uncertain", step: undefined, updatedAt: nowIso(),
+          error: `hirdd on ${this.deps.targetName()} stopped while cloning into ${op.dest}; the folder may be incomplete. Look at it there, then delete it or add it as a project.`,
+        });
+      } else {
+        Object.assign(op, { state: "failed", step: undefined, updatedAt: nowIso(), error: `hirdd on ${this.deps.targetName()} stopped before the clone finished; nothing was left behind.` });
+      }
+    }
+    if (changed) this.save();
+  }
+
+  private save(): void {
+    writeJsonAtomic(this.file, { ops: this.ops });
+  }
+
+  private bundleFile(opId: string): string {
+    return path.join(this.bundles, `${opId.replace(/[^A-Za-z0-9_-]/g, "_")}.bundle`);
+  }
+
+  private bundleSize(opId: string): number {
+    try {
+      return fs.statSync(this.bundleFile(opId)).size;
+    } catch {
+      return 0;
+    }
+  }
+
+  private dropBundle(opId: string): void {
+    try { fs.rmSync(this.bundleFile(opId), { force: true }); } catch { /* best effort */ }
+  }
+
+  private reply(op: CloneOp): CloneStatusReply {
+    return {
+      opId: op.opId,
+      state: op.state,
+      ...(op.step ? { step: op.step } : {}),
+      ...(op.via ? { via: op.via } : {}),
+      ...(op.folder ? { folder: op.folder } : {}),
+      ...(op.error ? { error: op.error } : op.state === "needsBundle" && op.originError ? { error: op.originError } : {}),
+      received: op.received,
+    };
+  }
+
+  private update(op: CloneOp, patch: Partial<CloneOp>): void {
+    Object.assign(op, patch, { updatedAt: nowIso() });
+    for (const k of Object.keys(patch) as (keyof CloneOp)[]) if (patch[k] === undefined) delete op[k];
+    this.save();
+  }
+
+  // ── cloneCheck ─────────────────────────────────────────────────────────────────────
+
+  async check(q: { identity?: unknown; folderName?: unknown }): Promise<CloneCheckReply> {
+    const identity = known(q.identity);
+    if (!identity) throw new RpcError("invalid_params", "a known repository identity is required");
+    const folderName = typeof q.folderName === "string" ? q.folderName : "";
+    if (!validFolderName(folderName)) throw new RpcError("invalid_params", "the folder name must be one folder, without / or \\");
+    const registered = this.deps.registered(identity);
+    const pf = this.deps.projectsFolder.get();
+    if (!pf) return { existing: "none", ...(registered ? { registered } : {}) };
+    const dest = path.join(pf, folderName);
+    return { projectsFolder: pf, path: dest, existing: await this.existing(dest, identity), ...(registered ? { registered } : {}) };
+  }
+
+  private async existing(dest: string, identity: Known): Promise<"none" | "same" | "different"> {
+    if (emptyOrMissing(dest)) return "none";
+    if (!fs.statSync(dest, { throwIfNoEntry: false })?.isDirectory()) return "different";
+    const id = await this.deps.identityOf(dest);
+    if (!same(id, identity.origin)) return "different";
+    return fs.existsSync(identity.relativeFolder === "." ? dest : path.join(dest, identity.relativeFolder)) ? "same" : "different";
+  }
+
+  // ── cloneStart ─────────────────────────────────────────────────────────────────────
+
+  async start(caller: string, q: Record<string, unknown>): Promise<CloneStatusReply> {
+    const opId = typeof q.opId === "string" && q.opId ? q.opId : null;
+    if (!opId) throw new RpcError("invalid_params", "opId is required");
+    const had = this.ops[opId];
+    if (had) return this.reply(had);
+    const identity = known(q.identity);
+    if (!identity) throw new RpcError("invalid_params", "a known repository identity is required");
+    const url = typeof q.url === "string" ? q.url.trim() : "";
+    if (!url || url.startsWith("-") || /[\s\0]/.test(url)) throw new RpcError("invalid_params", "that is not a repository URL");
+    const folderName = typeof q.folderName === "string" ? q.folderName : "";
+    if (!validFolderName(folderName)) throw new RpcError("invalid_params", "the folder name must be one folder, without / or \\");
+    const name = typeof q.name === "string" && q.name.trim() ? q.name.trim() : folderName;
+    if (typeof q.projectsFolder === "string" && q.projectsFolder.trim()) this.deps.projectsFolder.set(q.projectsFolder);
+    const pf = this.deps.projectsFolder.get();
+    if (!pf) throw new RpcError("invalid_params", `${this.deps.targetName()} has no projects folder.`);
+    const dest = path.join(pf, folderName);
+    const now = nowIso();
+    const op: CloneOp = {
+      opId, caller, identity, url, name, folderName, dest, state: "running", step: "Starting…", received: 0,
+      created: emptyOrMissing(dest) && !fs.existsSync(dest), createdAt: now, updatedAt: now,
+    };
+    this.ops[opId] = op;
+    this.save();
+    this.go(op, () => this.cloneFromOrigin(op));
+    return this.reply(op);
+  }
+
+  private go(op: CloneOp, work: (signal: AbortSignal) => Promise<void>): void {
+    const ctl = new AbortController();
+    this.running.set(op.opId, ctl);
+    const p = work(ctl.signal)
+      .catch((e: unknown) => {
+        if (op.state === "running") this.update(op, { state: "failed", step: undefined, error: e instanceof Error ? e.message : String(e) });
+      })
+      .finally(() => {
+        if (this.running.get(op.opId) === ctl) this.running.delete(op.opId);
+        this.settled.delete(op.opId);
+      });
+    this.settled.set(op.opId, p);
+  }
+
+  private registrationFolder(op: CloneOp): string {
+    return op.identity.relativeFolder === "." ? op.dest : path.join(op.dest, ...op.identity.relativeFolder.split("/"));
+  }
+
+  /** The clone is in `op.dest`: check it is the project, then register it. */
+  private async finish(op: CloneOp, via: CloneVia): Promise<void> {
+    const id = await this.deps.identityOf(op.dest);
+    const folder = this.registrationFolder(op);
+    if (!same(id, op.identity.origin) || !fs.existsSync(folder)) {
+      this.update(op, {
+        state: "uncertain", step: undefined,
+        error: `${op.dest} was cloned on ${this.deps.targetName()}, but it is not the same repository (or lacks ${op.identity.relativeFolder}). It was left as it is: look at it there, then delete it or add it as a project.`,
+      });
+      return;
+    }
+    this.update(op, { step: "Adding it as a project…", via });
+    try {
+      await this.deps.register(folder, op.name);
+    } catch (e) {
+      this.update(op, { state: "uncertain", step: undefined, error: `Cloned into ${op.dest}, but the project could not be added: ${e instanceof Error ? e.message : String(e)}` });
+      return;
+    }
+    this.update(op, { state: "done", step: undefined, folder, via });
+    this.deps.log(`mesh clone ${op.opId}: ${op.identity.origin} → ${folder} (${via})`);
+  }
+
+  private async cloneFromOrigin(op: CloneOp): Promise<void> {
+    const signal = this.running.get(op.opId)!.signal;
+    // Already there?
+    const existing = await this.existing(op.dest, op.identity);
+    if (existing === "same") return this.finish(op, "registered");
+    if (existing === "different") {
+      this.update(op, { state: "failed", step: undefined, error: `${op.dest} already exists on ${this.deps.targetName()} and is not this repository.` });
+      return;
+    }
+    fs.mkdirSync(path.dirname(op.dest), { recursive: true });
+    const attempts: Array<{ url: string; credential: Credential | null; label: string }> = [];
+    const https = githubHttps(op.identity, op.url);
+    const credential = await credentialFor(https ?? op.url, this.deps);
+    if (credential) attempts.push({ url: https ?? op.url, credential, label: credential.via === "gh" ? "gh's sign-in" : "an az token" });
+    attempts.push({ url: op.url, credential: null, label: "this machine's git credentials" });
+    const why: string[] = [];
+    for (const a of attempts) {
+      if (signal.aborted) return;
+      this.update(op, { step: `Cloning with ${a.label}…` });
+      const r = await this.deps.cli("git", ["-c", "core.quotepath=off", "clone", "--", a.url, op.dest], {
+        timeoutMs: this.deps.timeoutMs ?? 60 * 60_000,
+        maxBytes: 1024 * 1024,
+        env: { GCM_INTERACTIVE: "never", GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: `${this.deps.env.GIT_SSH_COMMAND ?? "ssh"} -o BatchMode=yes`, ...(a.credential ? headerEnv(a.credential, this.deps.env) : {}) },
+        signal,
+      });
+      if (signal.aborted) return;
+      if (r.failure === "ENOENT") {
+        this.update(op, { state: "failed", step: undefined, error: `git is not installed on ${this.deps.targetName()}.` });
+        return;
+      }
+      if (r.code === 0) {
+        if (a.url !== op.url) {
+          const set = await this.deps.cli("git", ["-C", op.dest, "remote", "set-url", "origin", op.url], { timeoutMs: 15_000 });
+          if (set.code !== 0) {
+            this.update(op, { state: "uncertain", step: undefined, error: `Cloned into ${op.dest}, but its origin could not be set to ${op.url}: ${gitFailure(set.stderr)}` });
+            return;
+          }
+        }
+        return this.finish(op, a.credential ? a.credential.via : "git");
+      }
+      if (!emptyOrMissing(op.dest)) {
+        const reason = r.failure === "timeout" ? "it was stopped after taking too long" : gitFailure(r.stderr);
+        this.update(op, {
+          state: "uncertain", step: undefined,
+          error: `${op.dest} was cloned on ${this.deps.targetName()}, but git could not finish: ${reason}. The folder is left as it is: finish it there and add it as a project, or delete it.`,
+        });
+        return;
+      }
+      why.push(`${a.label}: ${r.failure === "timeout" ? "took too long" : gitFailure(r.stderr)}`);
+    }
+    this.update(op, { state: "needsBundle", step: `Waiting for the repository from the caller's machine…`, originError: `${this.deps.targetName()} could not reach ${op.url} (${why.join("; ")})` });
+  }
+
+  // ── cloneChunk ─────────────────────────────────────────────────────────────────────
+
+  async chunk(q: Record<string, unknown>): Promise<CloneStatusReply> {
+    const op = typeof q.opId === "string" ? this.ops[q.opId] : undefined;
+    if (!op) throw new RpcError("invalid_params", "no such clone here");
+    if (op.state !== "needsBundle") return this.reply(op);
+    const offset = typeof q.offset === "number" && Number.isSafeInteger(q.offset) && q.offset >= 0 ? q.offset : -1;
+    const total = typeof q.total === "number" && Number.isSafeInteger(q.total) && q.total > 0 ? q.total : -1;
+    if (offset < 0 || total < 0) throw new RpcError("invalid_params", "offset and total are required");
+    if (total > BUNDLE_MAX) {
+      this.update(op, { state: "failed", step: undefined, error: `The repository is too large to send (${Math.round(total / 1e9)} GB).` });
+      this.dropBundle(op.opId);
+      return this.reply(op);
+    }
+    if (op.total !== undefined && op.total !== total) throw new RpcError("invalid_params", "the bundle's size changed");
+    // A chunk already received is acknowledged again; one beyond what was received is not
+    // taken: the answer's `received` says where to go on from.
+    if (offset !== op.received) return this.reply(op);
+    const data = Buffer.from(typeof q.data === "string" ? q.data : "", "base64");
+    if (data.length === 0 || data.length > CLONE_CHUNK_MAX || offset + data.length > total) throw new RpcError("invalid_params", "a chunk must hold 1 to 98304 bytes within the bundle");
+    ensureDir(this.bundles);
+    const fd = fs.openSync(this.bundleFile(op.opId), offset === 0 ? "w" : "r+", 0o600);
+    try {
+      fs.writeSync(fd, data, 0, data.length, offset);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const received = offset + data.length;
+    if (received < total) {
+      this.update(op, { received, total, step: `Receiving the repository: ${received} of ${total} bytes…` });
+      return this.reply(op);
+    }
+    this.update(op, { received, total, state: "running", step: "Cloning from the bundle…" });
+    this.go(op, (signal) => this.cloneFromBundle(op, signal));
+    return this.reply(op);
+  }
+
+  private async cloneFromBundle(op: CloneOp, signal: AbortSignal): Promise<void> {
+    const bundle = this.bundleFile(op.opId);
+    if (!emptyOrMissing(op.dest)) {
+      this.update(op, { state: "failed", step: undefined, error: `${op.dest} is no longer empty on ${this.deps.targetName()}.` });
+      this.dropBundle(op.opId);
+      return;
+    }
+    // LFS objects are not in a bundle: check out their pointers instead of fetching them.
+    const r = await this.deps.cli("git", ["-c", "core.quotepath=off", "clone", "--", bundle, op.dest], {
+      timeoutMs: this.deps.timeoutMs ?? 60 * 60_000, maxBytes: 1024 * 1024,
+      env: { GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_SMUDGE: "1" }, signal,
+    });
+    if (signal.aborted) return;
+    if (r.code !== 0) {
+      this.dropBundle(op.opId);
+      if (!emptyOrMissing(op.dest)) {
+        this.update(op, { state: "uncertain", step: undefined, error: `${op.dest} was cloned from the bundle on ${this.deps.targetName()}, but git could not finish: ${gitFailure(r.stderr)}. The folder is left as it is.` });
+      } else {
+        this.update(op, { state: "failed", step: undefined, error: `The bundle could not be cloned on ${this.deps.targetName()}: ${gitFailure(r.stderr)}` });
+      }
+      return;
+    }
+    this.dropBundle(op.opId);
+    const set = await this.deps.cli("git", ["-C", op.dest, "remote", "set-url", "origin", op.url], { timeoutMs: 15_000 });
+    if (set.code !== 0) {
+      this.update(op, { state: "uncertain", step: undefined, error: `Cloned into ${op.dest}, but its origin could not be set to ${op.url}: ${gitFailure(set.stderr)}` });
+      return;
+    }
+    return this.finish(op, "bundle");
+  }
+
+  // ── cloneStatus ────────────────────────────────────────────────────────────────────
+
+  status(q: Record<string, unknown>): CloneStatusReply {
+    const op = typeof q.opId === "string" ? this.ops[q.opId] : undefined;
+    if (!op) throw new RpcError("invalid_params", "no such clone here");
+    if (q.cancel === true) this.cancel(op);
+    return this.reply(op);
+  }
+
+  private cancel(op: CloneOp): void {
+    if (op.state !== "running" && op.state !== "needsBundle") return;
+    // Registering is the last step and quick: it is let finish.
+    if (op.step === "Adding it as a project…") return;
+    this.running.get(op.opId)?.abort();
+    this.running.delete(op.opId);
+    this.dropBundle(op.opId);
+    this.update(op, { state: "cancelled", step: undefined });
+    // Only what this clone itself made is removed, once git has stopped.
+    const removePartial = () => {
+      if (!op.created || emptyOrMissing(op.dest)) return;
+      try { fs.rmSync(op.dest, { recursive: true, force: true }); }
+      catch { this.update(op, { error: `${op.dest} was left on ${this.deps.targetName()}; delete it there.` }); }
+    };
+    const work = this.settled.get(op.opId);
+    if (work) void work.then(removePartial);
+    else removePartial();
+  }
+
+  /** For tests. */
+  op(opId: string): Readonly<CloneOp> | undefined {
+    return this.ops[opId];
+  }
+}

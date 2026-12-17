@@ -6,7 +6,7 @@ import { run, type RunResult } from "../util/exec.js";
 
 export interface CliRunner {
   /** `env` adds to (or overrides) the runner's environment for this one command. */
-  (program: string, args: string[], opts?: { cwd?: string; timeoutMs?: number; maxBytes?: number; env?: NodeJS.ProcessEnv }): Promise<RunResult>;
+  (program: string, args: string[], opts?: { cwd?: string; timeoutMs?: number; maxBytes?: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal }): Promise<RunResult>;
 }
 
 /** Runs the target's own CLIs: never interactive, never a pager, never colour. */
@@ -27,7 +27,7 @@ export function cliRunner(env: NodeJS.ProcessEnv): CliRunner {
     AZURE_CORE_COLLECT_TELEMETRY: "false",
     LC_ALL: "C",
   };
-  return (program, args, opts = {}) => run(program, args, { env: opts.env ? { ...childEnv, ...opts.env } : childEnv, cwd: opts.cwd, timeoutMs: opts.timeoutMs ?? 30_000, maxBytes: opts.maxBytes ?? 8 * 1024 * 1024 });
+  return (program, args, opts = {}) => run(program, args, { env: opts.env ? { ...childEnv, ...opts.env } : childEnv, cwd: opts.cwd, timeoutMs: opts.timeoutMs ?? 30_000, maxBytes: opts.maxBytes ?? 8 * 1024 * 1024, ...(opts.signal ? { signal: opts.signal } : {}) });
 }
 
 export interface HttpResponse {

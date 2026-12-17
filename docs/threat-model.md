@@ -157,6 +157,15 @@ Review any change that touches one of these with the matching rules below.
     input, which loads the WebView2 SDK that `hirdd` downloaded into `%LOCALAPPDATA%\HIRD` at a
     pinned SHA-256, and redeems the sign-in code on the target. Certificate pins, remembered
     choices and typed addresses are in the hub's `<data>/desktop/servers.json`.
+19. **Cloning a project for a worker** (cross-machine-projects, `daemon/src/mesh/clone-jobs.ts`
+    on the caller's target, `daemon/src/forge/mesh-clone.ts` on the destination): **an agent can
+    make HIRD write a repository on another machine, and move repository bytes between
+    targets.** `spawn_thread` onto a machine that lacks the caller's project asks that machine,
+    through the hub (`mesh/query` `cloneCheck` / `cloneStart` / `cloneChunk` / `cloneStatus`),
+    to clone it into its **projects folder** (`target/projectsFolder`, a target setting), and
+    when that machine cannot reach `origin` with its own sign-in, the caller's `hirdd` runs
+    `git bundle create --all` of its checkout and sends the bundle in chunks of at most 96 KiB
+    through the hub, over the connections that already exist.
 
 ## Rules a change must keep
 
@@ -299,6 +308,44 @@ No new listener, connection to a target or arbitrary probe destination is expose
   sending `hirdd`, like `callerPeer`. They only change how a frame names the sender's project;
   they grant nothing and decide no authority. A compromised target could mislabel its own
   project, as it could its thread titles.
+
+### Cloning a project for a worker (cross-machine-projects)
+
+- **Who decides.** Only the user: the clone needs the orchestration's agents permission (the
+  `meshPermission` prompt) *and* either the prompt's toggle **Allow cloning this project onto
+  other machines**, or a root chat the user set to **Agents: allow** (within its budget);
+  otherwise the same prompt is raised again for that clone, and **Deny** clones nothing. The
+  prompt is journaled like any request and never answered by HIRD (invariant 8). A worker
+  whose root is on another target is asked in its own thread.
+- **What is cloned, and where.** Only the caller's **own project** (or a project named by an
+  agent that is registered on the caller's machine), by its P481 identity: the URL is that
+  checkout's own `origin`, never one an agent typed, and the destination checks that the
+  result has the same identity before registering it. The folder is `<projects folder>/
+  <repository name>`: the projects folder is set by the user (Settings → Targets, or the prompt,
+  with that machine's folder picker), the name is one path component (`/`, `\`, `..` refused),
+  and a folder that holds something else is never written into — the user is asked for
+  another name. An agent chooses no path and no file. **This is an exception to N16** (no file
+  transfer across targets): HIRD copies the same repository, by git, and only that.
+- **Sign-in.** On the destination, in order: its own `gh`/`az` sign-in exactly as Create
+  project's clone (surface 14, the same `strictHttps` checks; a GitHub SSH `origin` is cloned
+  over its HTTPS form and `origin` set back); then its own git credentials, never interactive
+  (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, SSH `BatchMode=yes`). No credential ever
+  crosses machines; the destination never reaches the source machine.
+- **The bundle.** Made by the caller's `hirdd` from its checkout (every ref, so local branches
+  and tags go too — the user allowed copying *this repository* there); it travels only as
+  `cloneChunk` queries through the hub (invariant 1: no new connection), each at most 96 KiB
+  (`CLONE_CHUNK_MAX`; the hub refuses a larger one before it reaches the destination), in
+  order and acknowledged, written with mode `0600` under the destination's HIRD home and
+  deleted after the clone. A bundle over 32 GB is refused. The bundle's clone skips LFS smudge
+  filters (no fetch to `origin`), and `origin` is then pointed back at the original URL.
+- **Gating.** The hub sends clone queries only to a target that announces `meshClone`; the
+  destination answers them only while its policy accepts work from other machines
+  (`acceptFromOtherTargets`), and only from a caller the hub stamped. The worker is then started
+  by the ordinary `spawnThread` in the new registration, under the same budget and mode rules.
+- **No blind retries (invariant 10).** Every clone query carries the job's operation id: asking
+  again reports the same clone. The worker's start has no operation id and is never sent twice;
+  when its outcome is unknown, or hirdd stopped while git ran, the job says so (the agent and
+  the user see it). Cancel removes only a folder this clone itself created.
 
 ### The user's control (invariants 8 and 10)
 

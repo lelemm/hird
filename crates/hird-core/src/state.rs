@@ -692,6 +692,9 @@ pub struct AppState {
     pub fs_listings: BTreeMap<(TargetId, String), FsListingState>,
     /// `project/clone` requests from this window, by operation id.
     pub project_clones: BTreeMap<hird_protocol::OpId, CloneStatus>,
+    /// Each target's projects folder (cross-machine-projects): `None` inside when it has none.
+    /// Absent: not known (an older `hirdd`, or not read yet).
+    pub projects_folders: BTreeMap<TargetId, Option<String>>,
     /// Listings asked for again while their last answer stays on screen.
     pub fs_reloading: std::collections::BTreeSet<(TargetId, String)>,
     /// Metadata for the installation's skills, shared across composers.

@@ -1081,7 +1081,10 @@ Folder       widgets                             ← the repository's name until
 Name         widgets                             ← the folder's name until the user changes it
 ```
 
-The parent is prefilled with the folder that holds the dialog's prefilled folder (`~` when that
+The parent is prefilled with the target's **projects folder** when it has one
+(cross-machine-projects; Settings → Targets › Projects folder…, `target/projectsFolder`) — the
+folder HIRD also clones a project into when an agent needs it on a machine that lacks it
+([10](10-agent-mesh.md#cloning-the-project-onto-another-machine)). Otherwise it is the folder that holds the dialog's prefilled folder (`~` when that
 is the home directory); `~` and `~/…` follow the same rule as the Folder field (P606).
 `project/clone { opId, url, parent, folderName, name }` runs on the
 target: `hirdd` clones into `parent/folderName` (which must not exist, or be an empty folder)

@@ -1,0 +1,284 @@
+// Cloning a project for a worker of another machine, the destination's side
+// (docs/decisions/cross-machine-projects.md, `forge/mesh-clone.ts`): what is there, each way
+// of getting the repository in order — the target's gh sign-in, its own git credentials, a
+// bundle from the caller's machine — and an existing checkout registered without cloning; one
+// clone per operation id; chunks in order; cancel; and what a restart in the middle leaves.
+// Local bare repositories stand in for the forge; the identity is read from `origin` as is.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { execFileSync } from "node:child_process";
+import { MeshClones, CLONE_CHUNK_MAX, type MeshCloneDeps } from "../src/forge/mesh-clone.js";
+import { RemoteStore } from "../src/forge/remotes.js";
+import type { CliRunner } from "../src/forge/types.js";
+import type { ProjectIconRepoIdentity } from "../src/protocol/generated/types.js";
+import { FakeGh, fakeRunner } from "./forge-fake.js";
+import { tmpHome, until } from "./helpers.js";
+
+const URL_SSH = "git@github.com:acme/app.git";
+const URL_HTTPS = "https://github.com/acme/app.git";
+const IDENTITY = { state: "known", origin: "github.com/acme/app", relativeFolder: "." } as const;
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { stdio: "pipe", encoding: "utf8" });
+}
+
+/** A source checkout with one commit, a bare copy of it, and a bundle of it. */
+function source(home: string): { work: string; bare: string; bundle: string } {
+  const work = path.join(home, "src", "app");
+  fs.mkdirSync(work, { recursive: true });
+  git(work, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(work, "README.md"), "hello\n");
+  git(work, "add", ".");
+  git(work, "commit", "-q", "-m", "first");
+  const bare = path.join(home, "bare", "app.git");
+  execFileSync("git", ["clone", "-q", "--bare", work, bare]);
+  const bundle = path.join(home, "app.bundle");
+  git(work, "bundle", "create", bundle, "--all");
+  return { work, bare, bundle };
+}
+
+/** The identity as a test reads it: `origin` as written, github.com forms folded together. */
+function identityOf(folder: string): Promise<ProjectIconRepoIdentity> {
+  try {
+    const url = git(folder, "remote", "get-url", "origin").trim();
+    const m = /github\.com[:/](.+?)(\.git)?$/.exec(url);
+    return Promise.resolve(m ? { state: "known", origin: `github.com/${m[1]}`, relativeFolder: "." } : { state: "absent" });
+  } catch {
+    return Promise.resolve({ state: "absent" });
+  }
+}
+
+interface Harness {
+  clones: MeshClones;
+  registered: Array<{ folder: string; name: string }>;
+  pf: { folder: string | null };
+  deps: MeshCloneDeps;
+}
+
+function harness(home: string, cli: CliRunner, gh = new FakeGh(), projectsFolder: string | null = path.join(home, "projects")): Harness {
+  if (projectsFolder) fs.mkdirSync(projectsFolder, { recursive: true });
+  const registered: Array<{ folder: string; name: string }> = [];
+  const pf = { folder: projectsFolder };
+  const deps: MeshCloneDeps = {
+    cli,
+    http: async () => ({ status: 500, text: "", contentType: "" }),
+    remotes: new RemoteStore(home),
+    env: {},
+    githubHosts: async () => gh.hosts,
+    targetName: () => "gpu",
+    log: () => {},
+    home,
+    projectsFolder: {
+      get: () => pf.folder,
+      set: (f) => {
+        if (!fs.existsSync(f)) throw new Error(`${f} does not exist`);
+        pf.folder = f;
+        return f;
+      },
+    },
+    registered: (identity) => registered.find(() => identity.origin === IDENTITY.origin)?.folder ?? null,
+    identityOf,
+    register: async (folder, name) => { registered.push({ folder, name }); },
+  };
+  return { clones: new MeshClones(deps), registered, pf, deps };
+}
+
+/** `git clone` of `url` goes to `bare` instead (a forge that is really a local folder). */
+function forgeIs(url: string, bare: string, gh: FakeGh, seen: Array<{ url: string; env: NodeJS.ProcessEnv | undefined }>): CliRunner {
+  const real = fakeRunner(gh, undefined, { ...process.env, GIT_ALLOW_PROTOCOL: "file" });
+  return async (program, args, opts = {}) => {
+    if (program === "git" && args.includes("clone")) {
+      const at = args.indexOf("--");
+      seen.push({ url: args[at + 1]!, env: opts.env });
+      if (args[at + 1] === url) {
+        // As a real clone of `url` would: origin is `url`.
+        const r = await real(program, [...args.slice(0, at + 1), bare, ...args.slice(at + 2)], opts);
+        if (r.code === 0) git(args.at(-1)!, "remote", "set-url", "origin", url);
+        return r;
+      }
+    }
+    return real(program, args, opts);
+  };
+}
+
+test("cloneCheck: the projects folder, a registration, and what the folder holds", async () => {
+  const home = tmpHome("hird-mclone-");
+  const none = harness(home, fakeRunner(new FakeGh()), new FakeGh(), null);
+  assert.deepEqual(await none.clones.check({ identity: IDENTITY, folderName: "app" }), { existing: "none" });
+  const h = harness(home, fakeRunner(new FakeGh()));
+  const pf = h.pf.folder!;
+  assert.deepEqual(await h.clones.check({ identity: IDENTITY, folderName: "app" }), { projectsFolder: pf, path: path.join(pf, "app"), existing: "none" });
+  // The same repository already there.
+  fs.mkdirSync(path.join(pf, "app"));
+  git(path.join(pf, "app"), "init", "-q");
+  git(path.join(pf, "app"), "remote", "add", "origin", URL_HTTPS);
+  assert.equal((await h.clones.check({ identity: IDENTITY, folderName: "app" })).existing, "same");
+  // Something else.
+  fs.mkdirSync(path.join(pf, "other"));
+  fs.writeFileSync(path.join(pf, "other", "notes.txt"), "x");
+  assert.equal((await h.clones.check({ identity: IDENTITY, folderName: "other" })).existing, "different");
+  await assert.rejects(h.clones.check({ identity: { state: "absent" }, folderName: "app" }), /known repository identity/);
+  await assert.rejects(h.clones.check({ identity: IDENTITY, folderName: "../x" }), /one folder/);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("first the target's gh sign-in: an SSH origin is cloned over HTTPS with gh's token, then origin is set back", async () => {
+  const home = tmpHome("hird-mclone-");
+  const { bare } = source(home);
+  const gh = new FakeGh();
+  const seen: Array<{ url: string; env: NodeJS.ProcessEnv | undefined }> = [];
+  const h = harness(home, forgeIs(URL_HTTPS, bare, gh, seen), gh);
+  const r = await h.clones.start("tg_self/t1", { opId: "op-gh", identity: IDENTITY, url: URL_SSH, name: "App", folderName: "app" });
+  assert.equal(r.state, "running");
+  await h.clones.settled.get("op-gh");
+  const op = h.clones.op("op-gh")!;
+  assert.equal(op.state, "done", op.error);
+  assert.equal(op.via, "gh");
+  assert.equal(seen[0]!.url, URL_HTTPS, "over HTTPS");
+  assert.match(String(seen[0]!.env?.GIT_CONFIG_VALUE_0), /^Authorization: Basic /, "with gh's token, in the environment only");
+  assert.equal(seen[0]!.env?.GIT_TERMINAL_PROMPT, "0");
+  const dest = path.join(h.pf.folder!, "app");
+  assert.equal(git(dest, "remote", "get-url", "origin").trim(), URL_SSH, "origin is the caller's URL again");
+  assert.doesNotMatch(fs.readFileSync(path.join(dest, ".git", "config"), "utf8"), /extraHeader|Authorization/i, "no token written");
+  assert.deepEqual(h.registered, [{ folder: dest, name: "App" }]);
+  // The same operation id never clones twice.
+  assert.equal((await h.clones.start("tg_self/t1", { opId: "op-gh", identity: IDENTITY, url: URL_SSH, name: "App", folderName: "app" })).state, "done");
+  assert.equal(seen.length, 1);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("then the target's own git credentials, never interactive, when gh is not signed in", async () => {
+  const home = tmpHome("hird-mclone-");
+  const { bare } = source(home);
+  const gh = new FakeGh();
+  gh.loggedIn = false;
+  const seen: Array<{ url: string; env: NodeJS.ProcessEnv | undefined }> = [];
+  const h = harness(home, forgeIs(URL_SSH, bare, gh, seen), gh);
+  await h.clones.start("tg_self/t1", { opId: "op-git", identity: IDENTITY, url: URL_SSH, name: "App", folderName: "app" });
+  await h.clones.settled.get("op-git");
+  const op = h.clones.op("op-git")!;
+  assert.equal(op.state, "done", op.error);
+  assert.equal(op.via, "git");
+  assert.deepEqual(seen.map((s) => s.url), [URL_SSH]);
+  assert.equal(seen[0]!.env?.GIT_TERMINAL_PROMPT, "0");
+  assert.match(String(seen[0]!.env?.GIT_SSH_COMMAND), /BatchMode=yes/);
+  assert.equal(seen[0]!.env?.GIT_CONFIG_COUNT, undefined, "no token");
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("without access to origin, the bundle from the caller's machine: in order, once, then origin points back", async () => {
+  const home = tmpHome("hird-mclone-");
+  const { bundle, work } = source(home);
+  const gh = new FakeGh();
+  // gh is signed in, but neither its HTTPS clone nor this machine's git reaches the repository.
+  const h = harness(home, fakeRunner(gh, undefined, { ...process.env, GIT_ALLOW_PROTOCOL: "file" }), gh);
+  await h.clones.start("tg_self/t1", { opId: "op-b", identity: IDENTITY, url: URL_SSH, name: "App", folderName: "app" });
+  await h.clones.settled.get("op-b");
+  let s = h.clones.status({ opId: "op-b" });
+  assert.equal(s.state, "needsBundle");
+  assert.match(s.error!, /gpu could not reach git@github\.com:acme\/app\.git \(gh's sign-in: .*; this machine's git credentials: .*\)/);
+  assert.equal(fs.readdirSync(h.pf.folder!).length, 0, "nothing left by the failed clones");
+
+  const bytes = fs.readFileSync(bundle);
+  const total = bytes.length;
+  const chunk = (offset: number, n = CLONE_CHUNK_MAX) => h.clones.chunk({ opId: "op-b", offset, total, data: bytes.subarray(offset, Math.min(total, offset + n)).toString("base64") });
+  // A chunk beyond what was received is not taken; the answer says where to go on from.
+  const half = Math.ceil(total / 2);
+  assert.equal((await chunk(half)).received, 0);
+  assert.equal((await chunk(0, half)).received, half);
+  // The same chunk again is acknowledged without being written twice.
+  assert.equal((await chunk(0, half)).received, half);
+  await assert.rejects(h.clones.chunk({ opId: "op-b", offset: half, total: total + 1, data: "AA==" }), /size changed/);
+  s = await chunk(half);
+  assert.equal(s.state, "running");
+  await h.clones.settled.get("op-b");
+  const op = h.clones.op("op-b")!;
+  assert.equal(op.state, "done", op.error);
+  assert.equal(op.via, "bundle");
+  const dest = path.join(h.pf.folder!, "app");
+  assert.equal(git(dest, "remote", "get-url", "origin").trim(), URL_SSH);
+  assert.equal(git(dest, "rev-parse", "HEAD").trim(), git(work, "rev-parse", "HEAD").trim(), "the caller's commits");
+  assert.equal(fs.readdirSync(path.join(home, "mesh-clones")).length, 0, "the bundle is removed");
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("a folder that is already the repository is registered without cloning; another is refused", async () => {
+  const home = tmpHome("hird-mclone-");
+  const calls: string[][] = [];
+  const cli: CliRunner = async (program, args, opts) => { calls.push([program, ...args]); return fakeRunner(new FakeGh())(program, args, opts); };
+  const h = harness(home, cli);
+  const dest = path.join(h.pf.folder!, "app");
+  fs.mkdirSync(dest);
+  git(dest, "init", "-q");
+  git(dest, "remote", "add", "origin", URL_HTTPS);
+  await h.clones.start("tg_self/t1", { opId: "op-same", identity: IDENTITY, url: URL_SSH, name: "App", folderName: "app" });
+  await h.clones.settled.get("op-same");
+  assert.equal(h.clones.op("op-same")!.state, "done");
+  assert.equal(h.clones.op("op-same")!.via, "registered");
+  assert.ok(!calls.some((c) => c.includes("clone")), "no clone");
+
+  const other = path.join(h.pf.folder!, "other");
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, "x"), "x");
+  await h.clones.start("tg_self/t1", { opId: "op-other", identity: IDENTITY, url: URL_SSH, name: "App", folderName: "other" });
+  await h.clones.settled.get("op-other");
+  assert.equal(h.clones.op("op-other")!.state, "failed");
+  assert.match(h.clones.op("op-other")!.error!, /already exists on gpu and is not this repository/);
+  assert.ok(fs.existsSync(path.join(other, "x")), "left untouched");
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("the projects folder chosen in the prompt is saved first; without one the clone is refused", async () => {
+  const home = tmpHome("hird-mclone-");
+  const h = harness(home, fakeRunner(new FakeGh()), new FakeGh(), null);
+  await assert.rejects(h.clones.start("tg_self/t1", { opId: "op-nf", identity: IDENTITY, url: URL_SSH, name: "App", folderName: "app" }), /gpu has no projects folder/);
+  const chosen = path.join(home, "code");
+  fs.mkdirSync(chosen);
+  const r = await h.clones.start("tg_self/t1", { opId: "op-pf", identity: IDENTITY, url: URL_SSH, name: "App", folderName: "app", projectsFolder: chosen });
+  assert.equal(h.pf.folder, chosen);
+  assert.equal(r.opId, "op-pf");
+  await h.clones.settled.get("op-pf");
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("cancel stops the clone and removes only what it made; a restart in the middle is never run again", async () => {
+  const home = tmpHome("hird-mclone-");
+  const gh = new FakeGh();
+  gh.loggedIn = false;
+  // A clone that hangs until it is stopped.
+  const slow: CliRunner = async (program, args, opts = {}) => {
+    if (program === "git" && args.includes("clone")) {
+      const dest = args.at(-1)!;
+      fs.mkdirSync(path.join(dest, ".git"), { recursive: true });
+      await until(() => (opts.signal?.aborted ? true : null), "the cancel", 10_000);
+      return { code: null, stdout: "", stderr: "", failure: "aborted" };
+    }
+    return fakeRunner(gh)(program, args, opts);
+  };
+  const h = harness(home, slow, gh);
+  await h.clones.start("tg_self/t1", { opId: "op-c", identity: IDENTITY, url: URL_SSH, name: "App", folderName: "app" });
+  const dest = path.join(h.pf.folder!, "app");
+  await until(() => (fs.existsSync(path.join(dest, ".git")) ? true : null), "the clone to begin");
+  assert.equal(h.clones.status({ opId: "op-c", cancel: true }).state, "cancelled");
+  await h.clones.settled.get("op-c");
+  await until(() => (!fs.existsSync(dest) ? true : null), "the partial clone removed");
+  assert.equal(h.registered.length, 0);
+
+  // hirdd stopped while a clone ran: reported, never run again.
+  const file = path.join(home, "mesh-clones.json");
+  const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+  saved.ops["op-r"] = { ...saved.ops["op-c"], opId: "op-r", state: "running", step: "Cloning…", created: true };
+  saved.ops["op-r2"] = { ...saved.ops["op-c"], opId: "op-r2", state: "running", step: "Cloning…", created: true, dest: path.join(h.pf.folder!, "half") };
+  fs.mkdirSync(path.join(h.pf.folder!, "half", ".git"), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(saved));
+  const again = harness(home, slow, gh);
+  assert.equal(again.clones.op("op-r")!.state, "failed");
+  assert.match(again.clones.op("op-r")!.error!, /stopped before the clone finished; nothing was left behind/);
+  assert.equal(again.clones.op("op-r2")!.state, "uncertain");
+  assert.match(again.clones.op("op-r2")!.error!, /may be incomplete/);
+  assert.ok(fs.existsSync(path.join(h.pf.folder!, "half")), "an uncertain folder is left for the user");
+  fs.rmSync(home, { recursive: true, force: true });
+});

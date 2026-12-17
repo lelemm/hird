@@ -2239,7 +2239,12 @@ pub(crate) fn create_project_for(app: &HirdApp, target: &hird_protocol::TargetId
         .map(|p| p.path.as_str().trim_end_matches("/.git").to_owned())
         .filter(|root| root != folder);
     let name = hird_core::folder_picker::suggested_name(folder, hird_core::folder_picker::home(&app.client.state, target));
-    crate::app::CreateProject::new(target.clone(), folder, name, repo_root)
+    let mut d = crate::app::CreateProject::new(target.clone(), folder, name, repo_root);
+    // Clone into: the machine's projects folder, when it has one (cross-machine-projects).
+    if let Some(Some(projects)) = app.client.state.projects_folders.get(target) {
+        projects.clone_into(&mut d.parent);
+    }
+    d
 }
 
 #[allow(clippy::too_many_arguments, reason = "a row is drawn from all of these")]

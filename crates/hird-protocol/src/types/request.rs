@@ -271,6 +271,40 @@ pub struct MeshPermissionRequest {
     /// The orchestration root the answer applies to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<Address>,
+    /// Offer the toggle **Allow cloning this project onto other machines**
+    /// (cross-machine-projects). Absent on a request from an older `hirdd`.
+    #[serde(default)]
+    pub offer_clone: bool,
+    /// The clone this prompt asks about: a spawn needs the project on a machine that lacks it
+    /// and cloning is not allowed yet, or the machine has no projects folder, or the folder
+    /// the clone would go into holds something else. Answered by the same Allow / Deny.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone: Option<MeshCloneAsk>,
+}
+
+/// The clone a permission prompt asks about (cross-machine-projects).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshCloneAsk {
+    /// The project's name.
+    pub project: String,
+    /// The machine it would be cloned onto.
+    pub target: TargetId,
+    /// That machine's name.
+    pub target_name: String,
+    /// The clone's folder name (the repository's name).
+    pub folder_name: String,
+    /// The machine's projects folder, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects_folder: Option<TargetPath>,
+    /// The machine has no projects folder: ask for one (with that machine's folder picker).
+    /// The choice becomes its projects folder.
+    #[serde(default)]
+    pub ask_folder: bool,
+    /// `<projects folder>/<folder name>` already holds something that is not this
+    /// repository: ask for another folder name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<TargetPath>,
 }
 
 /// "An agent wants to use your browser" (P680): raised by `hirdd` when an agent's browser tool
@@ -383,6 +417,17 @@ pub struct MeshPermissionAnswer {
     /// Also switch this chat to `allow` (no further prompts in it). Only with `allow`.
     #[serde(default)]
     pub always_allow: bool,
+    /// **Allow cloning this project onto other machines** was on: the rest of the
+    /// orchestration may clone without asking again (cross-machine-projects). Only with
+    /// `allow`.
+    #[serde(default)]
+    pub allow_clone: bool,
+    /// The projects folder chosen for the clone's machine (when the request asked for one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects_folder: Option<String>,
+    /// Another folder name for the clone (when the request's folder held something else).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_name: Option<String>,
 }
 
 open_union! {

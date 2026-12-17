@@ -323,6 +323,12 @@ pub(crate) struct UiState {
     /// The last Android draft edit acknowledged for a hosted request.
     pub inbox_edit_revision: Option<(TargetId, RequestId, u64)>,
     pub budgets: HashMap<(ThreadKey, RequestId), BudgetFields>,
+    /// What the user chose about a clone in each open permission prompt (cross-machine-projects).
+    pub clone_choices: HashMap<(ThreadKey, RequestId), hird_core::permission::CloneChoice>,
+    /// The permission prompt whose projects folder the open folder picker is for.
+    pub picker_for_prompt: Option<(ThreadKey, RequestId)>,
+    /// Settings → Targets › Projects folder: the target, the folder as typed.
+    pub projects_folder_edit: Option<(TargetId, String)>,
     pub focus_search: bool,
     pub sidebar_drawer: Option<crate::sidebar::Drawer>,
     /// The preceding shell pass presented the inline sidebar.
@@ -540,6 +546,9 @@ impl UiState {
             updates: None,
             inbox_edit_revision: None,
             budgets: HashMap::new(),
+            clone_choices: HashMap::new(),
+            picker_for_prompt: None,
+            projects_folder_edit: None,
             focus_search: false,
             sidebar_drawer: None,
             sidebar_was_inline: false,
@@ -1047,6 +1056,11 @@ pub(crate) enum Action {
     ConfirmModeTree,
     CancelMode,
     SetAgents(ThreadKey, AgentsPolicy),
+    /// Browse… for the projects folder a permission prompt asks for (cross-machine-projects):
+    /// the prompt's thread and request, the machine, and the folder typed so far.
+    PickCloneFolder(ThreadKey, RequestId, TargetId, String),
+    /// **Cancel** on a `meshClone` item: its thread and clone id.
+    CancelClone(ThreadKey, String),
     DraftModel(u64, InstanceId, hird_protocol::ModelId),
     DraftEffort(u64, hird_protocol::EffortId),
     /// Fast mode on or off for a new-thread draft (D125).
@@ -1866,6 +1880,9 @@ impl HirdApp {
                 crate::folder_picker::PickerFor::SettingsEdit => self.surface() == Surface::Settings && ui.settings_page == Page::Projects
                     && crate::settings::projects::editing_folder(self),
                 crate::folder_picker::PickerFor::SettingsFlow => false,
+                crate::folder_picker::PickerFor::PermissionFolder => shell && ui.picker_for_prompt.is_some(),
+                crate::folder_picker::PickerFor::ProjectsFolderSetting => self.surface() == Surface::Settings && ui.settings_page == Page::Targets
+                    && ui.projects_folder_edit.is_some(),
             }),
             Modal::NewWorktree => shell && state.new_worktree.is_some(),
             Modal::CreatePr => state.create_pr.is_some(),
@@ -3131,6 +3148,12 @@ impl HirdApp {
                 Action::CancelMode => self.client.cancel_mode(),
                 Action::SetAgents(k, pol) => self.client.set_agents_policy(&k, pol),
                 Action::DraftModel(id, inst, model) => self.draft_model(id, inst, model),
+                Action::PickCloneFolder(k, request, target, start) => {
+                    self.ui.picker_for_prompt = Some((k, request));
+                    crate::folder_picker::ensure_home(self, &target);
+                    crate::folder_picker::open(self, &target, if start.trim().is_empty() { "~" } else { &start }, crate::folder_picker::PickerFor::PermissionFolder);
+                }
+                Action::CancelClone(k, clone) => self.client.cancel_mesh_clone(&k, &clone),
                 Action::DraftEffort(id, e) => {
                     self.pin_draft_instance(id);
                     if let Some(d) = self.client.state.new_threads.iter_mut().find(|d| d.id == id) {
@@ -6337,7 +6360,7 @@ pub(crate) mod tests {
                 file_view: false, file_bytes: false,
                 terminal: true,
                 budget_time_limit: false,
-                project_clone: false,
+                project_clone: false, projects_folder: false,
                 worktrees: false, target_browser: false, target_browser_suggest: false,
                 worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,

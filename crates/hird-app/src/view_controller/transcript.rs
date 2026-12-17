@@ -303,6 +303,20 @@ fn card(app: &HirdApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
                     ("turns", "Agent-started turns", prompt.budget.agent_turns),
                     ("hours", "Hours without the user (0 = no limit)", prompt.budget.hours),
                 ].into_iter().map(|(id, label, value)| json!({ "id": id, "label": label, "value": value, "min": 0, "max": u32::MAX })).collect();
+                // The clone's part (cross-machine-projects): the folder it lacks, another
+                // name for a taken folder, and the toggle.
+                let initial = permission::CloneChoice::initial(&prompt);
+                if let Some(ask) = &prompt.clone {
+                    if ask.ask_folder {
+                        fields.push(json!({ "id": "projectsFolder", "type": "text", "label": format!("Projects folder on {}", ask.target_name), "value": "" }));
+                    }
+                    if ask.conflict.is_some() {
+                        fields.push(json!({ "id": "folderName", "type": "text", "label": "Clone into the folder", "value": initial.folder_name }));
+                    }
+                }
+                if prompt.offer_clone {
+                    fields.push(json!({ "id": "allowClone", "type": "toggle", "label": permission::ALLOW_CLONE, "value": false }));
+                }
                 actions = vec![
                     json!({ "id": "permission:allow", "label": "Allow", "enabled": true, "primary": true }),
                     sidebar_view::action("permission:always", "Always allow", true),
@@ -313,7 +327,17 @@ fn card(app: &HirdApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
                 "permission",
                 "This agent wants to work with other agents".to_owned(),
                 if pending {
-                    format!("It will:\n{}\n\nWhen a budget runs out, work pauses and asks you. Nothing is cancelled.", prompt.actions.join("\n"))
+                    let clone = prompt.clone.as_ref().map(|ask| {
+                        let mut line = format!("\n\n{}", permission::clone_line(ask, &permission::CloneChoice::initial(&prompt)));
+                        if let Some(conflict) = &ask.conflict {
+                            line.push_str(&format!(" {conflict} holds something else: name another folder."));
+                        }
+                        if ask.ask_folder {
+                            line.push_str(&format!(" {0} has no projects folder yet: the one you give becomes {0}'s.", ask.target_name));
+                        }
+                        line
+                    }).unwrap_or_default();
+                    format!("It will:\n{}{clone}\n\nWhen a budget runs out, work pauses and asks you. Nothing is cancelled.", prompt.actions.join("\n"))
                 } else {
                     prompt.actions.join("\n")
                 },
@@ -592,6 +616,22 @@ fn render(app: &HirdApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 "disclosureName": "notice", "copyText": line.text })
         }
         ItemBody::Notice(n) => budget_card(app, key, &n.text),
+        // A project being cloned onto another machine for a worker (cross-machine-projects).
+        ItemBody::MeshClone(c) => {
+            let tone = match c.phase {
+                hird_protocol::MeshClonePhase::Failed | hird_protocol::MeshClonePhase::Cancelled => "error",
+                hird_protocol::MeshClonePhase::Uncertain | hird_protocol::MeshClonePhase::Asking => "warning",
+                _ => "muted",
+            };
+            let progress = match (c.sent, c.total) {
+                #[allow(clippy::cast_precision_loss, reason = "a progress fraction")]
+                (Some(sent), Some(total)) if total > 0 => json!(sent as f64 / total as f64),
+                _ => Value::Null,
+            };
+            let actions = if c.cancellable { vec![json!({ "id": "clone:cancel", "label": "Cancel", "enabled": true })] } else { Vec::new() };
+            json!({ "kind": "activity", "icon": if tone == "error" { "error" } else { "fork" }, "lead": format!("{} on {}", c.project, c.target_name),
+                "detail": c.text, "tone": tone, "progress": progress, "actions": actions, "copyText": c.text })
+        }
         ItemBody::Unknown(unknown) if app.ui.platform == hird_core::input::Platform::Android => {
             let kind = unknown.tag("kind");
             let summary = public_extension::summary(unknown).map_or_else(|| format!("{kind} needs a newer HIRD."), str::to_owned);
@@ -1453,12 +1493,24 @@ fn answer(r: &RequestItem, id: &str, p: &Value) -> Option<RequestResponse> {
                 "permission:deny" => PermissionDecision::Deny,
                 _ => return None,
             };
-            let fallback = permission::parse(&r.body)?.budget;
+            let prompt = permission::parse(&r.body)?;
+            let fallback = prompt.budget;
             let budget = BudgetFields {
                 agent_turns: budget_value(p, "turns", fallback.agent_turns),
                 hours: budget_value(p, "hours", fallback.hours),
             };
-            Some(permission::response(decision, budget))
+            let mut choice = permission::CloneChoice::initial(&prompt);
+            choice.allow_clone = p["fields"]["allowClone"].as_bool().unwrap_or_else(|| p["fields"]["allowClone"].as_str() == Some("true"));
+            if let Some(folder) = p["fields"]["projectsFolder"].as_str() {
+                folder.clone_into(&mut choice.projects_folder);
+            }
+            if let Some(name) = p["fields"]["folderName"].as_str() {
+                name.clone_into(&mut choice.folder_name);
+            }
+            if decision != PermissionDecision::Deny && permission::allow_blocked(&prompt, &choice).is_some() {
+                return None;
+            }
+            Some(permission::response_with(decision, budget, &choice))
         }
         _ => None,
     }
@@ -1579,6 +1631,14 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
     }
     let act = string(p, "action");
     let id = ItemId::from(string(p, "id"));
+    if act == "clone:cancel" {
+        let clone = app.client.state.transcripts.get(&k).and_then(|t| t.item(&id)).and_then(|item| match &item.body {
+            ItemBody::MeshClone(c) if c.cancellable => Some(c.clone_id.clone()),
+            _ => None,
+        }).ok_or("This clone can no longer be cancelled.")?;
+        app.apply(vec![Action::CancelClone(k, clone)]);
+        return Ok(());
+    }
     if act == "openSchedule" {
         let schedule = app.client.state.transcripts.get(&k).and_then(|t| t.item(&id)).and_then(|item| match wake::row(item, app.zone) {
             Some(wake::Row::ScheduleRun { schedule, .. }) => Some(hird_core::schedules::ScheduleKey { target: k.target.clone(), id: schedule }),

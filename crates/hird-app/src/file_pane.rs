@@ -690,7 +690,7 @@ mod tests {
             file_view: true, file_bytes: true,
             terminal: false,
             budget_time_limit: false,
-            project_clone: false,
+            project_clone: false, projects_folder: false,
             worktrees: false, target_browser: false, target_browser_suggest: false,
             worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,

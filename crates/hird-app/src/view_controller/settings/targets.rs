@@ -73,6 +73,8 @@ pub(super) fn view(app: &HirdApp) -> Value {
                     ActionId::Revoke => "ssh.revoke",
                     ActionId::Remove => "target.remove",
                     ActionId::Defaults => "target.defaults",
+                    // Edited on the desktop for now; the row's caption names it here too.
+                    ActionId::ProjectsFolder => continue,
                     _ => unreachable!("unexpected target row action"),
                 };
                 actions.push(args(target_action(id, &format!("{base}.action.{}", control.id.as_str()), &control),

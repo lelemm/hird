@@ -32,8 +32,38 @@ pub(crate) fn show(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key
             }
         }
         ItemBody::Notice(n) => budget(ui, v, key, &n.text, item, actions),
+        ItemBody::MeshClone(c) => clone_card(ui, v, key, item, c, actions),
         _ => {}
     }
+}
+
+/// A project being cloned onto another machine for a worker (cross-machine-projects): where it
+/// stands, how much of the repository has been sent, and **Cancel** while it can be.
+fn clone_card(ui: &mut egui::Ui, v: &View<'_>, key: &ThreadKey, item: &hird_protocol::Item, c: &hird_protocol::MeshCloneItem, actions: &mut Vec<Action>) {
+    use hird_protocol::MeshClonePhase as P;
+    let p = v.p;
+    let edge = match c.phase {
+        P::Failed | P::Cancelled => p.failed,
+        P::Uncertain | P::Asking => p.needs,
+        P::Done => p.done,
+        _ => p.running,
+    };
+    widgets::card(ui, &p, edge, |ui| {
+        ui.label(egui::RichText::new(format!("{} on {}", c.project, c.target_name)).font(theme::bold(size::UI)));
+        ui.label(&c.text);
+        if let (Some(sent), Some(total)) = (c.sent, c.total) && total > 0 {
+            #[allow(clippy::cast_precision_loss, reason = "a progress fraction")]
+            ui.add(egui::ProgressBar::new(sent as f32 / total as f32));
+        }
+        if c.cancellable {
+            let cancel = crate::ux::small_button(ui, &p, "Cancel");
+            crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.clone:cancel", item.id),
+                crate::anchors::Anchor { visual: cancel.rect, hit: Some(cancel.rect), text: None });
+            if cancel.clicked() {
+                actions.push(Action::CancelClone(key.clone(), c.clone_id.clone()));
+            }
+        }
+    });
 }
 
 fn workflow(ui: &mut egui::Ui, v: &View<'_>, key: &ThreadKey, item: &hird_protocol::Item, card: &hird_protocol::WorkflowCard, actions: &mut Vec<Action>) {
@@ -826,8 +856,13 @@ fn permission_body(
     let b = v.ui.budgets.entry((key.clone(), r.request_id.clone())).or_insert(pr.budget);
     permission_budget_fields(ui, &p, &r.request_id, b);
     ui.label(widgets::secondary("When a budget runs out, work pauses and asks you. Nothing is cancelled.", &p));
-    ui.add_space(8.0);
     let budget = *b;
+    let choice = clone_fields(ui, v, key, r, pr, actions);
+    let blocked = permission::allow_blocked(pr, &choice);
+    if let Some(why) = blocked {
+        ui.label(widgets::secondary(why, &p));
+    }
+    ui.add_space(8.0);
     let mut decision = None;
     let mut focused = false;
     let decisions = [PermissionDecision::Allow, PermissionDecision::Deny, PermissionDecision::AlwaysAllow];
@@ -855,14 +890,66 @@ fn permission_body(
     if focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
         decision = Some(PermissionDecision::Deny);
     }
+    if blocked.is_some() && decision.is_some_and(|d| d != PermissionDecision::Deny) {
+        decision = None;
+    }
     if let Some(d) = decision {
-        let response = permission::response(d, budget);
+        let response = permission::response_with(d, budget, &choice);
+        v.ui.clone_choices.remove(&(key.clone(), r.request_id.clone()));
         let summary = permission::summary(&response).unwrap_or_default();
         if d == PermissionDecision::AlwaysAllow {
             actions.push(Action::SetAgents(key.clone(), hird_core::state::AgentsPolicy::Allow));
         }
         actions.push(Action::Respond { viewing: viewing.clone(), key: key.clone(), request: r.request_id.clone(), response, summary });
     }
+}
+
+/// The clone part of a permission prompt (cross-machine-projects): what is cloned where, the
+/// projects folder when the machine has none (Browse… opens that machine's folder picker),
+/// another folder name when the folder is taken, and the toggle **Allow cloning this project
+/// onto other machines**. Returns the choice as it stands.
+fn clone_fields(
+    ui: &mut egui::Ui,
+    v: &mut View<'_>,
+    key: &ThreadKey,
+    r: &RequestItem,
+    pr: &permission::PermissionRequest,
+    actions: &mut Vec<Action>,
+) -> permission::CloneChoice {
+    let p = v.p;
+    let id = (key.clone(), r.request_id.clone());
+    let mut choice = v.ui.clone_choices.get(&id).cloned().unwrap_or_else(|| permission::CloneChoice::initial(pr));
+    if let Some(ask) = &pr.clone {
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("Clone").font(theme::bold(size::UI)));
+        ui.label(permission::clone_line(ask, &choice));
+        if ask.ask_folder {
+            ui.label(widgets::secondary(format!("{0} has no projects folder yet. The folder you choose becomes {0}'s projects folder; later clones there do not ask for it.", ask.target_name), &p));
+            ui.horizontal(|ui| {
+                let field = egui::TextEdit::singleline(&mut choice.projects_folder).hint_text("~/src").id(egui::Id::unique(("permission.projectsFolder", &r.request_id)));
+                ui.add_sized([(ui.available_width() - 96.0).max(120.0), hird_core::design::control::HEIGHT], field);
+                let browse = crate::ux::small_button(ui, &p, "Browse…");
+                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.permission:browse", r.request_id),
+                    crate::anchors::Anchor { visual: browse.rect, hit: Some(browse.rect), text: None });
+                if browse.clicked() {
+                    actions.push(Action::PickCloneFolder(key.clone(), r.request_id.clone(), ask.target.clone(), choice.projects_folder.clone()));
+                }
+            });
+        }
+        if let Some(conflict) = &ask.conflict {
+            ui.label(widgets::secondary(format!("{conflict} on {} holds something else. Clone into another folder:", ask.target_name), &p));
+            let field = egui::TextEdit::singleline(&mut choice.folder_name).id(egui::Id::unique(("permission.folderName", &r.request_id)));
+            ui.add_sized([ui.available_width().min(320.0), hird_core::design::control::HEIGHT], field);
+        }
+    }
+    if pr.offer_clone {
+        ui.add_space(4.0);
+        let toggle = ui.checkbox(&mut choice.allow_clone, permission::ALLOW_CLONE);
+        crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.permission:allowClone", r.request_id),
+            crate::anchors::Anchor { visual: toggle.rect, hit: Some(toggle.rect), text: None });
+    }
+    v.ui.clone_choices.insert(id, choice.clone());
+    choice
 }
 
 /// A schedule an agent proposes (P627): the *when*, the project and worktree, the mode, and
