@@ -2624,6 +2624,10 @@ impl Client {
     }
 
     fn on_error(&mut self, call: Call, error: &ErrorObject) {
+        if matches!(call, Call::RateLimits) {
+            // Answered, if only with an error (a hub without rate limits): nothing more to wait for.
+            self.state.rate_limits.loaded = true;
+        }
         if let Call::Sync { target, .. } = &call {
             // Answered, if only with an error: the index is as known as it will get.
             self.state.hub.index_pending.remove(target);
@@ -4662,6 +4666,12 @@ impl Client {
     /// operation. One Send is one operation: while it is on its way another does nothing, and
     /// after a lost answer a Send again carries the same operation id ([`DraftStart`]).
     pub fn start_thread(&mut self, draft_id: u64) -> bool {
+        self.start_thread_at(draft_id, None)
+    }
+
+    /// [`Self::start_thread`] at `now` (seconds): an instance whose account has reached its rate
+    /// limit is not started on — the draft falls back to another ready instance, or says why not.
+    pub fn start_thread_at(&mut self, draft_id: u64, now: Option<i64>) -> bool {
         if self.state.hub.reconnecting || self.draft_start(draft_id) == Some(DraftStart::Starting) { return false; }
         let Some(draft) = self.state.new_threads.iter().find(|d| d.id == draft_id).cloned() else { return false };
         // A schedule draft's primary action saves the schedule; it starts no thread (P627).
@@ -4675,10 +4685,13 @@ impl Client {
         }
         let Some(target_id) = draft.target.as_ref() else { return false };
         let Some(target) = self.state.target(target_id) else { return false };
-        let instance = draft.instance.clone().or_else(|| {
-            target.providers.iter().find(|p| p.status == hird_protocol::ProviderStatus::Ready).map(|p| p.instance.clone())
-        });
-        let Some(instance) = instance else { return false };
+        let limited = |i: &hird_protocol::InstanceId| now.and_then(|now| crate::controls::draft_limited(&self.state, &draft, now)(i));
+        let Some(instance) = crate::controls::draft_instance(&target.providers, &draft, &limited) else {
+            if let Some(why) = crate::controls::draft_limit_blocked(&target.providers, &draft, &limited) {
+                self.error(None, format!("{why}. Choose another provider."));
+            }
+            return false;
+        };
         if let Some(why) = self.draft_plan_blocked(draft_id) {
             self.error(None, why);
             return false;

@@ -2,7 +2,7 @@
 mod common;
 
 use common::{boot, boot_with};
-use hird_core::controls::{ControlRowView, StartedInputs, draft_row, reconcile_effort, started_row};
+use hird_core::controls::{ControlRowView, StartedInputs, draft_instance, draft_limit_blocked, draft_row, draft_row_in, reconcile_effort, started_row};
 use hird_core::demo::{Scenario, threads};
 use hird_protocol::{Capability, EffortId, InstanceId};
 
@@ -100,6 +100,51 @@ fn a_draft_offers_every_instance_and_no_fork_or_meter() {
     assert!(!r.fork);
     assert_eq!(r.context_percent, None);
     assert!(r.target_and_folder);
+}
+
+#[test]
+fn a_draft_lists_an_instance_at_its_rate_limit_with_the_reason_and_does_not_choose_it() {
+    let (mut c, _) = boot_with(Scenario::Fresh);
+    let id = c.new_thread("local".into(), Some("~/code/api".into()));
+    let mut draft = c.state.new_threads.iter().find(|d| d.id == id).unwrap().clone();
+    let providers = &c.state.target(&"local".into()).unwrap().providers;
+    let codex = providers.iter().find(|p| p.display_name == "Codex").unwrap().instance.clone();
+    let limited = |i: &InstanceId| (i == &codex).then(|| "limit reached · resets in 2h".to_owned());
+    draft.instance = Some(codex.clone());
+    let model = draft_row_in(providers, "local", &draft, None, &limited).model.unwrap();
+    let group = model.groups.iter().find(|g| g.instance == codex).unwrap();
+    assert!(!group.enabled && group.models.is_empty());
+    assert_eq!(group.reason.as_deref(), Some("limit reached · resets in 2h"));
+    // The chosen instance stays shown; Send says why it cannot start there.
+    assert_eq!(model.instance_label, "Codex");
+    assert_eq!(draft_limit_blocked(providers, &draft, &limited).as_deref(), Some("Codex · limit reached · resets in 2h"));
+    draft.instance = None;
+    assert_eq!(draft_limit_blocked(providers, &draft, &limited).as_deref(), Some("Codex · limit reached · resets in 2h"), "also when nothing was chosen");
+}
+
+#[test]
+fn a_chosen_instance_at_its_limit_is_never_swapped_silently_but_the_default_skips_it() {
+    let (mut c, _) = boot_with(Scenario::Fresh);
+    let id = c.new_thread("local".into(), Some("~/code/api".into()));
+    let mut draft = c.state.new_threads.iter().find(|d| d.id == id).unwrap().clone();
+    let mut providers = c.state.target(&"local".into()).unwrap().providers.clone();
+    for p in &mut providers {
+        p.status = hird_protocol::ProviderStatus::Ready;
+    }
+    let codex = providers.iter().find(|p| p.display_name == "Codex").unwrap().instance.clone();
+    let claude = providers.iter().find(|p| p.display_name == "Claude").unwrap().instance.clone();
+    let limited = |i: &InstanceId| (i == &codex).then(|| "limit reached".to_owned());
+    // Chosen and limited: no start instance, the row keeps it, Send says why.
+    draft.instance = Some(codex.clone());
+    draft.effort = Some(EffortId::new("high"));
+    assert_eq!(draft_instance(&providers, &draft, &limited), None);
+    assert_eq!(draft_row_in(&providers, "local", &draft, None, &limited).model.unwrap().instance_label, "Codex");
+    assert_eq!(draft_limit_blocked(&providers, &draft, &limited).as_deref(), Some("Codex · limit reached"));
+    // Nothing chosen: the default is the first ready instance not at its limit.
+    draft.instance = None;
+    assert_eq!(draft_instance(&providers, &draft, &limited), Some(claude));
+    assert_eq!(draft_row_in(&providers, "local", &draft, None, &limited).model.unwrap().instance_label, "Claude");
+    assert_eq!(draft_limit_blocked(&providers, &draft, &limited), None);
 }
 
 #[test]

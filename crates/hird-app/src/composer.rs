@@ -1986,6 +1986,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut HirdApp, row: &ControlRow, target: &
             if plan["available"] == true
                 && plan_action(ui, &p, plan["enabled"] == true, false, plan["canToggle"] == true, true).clicked()
             {
+                app.pin_draft_instance(*id);
                 app.client.toggle_draft_plan(*id);
             }
         }
@@ -2093,6 +2094,9 @@ fn terminal_control(ui: &mut egui::Ui, app: &mut HirdApp, target: &Target) {
 pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_right: f32, caption_height: f32, actions: &mut Vec<Action>) {
     use hird_core::design::{radius, shell as dshell, space, text as tx};
     let p = app.p;
+    // The instance the draft shows is its own from now on: images, skills, Plan and Send all
+    // read it, and a later rate limit cannot move it (`new-thread-rate-limit`).
+    app.pin_shown_draft_instance(id);
     let Some(d) = app.client.state.new_threads.iter().find(|d| d.id == id).cloned() else { return };
     let target_name = d.target.as_ref().map(|target| app.client.state.target_name(target));
     let preferred = app.ui.chat_width;
@@ -2235,7 +2239,10 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
             actions.push(Action::StartDraft(id));
         }
         if let Some(target) = &target_name {
-            let row = hird_core::controls::draft_row_in(&providers, target, &d, hird_core::project_defaults::draft_tier(&app.client.state, &d));
+            let row = {
+                let limited = hird_core::controls::draft_limited(&app.client.state, &d, app.now());
+                hird_core::controls::draft_row_in(&providers, target, &d, hird_core::project_defaults::draft_tier(&app.client.state, &d), &limited)
+            };
             control_row(ui, app, &row, &Target::Draft(id), actions);
         } else {
             terminal_control(ui, app, &Target::Draft(id));
@@ -2548,6 +2555,50 @@ mod tests {
     }
 
     #[test]
+    fn a_shown_draft_takes_its_default_instance_only_once_the_rate_limits_are_known() {
+        use hird_protocol::attach::{AccountInstance, AccountRateLimits};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        for _ in 0..6 { app.pump_demo(); }
+        let local = hird_protocol::TargetId::new("local");
+        let target = app.client.state.targets.iter_mut().find(|t| t.entry.id == local).unwrap();
+        for p in &mut target.providers {
+            p.status = hird_protocol::ProviderStatus::Ready;
+        }
+        assert!(target.providers.len() >= 2, "two ready instances on local");
+        let (first, second) = (target.providers[0].instance.clone(), target.providers[1].instance.clone());
+        let id = app.client.new_thread("local".into(), Some("/home/dev/api".into()));
+        let instance = |app: &HirdApp| app.client.state.new_threads.iter().find(|d| d.id == id).unwrap().instance.clone();
+        // Attached, targets ready, the limits not answered yet: drawing the draft pins nothing.
+        app.client.state.rate_limits.accounts.clear();
+        app.client.state.rate_limits.loaded = false;
+        app.pin_shown_draft_instance(id);
+        assert_eq!(instance(&app), None);
+        // The limits arrive with the first instance's account at 100%: the default is the other.
+        app.client.state.rate_limits.accounts = vec![AccountRateLimits {
+            key: "k".into(),
+            kind: hird_protocol::ProviderKind::new("any"),
+            label: None,
+            email: None,
+            windows: vec![hird_protocol::RateLimitWindow {
+                id: "session".into(),
+                label: "5h".into(),
+                scope: None,
+                used_percent: 100,
+                resets_at: Some(hird_protocol::Timestamp::new("2999-01-01T00:00:00Z")),
+                window_minutes: Some(300),
+            }],
+            at: hird_protocol::Timestamp::new("2026-12-17T12:00:00Z"),
+            targets: vec![local.clone()],
+            instances: vec![AccountInstance { target: local, instance: first }],
+            stale: false,
+        }];
+        app.client.state.rate_limits.loaded = true;
+        app.pin_shown_draft_instance(id);
+        assert_eq!(instance(&app), Some(second));
+    }
+
+    #[test]
     fn plan_mode_first_message_control_requires_native_start_capability() {
         use hird_protocol::Capability;
         let ctx = egui::Context::default();
@@ -2565,7 +2616,7 @@ mod tests {
 
         provider(&mut app).capabilities.push(Capability::PlanModeOnStart);
         crate::anchors::enable(true);
-        let row = hird_core::controls::draft_row_of(&app.client.state, id).unwrap();
+        let row = hird_core::controls::draft_row_of(&app.client.state, id, app.now()).unwrap();
         let mut out = ctx.run_ui(RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 200.0))),
             ..Default::default()

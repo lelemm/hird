@@ -1626,6 +1626,7 @@ fn dispatch(
             } else if cmd == "planning.toggle"
                 && let hird_core::state::Selection::NewThread(id) = app.client.state.selection
             {
+                app.pin_draft_instance(id);
                 app.client.toggle_draft_plan(id);
             }
             None

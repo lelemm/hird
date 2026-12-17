@@ -21,6 +21,7 @@ fn asks(hub: &hird_core::demo::DemoHub) -> Vec<bool> {
 fn the_accounts_are_read_on_attaching_and_make_the_panel() {
     let (c, hub) = boot();
     assert_eq!(asks(&hub), vec![false]);
+    assert!(c.state.rate_limits.loaded, "answered");
     let names = |t: &hird_protocol::TargetId| c.state.target(t).map_or_else(|| t.to_string(), |r| r.entry.name.to_string());
     let p = limits::panel(&c.state.rate_limits.accounts, &names, NOW, Zone::UTC);
     assert_eq!(p.groups.len(), 2);
