@@ -434,3 +434,104 @@ test("a cancel before the clone is placed is final; once it is placed, the cance
   assert.deepEqual(h.registered, [{ folder: dest, name: "App" }]);
   fs.rmSync(home, { recursive: true, force: true });
 });
+
+/** A destination that cannot reach origin, waiting for a bundle; and sending it the bundle. */
+function bundled(home: string, rename?: (from: string, to: string) => void) {
+  const { bundle } = source(home);
+  const gh = new FakeGh();
+  gh.loggedIn = false;
+  const h = harness(home, fakeRunner(gh, undefined, { ...process.env, GIT_ALLOW_PROTOCOL: "file" }), gh);
+  if (rename) h.deps.rename = rename;
+  const bytes = fs.readFileSync(bundle);
+  const start = async (opId: string, folderName = "app") => {
+    await h.clones.start("tg_self/t1", { opId, identity: IDENTITY, url: URL_SSH, name: "App", folderName });
+    await h.clones.settled.get(opId);
+  };
+  const send = async (opId: string) => {
+    for (let offset = 0; offset < bytes.length; offset += CLONE_CHUNK_MAX) {
+      await h.clones.chunk({ opId, offset, total: bytes.length, data: bytes.subarray(offset, offset + CLONE_CHUNK_MAX).toString("base64") });
+    }
+    await h.clones.settled.get(opId);
+  };
+  return { h, start, send };
+}
+
+test("a move refused by something holding a file is tried again; one that keeps failing keeps the clone and says so", async () => {
+  const home = tmpHome("hird-mclone-");
+  const busy = (n: number) => {
+    let left = n;
+    return (from: string, to: string) => {
+      if (left-- > 0) throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+      fs.renameSync(from, to);
+    };
+  };
+  // Refused twice, then it goes.
+  const once = bundled(path.join(home, "a"), busy(2));
+  await once.start("op-retry");
+  await once.send("op-retry");
+  assert.equal(once.h.clones.op("op-retry")!.state, "done", once.h.clones.op("op-retry")!.error);
+
+  // Always refused, the destination an empty folder the user made: the clone is kept, the
+  // empty folder is put back, and the real reason is told — not "filled".
+  const always = bundled(path.join(home, "b"), busy(99));
+  await always.start("op-stuck");
+  const dest = path.join(always.h.pf.folder!, "app");
+  fs.mkdirSync(dest);
+  await always.send("op-stuck");
+  const op = always.h.clones.op("op-stuck")!;
+  assert.equal(op.state, "uncertain");
+  assert.match(op.error!, /could not be moved to .*app \(EPERM/);
+  assert.doesNotMatch(op.error!, /filled/);
+  const staging = path.join(always.h.pf.folder!, ".app.hird-clone-op-stuck");
+  assert.ok(fs.existsSync(path.join(staging, "README.md")), "the finished clone is kept");
+  assert.deepEqual(fs.readdirSync(dest), [], "the empty folder is back");
+  assert.equal(always.h.registered.length, 0);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("hirdd stopped between moving the clone into place and recording it: uncertain, never 'nothing was left'", async () => {
+  const home = tmpHome("hird-mclone-");
+  const { h, start } = bundled(home);
+  await start("op-m");
+  const file = path.join(home, "mesh-clones.json");
+  const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+  // The move happened (the clone is in dest, the staging is gone), `moved` was not saved.
+  saved.ops["op-m"] = { ...saved.ops["op-m"], state: "running", step: "Moving it into place…" };
+  fs.mkdirSync(path.join(h.pf.folder!, "app", ".git"), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(saved));
+  const again = harness(home, fakeRunner(new FakeGh()));
+  assert.equal(again.clones.op("op-m")!.state, "uncertain");
+  assert.match(again.clones.op("op-m")!.error!, /stopped while moving the clone into .*app\. It may be there/);
+  assert.ok(fs.existsSync(path.join(h.pf.folder!, "app", ".git")), "left for the user");
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("a second clone of the project placed in another folder is not dropped silently", async () => {
+  const home = tmpHome("hird-mclone-");
+  const { h, start, send } = bundled(home);
+  await start("op-1", "app");
+  await start("op-2", "app-b");
+  await send("op-1");
+  await send("op-2");
+  const first = path.join(h.pf.folder!, "app");
+  const second = path.join(h.pf.folder!, "app-b");
+  const op = h.clones.op("op-2")!;
+  assert.equal(op.state, "done");
+  assert.equal(op.folder, first, "the worker starts in the registered checkout");
+  assert.match(op.error!, new RegExp(`The second clone was left in .*app-b: delete it, or add it as a project`));
+  assert.ok(fs.existsSync(path.join(second, "README.md")));
+  assert.deepEqual(h.registered, [{ folder: first, name: "App" }]);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("staging folders no clone owns any more are removed when a clone starts there", async () => {
+  const home = tmpHome("hird-mclone-");
+  const { h, start } = bundled(home);
+  const orphan = path.join(h.pf.folder!, ".app.hird-clone-op-gone");
+  fs.mkdirSync(path.join(orphan, ".git"), { recursive: true });
+  fs.mkdirSync(path.join(h.pf.folder!, ".config"));
+  await start("op-new");
+  assert.ok(!fs.existsSync(orphan), "an orphaned staging folder is removed");
+  assert.ok(fs.existsSync(path.join(h.pf.folder!, ".config")), "anything else is left alone");
+  fs.rmSync(home, { recursive: true, force: true });
+});

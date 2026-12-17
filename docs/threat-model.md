@@ -358,7 +358,10 @@ No new listener, connection to a target or arbitrary probe destination is expose
   operation, created anew beside the destination), and the finished clone is moved into the
   destination only while it is free: a cancel, a failure or a restart deletes only that staging
   folder, never the destination — which another clone of the same project or the user may have
-  filled meanwhile. A cancelled clone is final: work still finishing never registers it or
+  filled meanwhile. A move refused by something holding a file is tried a few times; one that
+  keeps failing keeps the finished clone in staging, puts back the empty folder it replaced and
+  says why. Staging folders no clone owns any more are removed when the next clone starts in
+  that projects folder. A cancelled clone is final: work still finishing never registers it or
   reports it done; once a clone is in place, a cancel is not taken and the caller reports what
   happened.
 

@@ -590,6 +590,8 @@ export class CloneJobs {
       `HIRD ${how} on ${job.targetName} and started your worker "${job.spawn.title}" there. Address: ${reply.thread.address}`,
       reply.modeNote ?? "",
       lacks.length ? `What it does not have:\n${lacks.map((l) => `- ${l}`).join("\n")}` : "",
+      // A clone done with a note (a second clone of the project was left in another folder).
+      job.status?.error ? `Note from ${job.targetName}: ${job.status.error}` : "",
       job.spawn.detached ? "It is detached: you will get a passive turn notice." : "Its final answer to this task will come back to you once, as a result: call wait to receive it.",
     ].filter(Boolean).join("\n"));
   }

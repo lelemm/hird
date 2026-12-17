@@ -22,6 +22,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { CloneCheckReply, CloneState, CloneStatusReply, CloneVia, ProjectIconRepoIdentity } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
 import { readJson, writeJsonAtomic, ensureDir, nowIso } from "../util/fsx.js";
@@ -32,6 +33,10 @@ import { credentialFor, gitFailure, headerEnv, strictHttps, validFolderName, typ
 export const CLONE_CHUNK_MAX = 96 * 1024;
 /** A bundle larger than this is refused. */
 export const BUNDLE_MAX = 32 * 1024 * 1024 * 1024;
+/** The step a clone is in while it is moved from staging into place (recovery reads it). */
+const MOVING = "Moving it into place…";
+/** A move refused by something holding a file (an antivirus, an indexer) is tried this often. */
+const MOVE_TRIES = 5;
 /** Finished clones are forgotten after this long. */
 const KEEP_MS = 14 * 24 * 3600_000;
 
@@ -70,6 +75,8 @@ export interface MeshCloneDeps extends CloneDeps {
   identityOf(folder: string): Promise<ProjectIconRepoIdentity>;
   /** Registers `folder` as a project called `name`. */
   register(folder: string, name: string): Promise<void>;
+  /** Moves a folder (tests make it fail); `fs.renameSync` by default. */
+  rename?(from: string, to: string): void;
 }
 
 /** A relative folder that stays inside the clone: `.` or `a/b`, never absolute, `..`, or `\\`. */
@@ -158,10 +165,17 @@ export class MeshClones {
       }
       if (op.state !== "running") continue;
       changed = true;
+      // hirdd may have stopped between moving the clone into place and recording it.
+      const maybeMoved = !op.moved && op.step === MOVING && !fs.existsSync(this.stagingOf(op)) && !emptyOrMissing(op.dest);
       // The staging folder is this clone's alone: an unfinished one is removed.
       this.dropStaging(op);
       const reg = this.deps.registered(op.identity);
-      if (reg) {
+      if (maybeMoved && !reg) {
+        Object.assign(op, {
+          state: "uncertain", step: undefined, updatedAt: nowIso(),
+          error: `hirdd on ${this.deps.targetName()} stopped while moving the clone into ${op.dest}. It may be there: look at it, then add it as a project or delete it.`,
+        });
+      } else if (reg) {
         Object.assign(op, { state: "done", folder: reg, step: undefined, updatedAt: nowIso() });
       } else if (op.moved) {
         Object.assign(op, {
@@ -264,6 +278,7 @@ export class MeshClones {
     };
     this.ops[opId] = op;
     this.save();
+    this.sweepStaging(pf);
     this.go(op, () => this.cloneFromOrigin(op));
     return this.reply(op);
   }
@@ -300,8 +315,28 @@ export class MeshClones {
     return staging;
   }
 
-  private dropStaging(op: CloneOp): void {
-    try { fs.rmSync(this.stagingOf(op), { recursive: true, force: true }); } catch { /* best effort */ }
+  /** Removes this clone's staging folder; false when it could not (something holds a file). */
+  private dropStaging(op: CloneOp): boolean {
+    try {
+      fs.rmSync(this.stagingOf(op), { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Staging folders in the projects folder that belong to no clone in progress here (a cancel
+   * whose removal failed, a hirdd that stopped): removed when a new clone starts there.
+   */
+  private sweepStaging(projectsFolder: string): void {
+    let names: string[];
+    try { names = fs.readdirSync(projectsFolder); } catch { return; }
+    const live = new Set(Object.values(this.ops).filter((o) => o.state === "running" || o.state === "needsBundle").map((o) => path.basename(this.stagingOf(o))));
+    for (const name of names) {
+      if (!/^\..+\.hird-clone-[A-Za-z0-9_-]+$/.test(name) || live.has(name)) continue;
+      try { fs.rmSync(path.join(projectsFolder, name), { recursive: true, force: true }); } catch { /* tried again next time */ }
+    }
   }
 
   /**
@@ -319,12 +354,43 @@ export class MeshClones {
       this.update(op, { state: "failed", step: undefined, error: `${op.dest} was filled on ${this.deps.targetName()} while this clone ran, and is not this repository. The clone was removed; nothing there was changed.` });
     };
     if (!emptyOrMissing(op.dest)) return taken();
-    try {
-      // An empty folder there is replaced; a folder that is not empty makes both fail.
-      if (fs.existsSync(op.dest)) fs.rmdirSync(op.dest);
-      fs.renameSync(staging, op.dest);
-    } catch {
-      return taken();
+    this.update(op, { step: MOVING });
+    const rename = this.deps.rename ?? ((from: string, to: string) => fs.renameSync(from, to));
+    let removedEmpty = false;
+    let failure: unknown = null;
+    for (let attempt = 1; attempt <= MOVE_TRIES; attempt++) {
+      try {
+        // An empty folder there is replaced; a folder that is not empty is never touched.
+        if (fs.existsSync(op.dest)) {
+          fs.rmdirSync(op.dest);
+          removedEmpty = true;
+        }
+        rename(staging, op.dest);
+        failure = null;
+        break;
+      } catch (e) {
+        failure = e;
+        const code = (e as NodeJS.ErrnoException).code;
+        // Filled meanwhile (by another clone of the project, or the user).
+        if (code === "ENOTEMPTY" || code === "EEXIST" || !emptyOrMissing(op.dest)) return taken();
+        // Something holds a file for a moment (Windows: an antivirus, the indexer): the
+        // move is local and changes nothing until it succeeds, so it is tried again.
+        if (!(code === "EPERM" || code === "EACCES" || code === "EBUSY") || attempt === MOVE_TRIES) break;
+        await delay(250 * attempt);
+        if (op.state !== "running") return;
+      }
+    }
+    if (failure) {
+      // The clone is kept: it is finished, only not in place. The empty folder is put back.
+      if (removedEmpty && !fs.existsSync(op.dest)) {
+        try { fs.mkdirSync(op.dest); } catch { /* it is only an empty folder */ }
+      }
+      const why = failure instanceof Error ? failure.message : String(failure);
+      this.update(op, {
+        state: "uncertain", step: undefined,
+        error: `The clone is finished on ${this.deps.targetName()} in ${staging}, but it could not be moved to ${op.dest} (${why}). It was left there: move it to ${op.dest} and add it as a project, or delete it.`,
+      });
+      return;
     }
     this.update(op, { moved: true });
     return this.finish(op, via);
@@ -350,9 +416,18 @@ export class MeshClones {
     }
     this.update(op, { step: "Adding it as a project…", via });
     // Already registered (another clone of the same project got there first): nothing to add.
+    // A clone of this op's own, placed in another folder, is not dropped silently: the worker
+    // starts in the registered one, and the answer says where the second clone is.
     const had = this.deps.registered(op.identity);
-    if (had) {
+    if (had && (!op.moved || path.resolve(had) === path.resolve(folder))) {
       this.update(op, { state: "done", step: undefined, folder: had, via });
+      return;
+    }
+    if (had) {
+      this.update(op, {
+        state: "done", step: undefined, folder: had, via,
+        error: `${op.name} was already a project on ${this.deps.targetName()} at ${had} when this clone was placed in ${op.dest}; the worker starts at ${had}. The second clone was left in ${op.dest}: delete it, or add it as a project.`,
+      });
       return;
     }
     try {
@@ -501,8 +576,13 @@ export class MeshClones {
     // Only this clone's own staging folder is removed, once git has stopped; `dest` is never
     // touched (another clone of the project, or the user, may have filled it).
     const work = this.settled.get(op.opId);
-    if (work) void work.then(() => this.dropStaging(op));
-    else this.dropStaging(op);
+    const drop = () => {
+      if (!this.dropStaging(op)) {
+        this.update(op, { error: `${this.stagingOf(op)} could not be removed on ${this.deps.targetName()} (something still holds a file there); it is removed when the next clone starts there, or delete it.` });
+      }
+    };
+    if (work) void work.then(drop);
+    else drop();
   }
 
   /** For tests. */
