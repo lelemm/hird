@@ -173,7 +173,23 @@ A change that breaks one is a finding unless the same change adds a decision tha
   accepts a connection without both, is a finding. What an unproven connection can cost is
   bounded: at most four prove themselves at once (more are refused at the upgrade), each has
   15 s, a message before the proof may be 16 KiB, and any message 32 MiB. Any other `hirdd`
-  listener stays forbidden.
+  listener stays forbidden, except the tailnet listener below.
+- **`hirdd`'s tailnet listener ([tailnet-transport](decisions/tailnet-transport.md)).** On the
+  Windows side of a PC, or on a machine whose own Tailscale node is up, `hirdd` listens on
+  port 47381, **only on the addresses `tailscale status` reports for the machine**. It runs
+  `tailscale whois` on each connection before reading a byte and accepts only the **same login**
+  as the machine's own. Shared-in nodes, tagged nodes and other users are closed at once. The
+  same pending-check limit and deadline as the hub's listener apply. `~/.hird/hubs.json` names
+  the hubs the machine serves. A same-login hub that is not listed is told which hub owns the
+  target and is given no stream. This is ownership between the user's own hubs, not a security
+  check. A WSL target is reached through the Windows side by a connection header naming the
+  distro. The listener then runs `wsl.exe` for that distro and nothing else the header names.
+  `hubs.json` changes only through the add session, an approved join, or an operation from a
+  hub it already lists.
+- **Join requests (tailnet-transport).** The hub's Tailscale listener also accepts a knock: one
+  join request from a same-login node, answered with that request's state only. The knock grants
+  no attach method. It creates a request that is journaled and waits for the user. Nothing
+  approves, denies or expires it on its own. A target exists only after the user approves it.
   The hub listens on TCP only when `tailscaleAttach` is on, only on
   the addresses `tailscale status` reports for this host — never `0.0.0.0`, `::`, or a LAN
   address — and only after `tailscale whois` names the **same login** (case-insensitive). A
@@ -294,8 +310,11 @@ No new listener, connection to a target or arbitrary probe destination is expose
 - No password is stored, logged, journaled, cached or sent to an agent. SSH passwords and
   passphrases are used once, in memory, through `SSH_ASKPASS`.
 - HIRD never copies, installs or removes the user's own SSH keys; Revoke removes only what HIRD
-  added. HIRD's own keys keep user-only permissions wherever they are written, including after
-  a hub move.
+  added. HIRD's own keys keep user-only permissions. Tailnet targets use no SSH key.
+- A hub move copies no SSH key (tailnet-transport). The new hub generates its own key per
+  classic SSH server, and the old hub appends its public line over the live connection. The new
+  hub proves it with a key-only login, then removes the old hub's line over its own connection.
+  Without a live old connection, the user signs in from the new hub.
 - Harness and forge credentials are never read by HIRD except the Claude voice fallback (P390),
   which holds the token only for the handshake and never returns, copies, refreshes or logs it,
   and the project clone (P615). The clone reads the target's own `gh` or `az` token on that

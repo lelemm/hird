@@ -667,6 +667,22 @@ pub(crate) fn rewrite_settings(settings: &Settings, dest: &TargetId, destination
             t.transport = TargetTransport::Local(LocalTransport {});
         }
     }
+    // HIRD's key for every server it set up goes too, whether or not a target uses it now: a
+    // record without its key would block setting that server up again on the new hub.
+    if let Some(dir) = ssh_dir {
+        for entry in settings.ssh.iter().filter(|e| e.record.kind == SshRecordKind::InstalledByHird) {
+            let slug = crate::ssh::Ident::from_params(&entry.conn).slug();
+            let key = dir.join("keys").join(&slug).join("id_ed25519");
+            if key.is_file() {
+                let name = format!("data/ssh/keys/{slug}/id_ed25519");
+                let public = key.with_extension("pub");
+                if public.is_file() {
+                    files.push(MovedFile { path: public, name: format!("{name}.pub") });
+                }
+                files.push(MovedFile { path: key, name });
+            }
+        }
+    }
     let mut seen = std::collections::HashSet::new();
     files.retain(|file| seen.insert(file.name.clone()));
     if let Some(known) = ssh_dir.map(|d| d.join("known_hosts")).filter(|k| k.is_file()) {
@@ -757,6 +773,24 @@ mod tests {
         let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
         let slug = ident.slug();
         assert_eq!(names, [format!("data/ssh/keys/{slug}/id_ed25519.pub"), format!("data/ssh/keys/{slug}/id_ed25519"), "data/ssh/known_hosts".into()]);
+    }
+
+    #[test]
+    fn the_new_hub_gets_hirds_keys_for_servers_no_target_uses() {
+        let dir = tempfile::tempdir().unwrap();
+        let ssh_dir = dir.path().join("ssh");
+        let mut settings = Settings::first_run(false, true);
+        settings.targets = vec![def("here", TargetTransport::Local(LocalTransport {})), def("x", ssh("box"))];
+        let conn: SshConnParams = serde_json::from_value(serde_json::json!({ "host": "100.64.0.9", "user": "me" })).unwrap();
+        settings.ssh.push(SshRecordEntry { conn: conn.clone(), record: SshRecord { kind: SshRecordKind::InstalledByHird, line: None, comment: None, at_ms: 0 } });
+        let slug = crate::ssh::Ident::from_params(&conn).slug();
+        let key_dir = ssh_dir.join("keys").join(&slug);
+        std::fs::create_dir_all(&key_dir).unwrap();
+        std::fs::write(key_dir.join("id_ed25519"), "private").unwrap();
+
+        let (_, files) = rewrite_settings(&settings, &TargetId::new("x"), "my-pc", Some(&ssh_dir), &Destination::Remote, &Default::default());
+        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, [format!("data/ssh/keys/{slug}/id_ed25519")]);
     }
 
     #[test]
