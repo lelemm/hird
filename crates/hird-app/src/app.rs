@@ -996,6 +996,8 @@ pub(crate) enum Action {
     BulkArchive(Vec<ThreadKey>),
     /// Open the Mute dialog once for several threads (D138).
     OpenBulkMute(Vec<ThreadKey>),
+    /// A new thread to orchestrate these (docs/10-agent-mesh.md#orchestrating-existing-threads).
+    Orchestrate(Vec<ThreadKey>),
     /// Mute several threads until a moment (`None`: no end), in one `hub/view/setMany`.
     MuteMany(Vec<ThreadKey>, Option<i64>),
     /// Unmute several threads, in one `hub/view/setMany`.
@@ -3024,6 +3026,12 @@ impl HirdApp {
                 Action::ClearSelection => {
                     self.ui.list_sel.clear();
                     self.ui.menu = None;
+                }
+                Action::Orchestrate(keys) => {
+                    self.ui.menu = None;
+                    if self.client.orchestrate(&keys).is_some() {
+                        self.ui.list_sel.clear();
+                    }
                 }
                 Action::OpenMove(keys, dest) => {
                     let mut d = hird_core::moving::MoveDialog::new(&self.client.state, &keys);
@@ -10729,9 +10737,10 @@ pub(crate) mod tests {
         // Right-click one of them: the selection's menu.
         click_row(&ctx, &mut app, &billing, egui::PointerButton::Secondary, Modifiers::NONE);
         assert_eq!(app.ui.menu, Some(Menu::Selection(billing.clone())));
-        // Its first entry, "Archive selected (2)…", opens one confirmation for both. The menu
-        // opened at the click point (the row's centre), its first row under it.
-        let item = app.ui.list_rows.iter().find(|(k, _)| *k == billing).map(|(_, r)| r.center() + egui::vec2(60.0, hird_core::design::menu::PAD + hird_core::design::row::ONE / 2.0)).unwrap();
+        // Its second entry, "Archive selected (2)…" (after "Orchestrate these agents (2)…"),
+        // opens one confirmation for both. The menu opened at the click point (the row's
+        // centre), its first row under it.
+        let item = app.ui.list_rows.iter().find(|(k, _)| *k == billing).map(|(_, r)| r.center() + egui::vec2(60.0, hird_core::design::menu::PAD + hird_core::design::row::ONE * 1.5)).unwrap();
         click_at(&ctx, &mut app, item, egui::PointerButton::Primary, Modifiers::NONE);
         let review = app.client.family_archive_review.as_ref().unwrap().dialog(|_| String::new());
         assert_eq!(review.title, "Cannot archive the selected threads");

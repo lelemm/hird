@@ -37,6 +37,7 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("project-icons-strip@2x", "project-icons-strip-2x"),
     ("project-icons-settings@2x", "project-icons-settings-2x"),
     ("project-icons-settings-narrow@2x", "project-icons-settings-narrow-2x"),
+    ("orchestrate-draft", "orchestrate-draft"),
     ("script-group", "script-group"),
     ("todo-list", "todo-list"),
     ("todo-list-full", "todo-list-full"),
@@ -2070,6 +2071,13 @@ fn setup_scene(app: &mut HirdApp, id: &str) {
         } else {
             crate::updates_ui::Session::default()
         });
+        return;
+    }
+    if id == "orchestrate-draft" {
+        // Orchestrate these agents… chosen from the selection's menu (story 70): the new-thread
+        // draft with its brief naming the three selected threads.
+        app.open(&threads::fix(), None);
+        app.apply(vec![crate::app::Action::Orchestrate(vec![threads::ci(), threads::fix(), threads::notes()])]);
         return;
     }
     if matches!(id, "conversation-search" | "conversation-search-partial") {

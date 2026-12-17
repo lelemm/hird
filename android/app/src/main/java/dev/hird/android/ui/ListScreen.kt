@@ -461,6 +461,13 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                 "local.range" -> rangeMode = true
                 "local.all" -> select(visibleIds)
                 "local.clear" -> { rangeMode = false; select(emptyList()) }
+                // A new-thread draft with the brief: go to it, as New does.
+                "bulk.orchestrate" -> {
+                    send("sidebar.action", mapOf("action" to a.id, "ids" to selection))
+                    rangeMode = false
+                    select(emptyList())
+                    openThread("")
+                }
                 else -> send("sidebar.action", mapOf("action" to a.id, "ids" to selection))
             }
         }

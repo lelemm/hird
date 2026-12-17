@@ -733,6 +733,12 @@ pub struct ThreadStartParams {
     /// Start the first turn in native Plan Mode; requires `planModeOnStart`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_mode: Option<bool>,
+    /// Threads the user picked for this one to orchestrate (**Orchestrate these agents**,
+    /// docs/10-agent-mesh.md#orchestrating-existing-threads): recorded at once as its contacts
+    /// (`peers`), never as its workers. A `hirdd` without it ignores the field, and the
+    /// contacts form when the agent first messages them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peers: Option<Vec<Address>>,
     /// The first message.
     pub input: Vec<InputPart>,
 }

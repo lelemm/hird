@@ -4510,9 +4510,36 @@ impl Client {
             plan_mode: false,
             draft: Draft::default(),
             schedule: None,
+            peers: Vec::new(),
         });
         self.state.selection = Selection::NewThread(id);
         id
+    }
+
+    /// **Orchestrate these agents**: a new-thread draft whose composer holds a template naming
+    /// each selected thread by its address, and which starts with them as its contacts
+    /// (`peers`, never workers). The user picks the harness and edits the brief before sending.
+    /// When every selected thread is in one project, the draft starts there.
+    pub fn orchestrate(&mut self, keys: &[ThreadKey]) -> Option<u64> {
+        if keys.is_empty() {
+            return None;
+        }
+        let projects: BTreeSet<Option<String>> = keys.iter().map(|k| self.state.project_of(k).map(|p| p.id.clone())).collect();
+        let shared = match projects.into_iter().collect::<Vec<_>>().as_slice() {
+            [Some(p)] => Some(p.clone()),
+            _ => None,
+        };
+        let id = self.blank_thread();
+        if let Some(p) = shared {
+            self.set_draft_project(id, &p);
+        }
+        let text = crate::orchestrate::template(&self.state, keys);
+        if let Some(d) = self.state.new_threads.iter_mut().find(|d| d.id == id) {
+            d.peers = keys.iter().map(ThreadKey::address).collect();
+            d.draft.text = text;
+        }
+        self.draft_changed(&DraftRef::New(id));
+        Some(id)
     }
 
     /// Whether this thread advertises native context compaction.
@@ -4735,6 +4762,9 @@ impl Client {
         }
         if draft.ultrafast {
             params["ultrafast"] = json!(true);
+        }
+        if !draft.peers.is_empty() {
+            params["peers"] = json!(draft.peers);
         }
         let mut sent = draft.clone();
         sent.instance = Some(instance);

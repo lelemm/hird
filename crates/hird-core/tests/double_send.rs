@@ -242,3 +242,31 @@ fn a_second_send_in_a_thread_waits_for_the_first_answer() {
     assert!(r.c.send(&key), "sendable once the first is answered");
     assert_eq!(r.starts("turn/start").len(), 2);
 }
+
+#[test]
+fn orchestrating_a_selection_names_each_thread_and_starts_with_them_as_contacts() {
+    let mut r = Rig::new();
+    r.wire.borrow_mut().hold = true;
+    let picked = [threads::parser(), threads::notes()];
+    let id = r.c.orchestrate(&picked).expect("a draft");
+    assert_eq!(r.c.state.selection, hird_core::state::Selection::NewThread(id), "the draft opens");
+    let d = r.c.state.new_threads.iter_mut().find(|d| d.id == id).unwrap();
+    for key in &picked {
+        assert!(d.draft.text.contains(&key.address().0), "the brief names {key}");
+    }
+    assert_eq!(d.peers, picked.iter().map(hird_core::ThreadKey::address).collect::<Vec<_>>());
+    // The user chooses where it runs.
+    d.target = Some("local".into());
+    d.cwd = Some("/home/dev/api".into());
+    assert!(r.c.start_thread(id));
+    let wire = r.wire.borrow();
+    let [Message::Request { params, .. }] = wire.held.as_slice() else { panic!("one thread/start") };
+    let sent: Vec<_> = picked.iter().map(|k| json!(k.address())).collect();
+    assert_eq!(params["params"]["peers"], json!(sent));
+
+    let plain = { drop(wire); r.draft("No one to orchestrate.") };
+    assert!(r.c.start_thread(plain));
+    let wire = r.wire.borrow();
+    let Some(Message::Request { params, .. }) = wire.held.last() else { panic!() };
+    assert!(params["params"].get("peers").is_none(), "an ordinary start sends no peers");
+}

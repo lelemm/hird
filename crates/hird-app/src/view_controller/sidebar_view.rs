@@ -987,6 +987,8 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
         bulk.insert(0, action("bulk.delete", "Delete…", true));
         bulk.insert(1, action("bulk.keep", "Keep as threads", true));
     }
+    // First in the selection's ⋯ sheet: a new thread to coordinate the picked ones.
+    bulk.insert(0, action("bulk.orchestrate", "Orchestrate these agents…", true));
     let mut new_button = action("new", "New", !stale && !state.targets.is_empty());
     new_button["detail"] = json!(hird_core::sidebar::NEW_TIP);
     let unread = hird_core::sidebar::unseen_count(state);
@@ -1167,6 +1169,7 @@ pub(super) fn command(
             None
         }
         "bulk.archive" => Some(Action::OpenBulkArchive(selection(app, p))),
+        "bulk.orchestrate" => Some(Action::Orchestrate(selection(app, p))),
         "bulk.delete" => Some(Action::OpenBulkDelete(selection(app, p))),
         "bulk.keep" => Some(Action::KeepOrphans(selection(app, p), true)),
         "bulk.mute" => Some(Action::OpenBulkMute(selection(app, p))),
