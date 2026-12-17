@@ -589,7 +589,8 @@ it; a hub that answers them offers the client feature `meshProjects` in `initial
 - `findThreads.project` and `searchText.project` keep only that project's threads.
 - `SpawnThreadQuery.projectIdentity`: the destination starts in its own registration of that
   identity (`.wt/` registrations yield to the main one). `projectKey` is still sent beside it for
-  an older destination, which ignores the new field. `callerProject` labels the caller's
+  an older destination, which ignores the new field — only for a project at its checkout's
+  root, since an older destination would start at the root. `callerProject` labels the caller's
   project for the worker's task frame.
 - `MeshMessage.senderProject`: the sender's project (name and known identity), stamped by the
   sending `hirdd`; the recipient names it in the frame when it is another project.

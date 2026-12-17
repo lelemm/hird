@@ -565,7 +565,7 @@ directory, a title, and the first message.
   or ask the user to add the project there. HIRD cannot clone it there: …* A caller
   whose project has no known identity (or no registered project) must name a directory. An
   older destination ignores `projectIdentity` and resolves the legacy `projectKey` sent beside
-  it. Either way the destination `hirdd` confirms the directory exists before anything is
+  it (sent only for a project at its checkout's root: an older destination starts there). Either way the destination `hirdd` confirms the directory exists before anything is
   started, and the spawn fails with a readable reason if it does not.
 - **Another project.** `spawn_thread { project: "api" }` starts the worker in that project's
   registration on the destination (by name, case-folded; a name shared by different projects

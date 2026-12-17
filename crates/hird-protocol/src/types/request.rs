@@ -273,7 +273,7 @@ pub struct MeshPermissionRequest {
     pub root: Option<Address>,
     /// Offer the toggle **Allow cloning this project onto other machines**
     /// (cross-machine-projects). Absent on a request from an older `hirdd`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub offer_clone: bool,
     /// The clone this prompt asks about: a spawn needs the project on a machine that lacks it
     /// and cloning is not allowed yet, or the machine has no projects folder, or the folder
@@ -299,7 +299,7 @@ pub struct MeshCloneAsk {
     pub projects_folder: Option<TargetPath>,
     /// The machine has no projects folder: ask for one (with that machine's folder picker).
     /// The choice becomes its projects folder.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ask_folder: bool,
     /// `<projects folder>/<folder name>` already holds something that is not this
     /// repository: ask for another folder name.
@@ -420,7 +420,7 @@ pub struct MeshPermissionAnswer {
     /// **Allow cloning this project onto other machines** was on: the rest of the
     /// orchestration may clone without asking again (cross-machine-projects). Only with
     /// `allow`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_clone: bool,
     /// The projects folder chosen for the clone's machine (when the request asked for one).
     #[serde(default, skip_serializing_if = "Option::is_none")]

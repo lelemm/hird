@@ -2749,7 +2749,10 @@ export class Mesh implements CoreMeshHooks {
     // An older destination resolves the checkout from the legacy key; a current one from the
     // identity. A project named by `project` sends the key derived from its identity's origin,
     // so an older destination can still find it.
-    const projectKey = "identity" in place ? (projectIn ? normaliseRemote(place.identity.origin) : await this.projectKeyOf(rt)) : null;
+    // The legacy key names a repository, not a folder in it: an older destination starts at
+    // its checkout's root, so it is sent only for a project at the root.
+    const projectKey = "identity" in place && place.identity.relativeFolder === "."
+      ? (projectIn ? normaliseRemote(place.identity.origin) : await this.projectKeyOf(rt)) : null;
     const callerProject = this.labelOfProject(this.projectOf(rt));
     const r = (await this.hubQuery(caller, targetId!, {
       tool: "spawnThread",
