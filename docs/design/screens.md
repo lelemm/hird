@@ -350,7 +350,8 @@ and activity is quiet.**
 - **A run of consecutive activity lines sits tight together**, so a burst of ten tool calls is
   a small quiet block between two paragraphs of prose, not ten rows competing with them. A
   long run folds further into a single line — `12 steps · 9 tools, 3 messages` — that
-  expands to the individual lines (unified-tool-presentation).
+  expands to the individual lines (unified-tool-presentation), indented beneath its header
+  with a collapse guide on desktop.
 - **A row says only what opening it would add** (unified-tool-presentation): a tool row has two tenses — its
   `activeTitle` with the spinner while it runs, its `title` when it finishes. A `1 line` output
   shows **Details** on hover only. When opening would only repeat the collapsed line, the row
