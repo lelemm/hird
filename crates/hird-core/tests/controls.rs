@@ -2,7 +2,7 @@
 mod common;
 
 use common::{boot, boot_with};
-use hird_core::controls::{ControlRowView, StartedInputs, draft_row, reconcile_effort, started_row};
+use hird_core::controls::{ControlRowView, StartedInputs, draft_row, draft_row_in, reconcile_effort, started_row};
 use hird_core::demo::{Scenario, threads};
 use hird_protocol::{Capability, EffortId, InstanceId};
 
@@ -100,6 +100,23 @@ fn a_draft_offers_every_instance_and_no_fork_or_meter() {
     assert!(!r.fork);
     assert_eq!(r.context_percent, None);
     assert!(r.target_and_folder);
+}
+
+#[test]
+fn a_draft_lists_an_instance_at_its_rate_limit_with_the_reason_and_does_not_choose_it() {
+    let (mut c, _) = boot_with(Scenario::Fresh);
+    let id = c.new_thread("local".into(), Some("~/code/api".into()));
+    let mut draft = c.state.new_threads.iter().find(|d| d.id == id).unwrap().clone();
+    let providers = &c.state.target(&"local".into()).unwrap().providers;
+    let codex = providers.iter().find(|p| p.display_name == "Codex").unwrap().instance.clone();
+    let limited = |i: &InstanceId| (i == &codex).then(|| "limit reached · resets in 2h".to_owned());
+    draft.instance = Some(codex.clone());
+    let model = draft_row_in(providers, "local", &draft, None, &limited).model.unwrap();
+    let group = model.groups.iter().find(|g| g.instance == codex).unwrap();
+    assert!(!group.enabled && group.models.is_empty());
+    assert_eq!(group.reason.as_deref(), Some("limit reached · resets in 2h"));
+    // Claude is not signed in here: no instance is left to start on.
+    assert_eq!(model.instance_label, "No provider");
 }
 
 #[test]

@@ -2459,6 +2459,18 @@ impl HirdApp {
         self.new_thread_at(&key.target, project.as_deref(), None, None);
         let hird_core::state::Selection::NewThread(id) = self.client.state.selection else { return };
         if let Some((inst, Some(model))) = instance_model {
+            self.draft_model(id, inst, model);
+        }
+    }
+
+    /// Choose a draft's instance and model — not an instance whose account has reached its rate
+    /// limit: the draft keeps its own (the picker lists that instance with the reason).
+    pub(crate) fn draft_model(&mut self, id: u64, inst: InstanceId, model: hird_protocol::ModelId) {
+        let now = self.now();
+        let state = &self.client.state;
+        let limited = state.new_threads.iter().find(|d| d.id == id).and_then(|d| d.target.as_ref())
+            .is_some_and(|t| hird_core::limits::limited(&state.rate_limits.accounts, t, &inst, now).is_some());
+        if !limited {
             self.client.set_draft_model(id, inst, model);
         }
     }
@@ -2769,7 +2781,7 @@ impl HirdApp {
                 }
                 Action::StartDraft(id) => {
                     let message = self.client.draft(&DraftRef::New(id)).map(|draft| draft.text.clone());
-                    if self.client.start_thread(id) {
+                    if self.client.start_thread_at(id, Some(self.now())) {
                         self.remember_composer_message(message);
                     }
                 }
@@ -3029,7 +3041,7 @@ impl HirdApp {
                 Action::ConfirmMode => self.client.confirm_mode(),
                 Action::CancelMode => self.client.cancel_mode(),
                 Action::SetAgents(k, pol) => self.client.set_agents_policy(&k, pol),
-                Action::DraftModel(id, inst, model) => self.client.set_draft_model(id, inst, model),
+                Action::DraftModel(id, inst, model) => self.draft_model(id, inst, model),
                 Action::DraftEffort(id, e) => {
                     if let Some(d) = self.client.state.new_threads.iter_mut().find(|d| d.id == id) {
                         d.effort = Some(e);
@@ -4078,7 +4090,7 @@ impl HirdApp {
                 ControlRowView::Row(row) => row.fast,
                 ControlRowView::Hidden => None,
             },
-            DraftRef::New(id) => controls::draft_row_of(&self.client.state, *id).and_then(|row| row.fast),
+            DraftRef::New(id) => controls::draft_row_of(&self.client.state, *id, self.now()).and_then(|row| row.fast),
         }
     }
 

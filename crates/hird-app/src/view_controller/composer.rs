@@ -583,10 +583,11 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
             } else {
                 json!(blocked)
             };
-            let provider_ready = d.target.as_ref().and_then(|id| state.target(id)).is_some_and(|target| {
-                target.providers.iter().any(|p| {
-                    p.status == hird_protocol::ProviderStatus::Ready
-                        && d.instance.as_ref().is_none_or(|id| &p.instance == id)
+            // A ready instance whose account has not reached its rate limit.
+            let provider_ready = d.target.as_ref().and_then(|id| state.target(id).map(|t| (id, t))).is_some_and(|(id, target)| {
+                let limited = controls::draft_limited(state, id, app.now());
+                controls::draft_instance(&target.providers, d, &limited).is_some_and(|i| {
+                    target.providers.iter().any(|p| p.status == hird_protocol::ProviderStatus::Ready && p.instance == i)
                 })
             });
             // One Send, one thread: while `thread/start` is on its way the text is read-only
@@ -607,7 +608,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
                 if starting { "Starting…" } else { "Send" },
                 ready && (!text.trim().is_empty() || !views.is_empty()),
             );
-            if let Some(row) = controls::draft_row_of(state, id) {
+            if let Some(row) = controls::draft_row_of(state, id, app.now()) {
                 v["controls"] = json!(controls(&row));
                 if row.fast.is_some_and(|speed| speed.ultrafast_on) {
                     v["ultrafastWarning"] = json!(ULTRAFAST_WARNING);
@@ -999,7 +1000,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
                     Some(Action::SetFast(key, !on))
                 }
                 (_, Some(id)) => {
-                    let on = controls::draft_row_of(&app.client.state, id)
+                    let on = controls::draft_row_of(&app.client.state, id, app.now())
                         .and_then(|r| r.fast)
                         .is_some_and(|f| f.on);
                     Some(Action::DraftFast(id, !on))

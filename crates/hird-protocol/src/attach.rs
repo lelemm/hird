@@ -2000,9 +2000,21 @@ pub struct AccountRateLimits {
     pub at: crate::Timestamp,
     /// Every target that reported this account.
     pub targets: Vec<TargetId>,
+    /// Every provider instance that reported this account, with its target: a new thread's
+    /// picker keeps an instance whose account has reached its limit out of reach.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instances: Vec<AccountInstance>,
     /// No connected target reports this account now: the values are the last known.
     #[serde(default)]
     pub stale: bool,
+}
+
+/// A provider instance on a target ([`AccountRateLimits::instances`]).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountInstance {
+    pub target: TargetId,
+    pub instance: crate::InstanceId,
 }
 
 /// `hub/rateLimits/get` result and `hub/rateLimits/changed` params.

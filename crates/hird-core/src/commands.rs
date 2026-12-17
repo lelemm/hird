@@ -513,7 +513,7 @@ pub fn control_row(ctx: &Ctx<'_>) -> Option<ControlRow> {
             ControlRowView::Hidden => None,
         };
     }
-    ctx.draft.and_then(|id| draft_row_of(ctx.state, id))
+    ctx.draft.and_then(|id| draft_row_of(ctx.state, id, ctx.now))
 }
 
 /// The pending request items of the open thread.
