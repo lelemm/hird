@@ -88,6 +88,7 @@ import { identityBlock, type IdentityParent, PROJECT_ICON_FEATURE_QUERY, AGENT_C
 import type { PressureSample, Resource } from "../session/resource-pressure.js";
 import os from "node:os";
 import { ProcessLoadSampler, type LoadReport, type ThreadLoad } from "../session/process-load.js";
+import { iconOrigin } from "../session/project-icon-identity.js";
 import { CloneJobs, repoFolderName, type CloneHooks, type CloneJob } from "./clone-jobs.js";
 import type { MeshClones } from "../forge/mesh-clone.js";
 
@@ -2820,6 +2821,9 @@ export class Mesh implements CoreMeshHooks {
     const origin = await this.git(local!.folder, ["remote", "get-url", "origin"]);
     if (!top.ok || !origin.ok || !origin.out.trim()) refuse(`its checkout on ${this.selfName()} has no origin to clone.`);
     const url = origin.out.trim().split(/\r?\n/)[0]!;
+    // The URL is what the checkout says now, and an agent can change that: it must still be the
+    // repository the project's identity names, never a local path or another host.
+    if (iconOrigin(url) !== missing.identity.origin) refuse(`its checkout's origin on ${this.selfName()} is no longer ${missing.identity.origin}.`);
     const source = top.out.trim();
     const folderName = repoFolderName(url) || path.basename(source);
     let check: Record<string, unknown>;

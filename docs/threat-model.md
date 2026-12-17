@@ -318,9 +318,18 @@ No new listener, connection to a target or arbitrary probe destination is expose
   prompt is journaled like any request and never answered by HIRD (invariant 8). A worker
   whose root is on another target is asked in its own thread.
 - **What is cloned, and where.** Only the caller's **own project** (or a project named by an
-  agent that is registered on the caller's machine), by its P481 identity: the URL is that
-  checkout's own `origin`, never one an agent typed, and the destination checks that the
-  result has the same identity before registering it. The folder is `<projects folder>/
+  agent that is registered on the caller's machine), by its P481 identity. The URL is that
+  checkout's `origin` — which an agent working in the checkout *can* change (`git remote
+  set-url`) — so it is accepted only when it still names the identity (`iconOrigin(url)` equals
+  the identity's origin): checked by the caller before anything is asked, and again by the
+  destination's `cloneStart`. A local path, `file://`, another host or another repository is
+  refused, so an agent cannot make the destination copy one of its own local repositories or
+  probe its network (git's error, which the agent sees, never concerns a host the identity does
+  not name). git itself is held to that URL's transport (`-c protocol.allow=never` with only
+  `protocol.<scheme>.allow=always`), so no redirect or submodule switches to another one; the
+  bundle's clone allows only `file`, for the bundle. The destination also checks the clone has
+  the same identity before registering it, and refuses an identity whose relative folder is
+  absolute or has `..` (the registration stays inside the clone). The folder is `<projects folder>/
   <repository name>`: the projects folder is set by the user (Settings → Targets, or the prompt,
   with that machine's folder picker), the name is one path component (`/`, `\`, `..` refused),
   and a folder that holds something else is never written into — the user is asked for

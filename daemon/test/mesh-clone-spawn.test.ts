@@ -9,6 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { client, fakeOf, opId, sleep, startDaemon, startThread, TestClient, tmpHome, until } from "./helpers.js";
@@ -40,7 +41,7 @@ function call(d: Daemon, threadId: string, tool: string, args: Record<string, un
 }
 
 /** A hub: answers `listTargets` itself (the project is only on arch) and relays the rest to gpu. */
-async function relayHub(caller: Daemon, dest: TestClient, opts: { oldDestination?: boolean; holdChunks?: boolean } = {}) {
+async function relayHub(caller: Daemon, dest: TestClient, opts: { oldDestination?: boolean; holdChunks?: boolean; chunkGate?: Promise<void> } = {}) {
   const hub = await TestClient.connect(caller.socketPath);
   await hub.initialize("c_hub", "hub", false, ["meshProjects"]);
   await hub.request("mesh/roster", { selfId: "tg_self", selfName: "arch", targets: TARGETS });
@@ -54,6 +55,8 @@ async function relayHub(caller: Daemon, dest: TestClient, opts: { oldDestination
     }
     if (opts.oldDestination && String(q.tool).startsWith("clone")) return { error: { code: "capability_missing", message: "gpu's hirdd cannot clone projects; update it first." } };
     if (opts.holdChunks && q.tool === "cloneChunk") return { error: { code: "target_offline", message: "gpu is not connected" } };
+    // A slow link: a chunk's answer waits until the test lets it go.
+    if (opts.chunkGate && q.tool === "cloneChunk") await opts.chunkGate;
     const r: any = await dest.call("mesh/query", params);
     return r.type === "response" ? { result: r.result } : { error: r.error };
   };
@@ -297,6 +300,66 @@ test("an older destination: refused in words before anything starts; cancel stop
       assert.match(told, /The user cancelled cloning App onto gpu\. The worker "W" was not started\./);
       assert.ok(!hub.queries.some((q) => q.tool === "spawnThread"));
       assert.ok(!fs.existsSync(path.join(folder, "app")) || fs.readdirSync(path.join(folder, "app")).length === 0);
+    } finally {
+      await hub.close();
+    }
+  } finally {
+    await w.done();
+  }
+});
+
+test("a cancel while a chunk is out is recorded at once, stops the sending, and reaches the destination", async () => {
+  const w = await world();
+  try {
+    const folder = path.join(w.home, "gpu-projects");
+    fs.mkdirSync(folder);
+    await w.cb.request("target/setProjectsFolder", { opId: opId(), folder });
+    // A bundle of several chunks.
+    fs.writeFileSync(path.join(w.app, "data.bin"), crypto.randomBytes(400 * 1024));
+    git(w.app, "add", ".");
+    git(w.app, "commit", "-q", "-m", "data");
+    const { threadId: me } = await startThread(w.ca, "/fake say ready", { agents: "allow", cwd: w.app });
+    await untilIdle(w.a, me);
+    let release!: () => void;
+    const hub = await relayHub(w.a, w.bHub, { chunkGate: new Promise<void>((r) => { release = r; }) });
+    try {
+      await call(w.a, me, "spawn_thread", { target: "gpu", title: "W", text: "/fake say x", detached: true });
+      // The first chunk is out and unanswered: the job is busy sending.
+      const job = await drive(w, () => hub.queries.some((q) => q.tool === "cloneChunk") && w.a.mesh.clones.open()[0], "a chunk to be out");
+      const cancelled = w.ca.request("mesh/cloneCancel", { opId: opId(), threadId: me, cloneId: job.id });
+      // Recorded before the transfer is over (and kept across a restart).
+      await until(() => (w.a.mesh.clones.get(job.id)?.cancelRequested ? true : null), "the cancel to be recorded");
+      const saved = JSON.parse(fs.readFileSync(path.join(w.home, "arch", "mesh", "clone-jobs.json"), "utf8"));
+      assert.equal(saved.jobs[job.id].cancelRequested, true);
+      release();
+      await cancelled;
+      const told = await drive(w, () => notices(w.a, me).find((t) => /cancelled/.test(t)), "the cancel");
+      assert.match(told, /The user cancelled cloning App onto gpu/);
+      assert.equal(hub.queries.filter((q) => q.tool === "cloneChunk").length, 1, "no chunk after the cancel");
+      assert.ok(hub.queries.some((q) => q.tool === "cloneStatus" && q.cancel === true), "the destination was told");
+      assert.equal(Object.values((w.b.mesh.cloneHost as any).ops).map((o: any) => o.state).join(), "cancelled");
+      assert.ok(!hub.queries.some((q) => q.tool === "spawnThread"));
+    } finally {
+      release?.();
+      await hub.close();
+    }
+  } finally {
+    await w.done();
+  }
+});
+
+test("a checkout whose origin an agent changed is not cloned: the URL must be the project's repository", async () => {
+  const w = await world();
+  try {
+    const { threadId: me } = await startThread(w.ca, "/fake say ready", { agents: "allow", cwd: w.app });
+    await untilIdle(w.a, me);
+    const hub = await relayHub(w.a, w.bHub);
+    try {
+      git(w.app, "remote", "set-url", "origin", "ssh://attacker.example/x.git");
+      const r = await call(w.a, me, "spawn_thread", { target: "gpu", text: "/fake say x" });
+      assert.equal(r.isError, true, r.text);
+      assert.ok(!hub.queries.some((q) => String(q.tool).startsWith("clone")), "gpu was asked nothing");
+      assert.equal(w.a.mesh.clones.open().length, 0);
     } finally {
       await hub.close();
     }

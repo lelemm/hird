@@ -25,6 +25,7 @@ import * as path from "node:path";
 import type { CloneCheckReply, CloneState, CloneStatusReply, CloneVia, ProjectIconRepoIdentity } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
 import { readJson, writeJsonAtomic, ensureDir, nowIso } from "../util/fsx.js";
+import { iconOrigin } from "../session/project-icon-identity.js";
 import { credentialFor, gitFailure, headerEnv, strictHttps, validFolderName, type CloneDeps, type Credential } from "./clone.js";
 
 /** The most bundle bytes one `cloneChunk` carries (`CLONE_CHUNK_MAX` in hird-protocol). */
@@ -71,9 +72,28 @@ export interface MeshCloneDeps extends CloneDeps {
   register(folder: string, name: string): Promise<void>;
 }
 
+/** A relative folder that stays inside the clone: `.` or `a/b`, never absolute, `..`, or `\\`. */
+export function safeRelative(rel: string): boolean {
+  if (rel === ".") return true;
+  if (!rel || rel.startsWith("/") || /[\\\0]/.test(rel) || /^[A-Za-z]:/.test(rel)) return false;
+  return rel.split("/").every((s) => s !== "" && s !== "." && s !== "..");
+}
+
 function known(i: unknown): Known | null {
   const x = i as Known | null;
-  return x && x.state === "known" && typeof x.origin === "string" && typeof x.relativeFolder === "string" ? x : null;
+  return x && x.state === "known" && typeof x.origin === "string" && typeof x.relativeFolder === "string" && safeRelative(x.relativeFolder) ? x : null;
+}
+
+/**
+ * The only transport git may use for `url`: its own scheme (an scp-like `user@host:path` is
+ * ssh). A local path or `file://` — or any other transport, even one a redirect or a submodule
+ * asks for — is refused, so a clone can only reach the repository the identity names.
+ */
+export function cloneProtocol(url: string): string[] {
+  const m = /^([a-z][a-z0-9+.-]*):\/\//i.exec(url);
+  const scheme = m ? m[1]!.toLowerCase() : /^[^/\\]+@[^/\\:]+:/.test(url) ? "ssh" : null;
+  const allowed = scheme && ["https", "http", "ssh", "git"].includes(scheme) ? scheme : null;
+  return ["-c", "protocol.allow=never", ...(allowed ? ["-c", `protocol.${allowed}.allow=always`] : [])];
 }
 
 function emptyOrMissing(dest: string): boolean {
@@ -186,6 +206,8 @@ export class MeshClones {
   }
 
   private update(op: CloneOp, patch: Partial<CloneOp>): void {
+    // A cancelled clone stays cancelled: work still finishing may only add why a folder was left.
+    if (op.state === "cancelled" && Object.keys(patch).some((k) => k !== "error")) return;
     Object.assign(op, patch, { updatedAt: nowIso() });
     for (const k of Object.keys(patch) as (keyof CloneOp)[]) if (patch[k] === undefined) delete op[k];
     this.save();
@@ -224,6 +246,8 @@ export class MeshClones {
     if (!identity) throw new RpcError("invalid_params", "a known repository identity is required");
     const url = typeof q.url === "string" ? q.url.trim() : "";
     if (!url || url.startsWith("-") || /[\s\0]/.test(url)) throw new RpcError("invalid_params", "that is not a repository URL");
+    // Only the repository the identity names: never a local path or another host.
+    if (iconOrigin(url) !== identity.origin) throw new RpcError("invalid_params", "the URL is not the project's repository");
     const folderName = typeof q.folderName === "string" ? q.folderName : "";
     if (!validFolderName(folderName)) throw new RpcError("invalid_params", "the folder name must be one folder, without / or \\");
     const name = typeof q.name === "string" && q.name.trim() ? q.name.trim() : folderName;
@@ -262,7 +286,10 @@ export class MeshClones {
 
   /** The clone is in `op.dest`: check it is the project, then register it. */
   private async finish(op: CloneOp, via: CloneVia): Promise<void> {
+    if (op.state !== "running") return;
     const id = await this.deps.identityOf(op.dest);
+    // Cancelled while it was being read: nothing is registered (the cancel removes the clone).
+    if (op.state !== "running") return;
     const folder = this.registrationFolder(op);
     if (!same(id, op.identity.origin) || !fs.existsSync(folder)) {
       this.update(op, {
@@ -301,7 +328,7 @@ export class MeshClones {
     for (const a of attempts) {
       if (signal.aborted) return;
       this.update(op, { step: `Cloning with ${a.label}…` });
-      const r = await this.deps.cli("git", ["-c", "core.quotepath=off", "clone", "--", a.url, op.dest], {
+      const r = await this.deps.cli("git", ["-c", "core.quotepath=off", ...cloneProtocol(a.url), "clone", "--", a.url, op.dest], {
         timeoutMs: this.deps.timeoutMs ?? 60 * 60_000,
         maxBytes: 1024 * 1024,
         env: { GCM_INTERACTIVE: "never", GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: `${this.deps.env.GIT_SSH_COMMAND ?? "ssh"} -o BatchMode=yes`, ...(a.credential ? headerEnv(a.credential, this.deps.env) : {}) },
@@ -315,6 +342,7 @@ export class MeshClones {
       if (r.code === 0) {
         if (a.url !== op.url) {
           const set = await this.deps.cli("git", ["-C", op.dest, "remote", "set-url", "origin", op.url], { timeoutMs: 15_000 });
+          if (signal.aborted) return;
           if (set.code !== 0) {
             this.update(op, { state: "uncertain", step: undefined, error: `Cloned into ${op.dest}, but its origin could not be set to ${op.url}: ${gitFailure(set.stderr)}` });
             return;
@@ -380,8 +408,9 @@ export class MeshClones {
       this.dropBundle(op.opId);
       return;
     }
-    // LFS objects are not in a bundle: check out their pointers instead of fetching them.
-    const r = await this.deps.cli("git", ["-c", "core.quotepath=off", "clone", "--", bundle, op.dest], {
+    // LFS objects are not in a bundle: check out their pointers instead of fetching them. The
+    // bundle is a local file of this clone's own; no other transport is let through.
+    const r = await this.deps.cli("git", ["-c", "core.quotepath=off", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "clone", "--", bundle, op.dest], {
       timeoutMs: this.deps.timeoutMs ?? 60 * 60_000, maxBytes: 1024 * 1024,
       env: { GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_SMUDGE: "1" }, signal,
     });
@@ -397,6 +426,7 @@ export class MeshClones {
     }
     this.dropBundle(op.opId);
     const set = await this.deps.cli("git", ["-C", op.dest, "remote", "set-url", "origin", op.url], { timeoutMs: 15_000 });
+    if (signal.aborted) return;
     if (set.code !== 0) {
       this.update(op, { state: "uncertain", step: undefined, error: `Cloned into ${op.dest}, but its origin could not be set to ${op.url}: ${gitFailure(set.stderr)}` });
       return;

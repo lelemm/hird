@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
-import { MeshClones, CLONE_CHUNK_MAX, type MeshCloneDeps } from "../src/forge/mesh-clone.js";
+import { MeshClones, CLONE_CHUNK_MAX, cloneProtocol, safeRelative, type MeshCloneDeps } from "../src/forge/mesh-clone.js";
 import { RemoteStore } from "../src/forge/remotes.js";
 import type { CliRunner } from "../src/forge/types.js";
 import type { ProjectIconRepoIdentity } from "../src/protocol/generated/types.js";
@@ -94,8 +94,10 @@ function forgeIs(url: string, bare: string, gh: FakeGh, seen: Array<{ url: strin
       const at = args.indexOf("--");
       seen.push({ url: args[at + 1]!, env: opts.env });
       if (args[at + 1] === url) {
-        // As a real clone of `url` would: origin is `url`.
-        const r = await real(program, [...args.slice(0, at + 1), bare, ...args.slice(at + 2)], opts);
+        // As a real clone of `url` would: origin is `url`. (The local bare repository stands in
+        // for the remote, so the transport restriction for `url` is left out here.)
+        const head = args.slice(0, at + 1).filter((a, i, all) => !a.startsWith("protocol.") && !(a === "-c" && all[i + 1]?.startsWith("protocol.")));
+        const r = await real(program, [...head, bare, ...args.slice(at + 2)], opts);
         if (r.code === 0) git(args.at(-1)!, "remote", "set-url", "origin", url);
         return r;
       }
@@ -280,5 +282,61 @@ test("cancel stops the clone and removes only what it made; a restart in the mid
   assert.equal(again.clones.op("op-r2")!.state, "uncertain");
   assert.match(again.clones.op("op-r2")!.error!, /may be incomplete/);
   assert.ok(fs.existsSync(path.join(h.pf.folder!, "half")), "an uncertain folder is left for the user");
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("only the repository the identity names: no local path, no other host, no other transport, nothing outside the clone", async () => {
+  const home = tmpHome("hird-mclone-");
+  const { bare } = source(home);
+  const h = harness(home, fakeRunner(new FakeGh()));
+  for (const url of [`file://${bare}`, bare, "http://10.0.0.5/acme/app.git", "ssh://attacker.example/acme/app.git", "https://github.com/acme/other.git"]) {
+    await assert.rejects(h.clones.start("tg_self/t1", { opId: `op-${url}`, identity: IDENTITY, url, name: "App", folderName: "app" }), /not the project's repository/, url);
+  }
+  // A relative folder that would leave the clone is no identity at all.
+  for (const relativeFolder of ["../..", "a/../../b", "/etc", "a\\b", ""]) {
+    await assert.rejects(h.clones.start("tg_self/t1", { opId: `op-rel-${relativeFolder}`, identity: { ...IDENTITY, relativeFolder }, url: URL_HTTPS, name: "App", folderName: "app" }), /known repository identity/, relativeFolder);
+    await assert.rejects(h.clones.check({ identity: { ...IDENTITY, relativeFolder }, folderName: "app" }), /known repository identity/);
+  }
+  assert.ok(safeRelative(".") && safeRelative("services/api"));
+  assert.equal(fs.readdirSync(h.pf.folder!).length, 0, "nothing was cloned");
+
+  // git itself is held to the URL's transport: a local repository is refused even if asked for.
+  assert.deepEqual(cloneProtocol(URL_SSH), ["-c", "protocol.allow=never", "-c", "protocol.ssh.allow=always"]);
+  assert.deepEqual(cloneProtocol(URL_HTTPS), ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always"]);
+  assert.deepEqual(cloneProtocol(`file://${bare}`), ["-c", "protocol.allow=never"]);
+  assert.deepEqual(cloneProtocol(bare), ["-c", "protocol.allow=never"]);
+  const refused = (() => {
+    try {
+      execFileSync("git", [...cloneProtocol(URL_HTTPS), "clone", "-q", "--", bare, path.join(home, "out")], { stdio: "pipe", env: { ...process.env, GIT_ALLOW_PROTOCOL: "" } });
+      return null;
+    } catch (e) {
+      return String((e as { stderr?: Buffer }).stderr ?? e);
+    }
+  })();
+  assert.match(String(refused), /transport 'file' not allowed/);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("a cancel while the clone is being checked is final: nothing is registered and the clone is removed", async () => {
+  const home = tmpHome("hird-mclone-");
+  const { bare } = source(home);
+  const gh = new FakeGh();
+  gh.loggedIn = false;
+  const seen: Array<{ url: string; env: NodeJS.ProcessEnv | undefined }> = [];
+  const h = harness(home, forgeIs(URL_SSH, bare, gh, seen), gh);
+  // The identity read after the clone waits until the test lets it go.
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let reading = false;
+  h.deps.identityOf = async (folder) => { reading = true; await gate; return identityOf(folder); };
+  await h.clones.start("tg_self/t1", { opId: "op-race", identity: IDENTITY, url: URL_SSH, name: "App", folderName: "app" });
+  await until(() => (reading ? true : null), "the clone to be checked");
+  assert.equal(h.clones.status({ opId: "op-race", cancel: true }).state, "cancelled");
+  release();
+  await h.clones.settled.get("op-race");
+  const dest = path.join(h.pf.folder!, "app");
+  await until(() => (!fs.existsSync(dest) ? true : null), "the clone removed");
+  assert.equal(h.clones.op("op-race")!.state, "cancelled", "never done after a cancel");
+  assert.deepEqual(h.registered, [], "nothing registered");
   fs.rmSync(home, { recursive: true, force: true });
 });

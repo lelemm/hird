@@ -283,8 +283,19 @@ export class CloneJobs {
     if (!job || job.thread !== thread) throw new RpcError("invalid_params", "no such clone in this thread");
     if (TERMINAL.has(job.phase)) return;
     if (!this.cancellable(job)) throw new RpcError("invalid_params", job.spawnSent ? "The worker is already being started." : "Answer the prompt to stop it.");
+    // Recorded first: the bundle's sending loop stops at its next chunk, and nothing waits on a
+    // multi-gigabyte transfer before the cancel is known (and kept across a restart).
+    if (!job.cancelRequested) {
+      job.cancelRequested = true;
+      job.text = `Stopping: cloning ${job.project} onto ${job.targetName}…`;
+      job.updatedAt = nowIso();
+      this.save();
+      this.publish(job);
+    }
     await this.busy.get(id)?.catch(() => {});
-    if (TERMINAL.has(job.phase) || !this.cancellable(job)) return;
+    if (TERMINAL.has(job.phase)) return;
+    if (this.cancelledBeforeStart(job)) return;
+    if (!this.cancellable(job)) return;
     if (job.started) {
       let reply: CloneStatusReply;
       try {
@@ -292,8 +303,6 @@ export class CloneJobs {
       } catch (e) {
         // The destination will be asked again, and told, on the next try.
         this.set(job, job.phase, `Stopping: ${job.targetName} could not be told yet (${e instanceof Error ? e.message : String(e)}).`);
-        job.cancelRequested = true;
-        this.save();
         this.publish(job);
         return;
       }
@@ -309,6 +318,19 @@ export class CloneJobs {
     this.set(job, "cancelled", `You cancelled cloning ${job.project} onto ${job.targetName}.`);
     this.publish(job);
     this.kick(id);
+  }
+
+  /**
+   * A cancel that arrived once the project was already there, before the worker's start was
+   * sent: the worker is not started. True when it settled the job.
+   */
+  private cancelledBeforeStart(job: CloneJob): boolean {
+    if (!job.cancelRequested || job.phase !== "starting" || job.spawnSent) return false;
+    const where = job.status?.folder ? ` (${job.status.folder})` : "";
+    this.set(job, "cancelled", `You cancelled before the worker started; ${job.project} had already been cloned onto ${job.targetName}${where}.`);
+    this.publish(job);
+    this.kick(job.id);
+    return true;
   }
 
   // ── Advancing ──────────────────────────────────────────────────────────────────────
@@ -512,6 +534,7 @@ export class CloneJobs {
 
   private async starting(job: CloneJob): Promise<void> {
     if (job.spawnSent) return;
+    if (this.cancelledBeforeStart(job)) return;
     const why = this.h.exhausted(job.root);
     if (why) return this.waiting(job, `this orchestration's budget is used up (${why}); the user can choose Continue.`);
     const folder = job.status?.folder;
