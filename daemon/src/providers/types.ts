@@ -272,6 +272,12 @@ export interface MeshInputMessage {
   fromParent?: boolean;
   /** A daemon notice that can start a turn. */
   wake?: boolean;
+  /**
+   * HIRD's own fixed words, sent on the recipient's own behalf: its scheduled wake or its
+   * limit-reset wake. The recipient asked for it (or its user did), so a harness that checks the
+   * sender's permission class is given the recipient's own (wake-uncertain-continues).
+   */
+  ownWake?: boolean;
 }
 
 // ── The agent mesh: how a provider offers the `hird` tools to one thread ────────────────

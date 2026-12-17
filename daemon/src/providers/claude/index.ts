@@ -2218,9 +2218,15 @@ export class ClaudeProvider implements HarnessProvider {
     const sameSender = !source.wake && input.mesh!.every((m) => m.kind === "notice" || m.from === source.from);
     const from = sameSender ? source.from : "hird";
     const name = sameSender ? source.fromLabel : "HIRD";
-    const fromMode = sameSender && typeof source.senderSkipsApprovals === "boolean"
-      ? (source.senderSkipsApprovals ? "bypass" : "prompting")
-      : undefined;
+    // A wake the thread asked for itself carries the session's own class. With none, Claude Code
+    // holds it in a session that bypasses permissions (cause `no-mode-asserted`, verified on
+    // 2.1.332) and lets it expire: the model never sees it (wake-uncertain-continues).
+    const ownWake = !sameSender && input.mesh!.every((m) => m.ownWake === true);
+    const fromMode = ownWake
+      ? ((live.reportedMode ?? live.mode) === BYPASS_MODE ? "bypass" : "prompting")
+      : sameSender && typeof source.senderSkipsApprovals === "boolean"
+        ? (source.senderSkipsApprovals ? "bypass" : "prompting")
+        : undefined;
     return {
       type: "user",
       message: { role: "user", content: `<cross-session-message from="${peerXml(from)}" from-name="${peerXml(name)}">\n${peerXml(input.text)}\n</cross-session-message>` },
