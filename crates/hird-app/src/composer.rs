@@ -2241,7 +2241,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
         if let Some(target) = &target_name {
             let row = {
                 let limited = hird_core::controls::draft_limited(&app.client.state, &d, app.now());
-                hird_core::controls::draft_row_in(&providers, target, &d, hird_core::project_defaults::draft_tier(&app.client.state, &d), &limited)
+                hird_core::controls::draft_row_in(&providers, target, &d, hird_core::project_defaults::row_tier(&app.client.state, &d), &limited)
             };
             control_row(ui, app, &row, &Target::Draft(id), actions);
         } else {

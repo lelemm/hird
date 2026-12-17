@@ -222,16 +222,27 @@ pub fn draft_mode(state: &AppState, draft: &NewThreadDraft) -> Option<ModeId> {
     draft_start_in(draft_provider(state, draft)?, &tier)?.mode
 }
 
-/// The mode a schedule saved from a draft runs in: as [`draft_mode`], except that a target's
-/// Full access default is not carried into a schedule (N37: a schedule never runs in a mode that
-/// never asks); the project's default applies instead.
+/// The default tier a schedule saved from a draft runs in: as [`draft_tier`], except that a
+/// target's Full access default is not carried into a schedule (N37: a schedule never runs in a
+/// mode that never asks); the project's default applies instead.
+pub fn schedule_tier(state: &AppState, draft: &NewThreadDraft) -> Option<ModeTier> {
+    target_tier(state, draft).filter(|t| *t != ModeTier::FullAccess).or_else(|| {
+        let project = state.projects.iter().find(|p| Some(&p.id) == draft.project.as_ref())?;
+        wanted(project.default_tier.as_ref()?)
+    })
+}
+
+/// The default tier a draft's control row shows: a schedule draft's ([`schedule_tier`]) when it
+/// is one, so the row shows the mode the schedule saves; else [`draft_tier`].
+pub fn row_tier(state: &AppState, draft: &NewThreadDraft) -> Option<ModeTier> {
+    if draft.schedule.is_some() { schedule_tier(state, draft) } else { draft_tier(state, draft) }
+}
+
+/// The mode a schedule saved from a draft runs in: the one chosen, else [`schedule_tier`]'s.
 pub fn scheduled_mode(state: &AppState, draft: &NewThreadDraft) -> Option<ModeId> {
     if draft.mode.is_some() {
         return draft.mode.clone();
     }
-    let tier = target_tier(state, draft).filter(|t| *t != ModeTier::FullAccess).or_else(|| {
-        let project = state.projects.iter().find(|p| Some(&p.id) == draft.project.as_ref())?;
-        wanted(project.default_tier.as_ref()?)
-    })?;
+    let tier = schedule_tier(state, draft)?;
     draft_start_in(draft_provider(state, draft)?, &tier)?.mode
 }

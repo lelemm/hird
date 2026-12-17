@@ -945,6 +945,11 @@ impl Inner {
                     self.ready.push_back(error(id, ErrorCode::TargetUnknown, "no such target"));
                     return;
                 };
+                // As the hub: an unknown tier is refused and nothing changes.
+                if matches!(tier, Some(attach::TargetDefaultTier::Other(_))) {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "unknown default tier"));
+                    return;
+                }
                 if let Some(tier) = tier {
                     t.default_tier = Some(tier);
                 }

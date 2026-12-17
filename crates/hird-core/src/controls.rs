@@ -599,7 +599,7 @@ pub fn draft_row_of(state: &crate::state::AppState, id: u64, now: i64) -> Option
     let d = state.new_threads.iter().find(|d| d.id == id)?;
     let target = d.target.as_ref()?;
     let providers = state.target(target).map(|t| t.providers.as_slice()).unwrap_or_default();
-    Some(draft_row_in(providers, &state.target_name(target), d, crate::project_defaults::draft_tier(state, d), &draft_limited(state, d, now)))
+    Some(draft_row_in(providers, &state.target_name(target), d, crate::project_defaults::row_tier(state, d), &draft_limited(state, d, now)))
 }
 
 #[cfg(test)]

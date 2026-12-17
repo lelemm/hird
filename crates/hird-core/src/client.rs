@@ -5932,10 +5932,12 @@ impl Client {
     /// returns whether it was sent. Full access is sent only after the user's confirmation, which
     /// the caller shows.
     pub fn set_target_default_tier(&mut self, target: &TargetId, tier: attach::TargetDefaultTier) -> bool {
-        let Some(t) = self.state.targets.iter_mut().find(|t| &t.entry.id == target && t.entry.default_tier.is_some()) else {
+        if !self.state.targets.iter().any(|t| &t.entry.id == target && t.entry.default_tier.is_some()) {
             return false;
-        };
-        t.entry.default_tier = Some(tier.clone());
+        }
+        // Not applied here: the window takes the hub's word only (the target list it sends back
+        // on success). A refused or failed save leaves this window's copy as the hub kept it, so
+        // a never-ask default can never be in force here while the hub holds another (P342).
         let params = json!({ "id": target, "defaultTier": tier });
         self.request(attach::names::TARGETS_UPDATE, params, Call::TargetChanged);
         true
