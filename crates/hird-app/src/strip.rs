@@ -309,7 +309,7 @@ fn label(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, width: f32, actions:
     let has_unseen = !s.unseen_keys.is_empty();
     if aggregate && !has_unseen { return; }
     let section_actions = crate::sidebar::strip_has_section_actions(app, s, h);
-    if !has_unseen && !section_actions && h.project.is_none() && crate::sidebar::new_thread_in_section(app, s).is_none() {
+    if !has_unseen && !section_actions && h.project.is_none() && !crate::sidebar::offers_new_thread(app, s) {
         return;
     }
     let menu = Menu::Header(format!("strip:{}", s.id));

@@ -2417,10 +2417,11 @@ fn project_menu(ui: &mut egui::Ui, app: &mut HirdApp, r: &egui::Response, d: &hi
     let id = d.id;
     let mut open = app.ui.menu == Some(Menu::Project);
     let mut new_project = None;
-    let projects = hird_core::worktrees::projects(&app.client.state, d.project.as_deref(), d.target.as_ref());
     if let Some(shown) = crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(r), &p).frame(crate::ux_side::surface_frame(&p, hird_core::design::menu::PAD)), r.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_surface("composer", |ui| {
         let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
         ui.set_width(MENU_INNER);
+        // Worked out only while the menu is open: it walks every thread once (invariant 7).
+        let projects = hird_core::worktrees::projects(&app.client.state, d.project.as_deref(), d.target.as_ref());
         let rows: Vec<_> = projects.iter().map(|x| (x.name.clone(), x.selected, Some(x.machines.clone()), true, format!("project:{}", x.id))).collect();
         if let Some(i) = menu_rows_with_projects(ui, &p, &rows, &mut scope, Some(app)) {
             if !projects[i].selected {

@@ -257,3 +257,48 @@ fn the_draft_chooses_a_machine_of_its_project() {
     let m = s.machines.iter().find(|m| m.target == local).unwrap();
     assert!(m.disabled.as_deref().is_some_and(|why| why.contains("not connected")), "{m:?}");
 }
+
+#[test]
+fn a_thread_already_in_the_project_stays_in_its_checkout_when_dropped_on_a_heading() {
+    let c = fleet();
+    let fix = threads::fix();
+    let hird = c.state.project_of(&fix).unwrap().key();
+    for grouping in [Grouping::default(), g(true, true, true)] {
+        let desktop = desktop_sections(&c.state, grouping, list(&c, grouping), None);
+        // Its project heading and its machine's heading name only the project it is in:
+        // nothing happens, whichever checkout it is in.
+        for s in desktop.iter().filter(|s| matches!(&s.kind, SectionKind::Project(k) if *k == hird)
+            || matches!(s.kind, SectionKind::Machine(_)) && identity(s) == Some(hird.as_str()))
+        {
+            assert_eq!(drop_on(&c.state, grouping, s, std::slice::from_ref(&fix)), Drop::Nothing, "{} {grouping:?}", s.id);
+        }
+    }
+    // Another machine's worktree group is not one of its checkouts: refused, in words.
+    let grouping = g(true, true, true);
+    let desktop = desktop_sections(&c.state, grouping, list(&c, grouping), None);
+    let local_api = desktop.iter().find(|s| s.kind == SectionKind::Group && identity(s) == Some(API)
+        && s.action_keys().iter().all(|k| k.target.as_str() == "local")).expect("api's worktree group on local");
+    match drop_on(&c.state, grouping, local_api, std::slice::from_ref(&fix)) {
+        Drop::Refused(why) => assert!(why.contains("on another machine"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_folded_machine_still_counts_in_its_project_heading() {
+    let c = fleet();
+    let grouping = g(true, true, true);
+    let open = desktop_sections(&c.state, grouping, list(&c, grouping), None);
+    let total = |secs: &[Section]| secs.iter().find(|s| s.kind == SectionKind::Project(API.into())).unwrap().count;
+    let all = total(&open);
+    assert!(all >= 2);
+    let unseen = |secs: &[Section]| secs.iter().find(|s| s.kind == SectionKind::Project(API.into())).unwrap().unseen_keys.clone();
+    let folded = std::collections::BTreeSet::from([hird_core::sidebar::project_machine_fold_key(API, &TargetId::new("local"))]);
+    let closed = desktop_sections(&c.state, grouping, list(&c, grouping), Some(&folded));
+    assert_eq!(total(&closed), all, "a folded machine's threads still count");
+    let keys = unseen(&closed);
+    let mut deduped = keys.clone();
+    deduped.sort();
+    deduped.dedup();
+    assert_eq!(keys.len(), deduped.len(), "no thread counted twice");
+}

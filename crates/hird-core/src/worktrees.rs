@@ -146,7 +146,10 @@ pub fn machines(state: &AppState, p: &crate::projects::Project) -> Vec<MachineCh
             disabled: machine_unavailable(state, &r.target),
         })
         .collect();
-    out.sort_by(|a, b| rank(&a.target).cmp(&rank(&b.target)).then_with(|| a.name.cmp(&b.name)));
+    out.sort_by(|a, b| rank(&a.target).cmp(&rank(&b.target)).then_with(|| a.name.cmp(&b.name)).then_with(|| b.selected.cmp(&a.selected)));
+    // One row per machine: two registrations of the project on one machine show it once
+    // (the draft's own, else the earliest).
+    out.dedup_by(|b, a| a.target == b.target);
     out
 }
 
@@ -162,12 +165,37 @@ pub struct ProjectChoice {
     pub selected: bool,
 }
 
-/// The project of a registration's latest thread activity, in seconds.
+/// Each project's latest thread activity, in seconds, and the machine it was on: one pass over
+/// the threads for every project. Worked out only when a menu or an action needs it, never on
+/// every frame (invariant 7).
+pub fn recency(state: &AppState) -> std::collections::HashMap<String, (i64, TargetId)> {
+    let mut by_id: std::collections::HashMap<&str, (i64, &TargetId)> = std::collections::HashMap::new();
+    for (k, r) in &state.threads {
+        let Some(p) = state.project_of_summary(k, &r.summary) else { continue };
+        let Some(t) = crate::time::secs(&r.summary.updated_at) else { continue };
+        let e = by_id.entry(p.id.as_str()).or_insert((t, &k.target));
+        if t > e.0 {
+            *e = (t, &k.target);
+        }
+    }
+    let mut out: std::collections::HashMap<String, (i64, TargetId)> = std::collections::HashMap::new();
+    for (id, (t, target)) in by_id {
+        let Some(p) = state.project(id) else { continue };
+        let e = out.entry(p.key()).or_insert((t, target.clone()));
+        if t > e.0 {
+            *e = (t, target.clone());
+        }
+    }
+    out
+}
+
+/// The project's latest thread activity and its machine, for one project.
 fn latest_activity(state: &AppState, key: &str) -> Option<(i64, TargetId)> {
+    let regs = state.registrations_of_key(key);
     state
         .threads
         .iter()
-        .filter(|(k, r)| state.project_of_summary(k, &r.summary).is_some_and(|p| p.key() == key))
+        .filter(|(k, r)| state.project_of_summary(k, &r.summary).is_some_and(|p| regs.iter().any(|q| q.id == p.id)))
         .filter_map(|(k, r)| crate::time::secs(&r.summary.updated_at).map(|t| (t, k.target.clone())))
         .max_by_key(|(t, _)| *t)
 }
@@ -177,10 +205,24 @@ fn latest_activity(state: &AppState, key: &str) -> Option<(i64, TargetId)> {
 /// machine of the project's latest thread; else the hub's machine when the project is there;
 /// else the first machine of its menu.
 pub fn default_registration<'a>(state: &'a AppState, key: &str, from: Option<&TargetId>) -> Option<&'a crate::projects::Project> {
+    default_registration_with(state, key, from, None)
+}
+
+/// [`default_registration`] with the projects' [`recency`] already worked out.
+fn default_registration_with<'a>(
+    state: &'a AppState,
+    key: &str,
+    from: Option<&TargetId>,
+    recency: Option<&std::collections::HashMap<String, (i64, TargetId)>>,
+) -> Option<&'a crate::projects::Project> {
     let regs = state.registrations_of_key(key);
     let on = |t: &TargetId| regs.iter().copied().find(|p| &p.target == t);
+    let latest = || match recency {
+        Some(r) => r.get(key).map(|(_, t)| t.clone()),
+        None => latest_activity(state, key).map(|(_, t)| t),
+    };
     from.and_then(on)
-        .or_else(|| latest_activity(state, key).and_then(|(_, t)| on(&t)))
+        .or_else(|| latest().and_then(|t| on(&t)))
         .or_else(|| state.targets.iter().find(|t| t.hosts_hub()).and_then(|t| on(&t.entry.id)))
         .or_else(|| {
             let first = regs.first()?;
@@ -192,6 +234,7 @@ pub fn default_registration<'a>(state: &'a AppState, key: &str, from: Option<&Ta
 /// Choosing one keeps the draft's machine (`from`) when the project is there.
 pub fn projects(state: &AppState, selected: Option<&str>, from: Option<&TargetId>) -> Vec<ProjectChoice> {
     let selected_key = selected.and_then(|id| state.project(id)).map(crate::projects::Project::key);
+    let recency = recency(state);
     let mut keys: Vec<String> = Vec::new();
     for p in &state.projects {
         let key = p.key();
@@ -207,12 +250,12 @@ pub fn projects(state: &AppState, selected: Option<&str>, from: Option<&TargetId
             let chosen = if selected_key.as_deref() == Some(key.as_str()) {
                 selected.and_then(|id| state.project(id)).unwrap_or(first)
             } else {
-                default_registration(state, &key, from).unwrap_or(first)
+                default_registration_with(state, &key, from, Some(&recency)).unwrap_or(first)
             };
             let mut names: Vec<String> = machines(state, first).into_iter().map(|m| m.name).collect();
             names.dedup();
             Some((
-                latest_activity(state, &key).map_or(i64::MIN, |(t, _)| t),
+                recency.get(&key).map_or(i64::MIN, |(t, _)| *t),
                 ProjectChoice {
                     id: chosen.id.clone(),
                     name: state.project_name(first).to_owned(),

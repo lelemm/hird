@@ -794,7 +794,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
             let target = crate::sidebar::header_retry_target(state, s);
             let retry = (!stale && h.retry).then(|| target.map(|t| action(&format!("target.retry:{t}"), "Retry", true))).flatten();
             let mut actions = Vec::new();
-            if crate::sidebar::new_thread_in_section(app, s).is_some() {
+            if crate::sidebar::offers_new_thread(app, s) {
                 actions.push(action("section.newThread", "New Thread", true));
             }
             if h.temporary {

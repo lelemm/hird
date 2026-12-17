@@ -490,13 +490,15 @@ fn machine_header(state: &AppState, target: &TargetId) -> Header {
 }
 
 fn heading(id: String, kind: SectionKind, header: Header, collapsed: bool, children: &[Section]) -> Section {
+    let holds = |c: &Section| c.kind == SectionKind::Group || matches!(c.kind, SectionKind::Machine(_)) && c.collapsed;
     Section {
         id,
         kind,
         header: Some(header),
         collapsed,
-        count: children.iter().filter(|c| c.kind == SectionKind::Group).map(|c| c.count).sum(),
-        unseen_keys: children.iter().flat_map(|c| c.unseen_keys.iter().cloned()).collect(),
+        // Its groups', and those of a folded machine under it (whose groups are not listed).
+        count: children.iter().filter(|c| holds(c)).map(|c| c.count).sum(),
+        unseen_keys: children.iter().filter(|c| holds(c)).flat_map(|c| c.unseen_keys.iter().cloned()).collect(),
         rows: Vec::new(),
         settled_rows: Vec::new(),
         discovery: None,

@@ -596,7 +596,19 @@ pub fn drop_on(state: &AppState, grouping: Grouping, section: &Section, dragged:
     let mut label = name;
     let mut worktree = None;
     let rows: Vec<&ThreadKey> = action_keys.iter().filter(|k| &k.target == machine).collect();
-    if grouping.worktree && section.kind == SectionKind::Group && p.repo.is_some() && !rows.is_empty() {
+    // A worktree group names one checkout, on its machine: another machine's cannot be one of
+    // this thread's.
+    let worktree_group = grouping.worktree && section.kind == SectionKind::Group && p.repo.is_some();
+    // (A worktree group's id carries its worktree, `|b:`; "No worktree" has none.)
+    let elsewhere = grouping.worktree && section.kind == SectionKind::Group && rows.is_empty()
+        && !action_keys.is_empty() && section.id.contains("|b:");
+    if elsewhere {
+        return Drop::Refused(format!("This worktree is on another machine; drop on {label} or its machine"));
+    }
+    // A heading (project, machine) or a group without a checkout of its own names only the
+    // project: a thread already in it stays where it is, in its own checkout.
+    let project_only = !(worktree_group && !rows.is_empty());
+    if worktree_group && !rows.is_empty() {
         let roots: BTreeSet<Option<String>> = rows.iter().map(|k| state.summary(k).and_then(checkout_of)).collect();
         if roots.len() != 1 {
             return Drop::Refused("This group holds several checkouts; drop on one of them".to_owned());
@@ -612,7 +624,11 @@ pub fn drop_on(state: &AppState, grouping: Grouping, section: &Section, dragged:
     let mut keys = Vec::new();
     let mut why = None;
     for k in dragged {
-        if crate::sidebar::section_of(state, grouping, k).as_deref() == Some(section.id.as_str()) || already(state, machine, current(state, k).as_ref(), &to) {
+        let now = current(state, k);
+        if crate::sidebar::section_of(state, grouping, k).as_deref() == Some(section.id.as_str())
+            || already(state, machine, now.as_ref(), &to)
+            || project_only && now.as_ref().is_some_and(|n| n.project == to.project)
+        {
             continue;
         }
         match blocked(state, k) {

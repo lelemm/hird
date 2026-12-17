@@ -138,6 +138,25 @@ pub(crate) fn header_retry_target<'a>(state: &'a hird_core::state::AppState, sec
     state.targets.iter().find(|t| t.entry.name.as_str() == name).map(|t| &t.entry.id)
 }
 
+/// Whether a section's menu has New Thread, without working out which machine a project's
+/// draft would start on (that walks the threads; it waits for the menu, invariant 7).
+pub(crate) fn offers_new_thread(app: &HirdApp, section: &Section) -> bool {
+    let state = &app.client.state;
+    let Some(header) = section.header.as_ref() else { return false };
+    let project_wide = |key: &str| app.ui.grouping.project && !state.registrations_of_key(key).is_empty();
+    match &section.kind {
+        SectionKind::Project(key) => header.folder.is_some() || project_wide(key),
+        SectionKind::Group => {
+            let keys = section.action_keys();
+            match keys.first() {
+                Some(first) if keys.iter().any(|k| k.target != first.target) => header.identity.as_deref().is_some_and(project_wide),
+                _ => new_thread_in_section(app, section).is_some(),
+            }
+        }
+        _ => new_thread_in_section(app, section).is_some(),
+    }
+}
+
 pub(crate) fn new_thread_in_section(app: &HirdApp, section: &Section) -> Option<Action> {
     let state = &app.client.state;
     let header = section.header.as_ref()?;
