@@ -2475,20 +2475,20 @@ impl HirdApp {
         self.pin_draft_instance_when(id, false);
     }
 
-    /// [`Self::pin_draft_instance`] when the draft is drawn: only once the hub's rate limits
-    /// are known, so a draft drawn just after attaching is not pinned to an instance whose limit
-    /// has not arrived yet.
+    /// [`Self::pin_draft_instance`] when the draft is drawn: only once the hub knows the draft
+    /// target's rate limits, so a draft drawn just after attaching, or before a target first
+    /// answers, is not pinned to an instance whose limit has not arrived yet.
     pub(crate) fn pin_shown_draft_instance(&mut self, id: u64) {
         self.pin_draft_instance_when(id, true);
     }
 
     fn pin_draft_instance_when(&mut self, id: u64, drawn: bool) {
-        if drawn && !self.client.state.rate_limits.loaded {
-            return;
-        }
         let now = self.now();
         let state = &self.client.state;
         let Some(d) = state.new_threads.iter().find(|d| d.id == id && d.instance.is_none()) else { return };
+        if drawn && !d.target.as_ref().is_some_and(|t| state.rate_limits.known.contains(t)) {
+            return;
+        }
         let Some(target) = d.target.as_ref().and_then(|t| state.target(t)) else { return };
         let Some(instance) = hird_core::controls::draft_instance(&target.providers, d, &hird_core::controls::draft_limited(state, d, now)) else { return };
         if let Some(d) = self.client.state.new_threads.iter_mut().find(|d| d.id == id) {

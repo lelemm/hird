@@ -77,6 +77,11 @@ impl RateLimitBook {
     }
 
     /// Whether a target reported anything.
+    /// Every target with a report kept.
+    pub(crate) fn targets(&self) -> BTreeSet<TargetId> {
+        self.entries.values().map(|k| k.target.clone()).collect()
+    }
+
     pub(crate) fn has_target(&self, target: &TargetId) -> bool {
         self.entries.values().any(|k| &k.target == target)
     }
@@ -129,7 +134,7 @@ impl RateLimitBook {
                 stale,
             });
         }
-        RateLimitsResult { accounts }
+        RateLimitsResult { accounts, known: Vec::new() }
     }
 }
 

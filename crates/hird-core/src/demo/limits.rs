@@ -29,5 +29,5 @@ pub(super) fn accounts(f: &Fleet) -> Value {
             ],
             "at": f.ts(-300), "targets": ["local", "devbox", "gpu-box"], "stale": false
         }
-    ]})
+    ], "known": ["local", "devbox", "gpu-box"] })
 }

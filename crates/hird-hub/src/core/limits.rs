@@ -26,6 +26,9 @@ pub(crate) struct LimitsState {
     capable: HashSet<TargetId>,
     /// When each target was last asked to refresh.
     asked: HashMap<TargetId, Instant>,
+    /// Targets that answered `provider/rateLimits` since the hub started (with or without
+    /// reports): their limits are known, even when they have none.
+    answered: HashSet<TargetId>,
 }
 
 impl LimitsState {
@@ -40,7 +43,11 @@ impl Core {
     }
 
     pub(super) fn limits_result(&self) -> Value {
-        to_value(&self.limits.book.accounts(|id| self.limits_online(id)))
+        let mut result = self.limits.book.accounts(|id| self.limits_online(id));
+        let mut known = self.limits.book.targets();
+        known.extend(self.limits.answered.iter().cloned());
+        result.known = known.into_iter().collect();
+        to_value(&result)
     }
 
     /// Tells the windows; `store`: the book changed (not only who is online).
@@ -73,8 +80,11 @@ impl Core {
     pub(super) fn limits_answered(&mut self, id: &TargetId, outcome: Result<Value, ErrorObject>) {
         let Ok(result) = outcome.and_then(|w| self.decode_typed::<ProviderRateLimits>(id, w)) else { return };
         let ProviderRateLimitsResult { instances } = result;
-        if self.limits.book.replace_target(id, instances) {
-            self.limits_changed(true);
+        let first = self.limits.answered.insert(id.clone());
+        let changed = self.limits.book.replace_target(id, instances);
+        // A first answer makes the target's limits known, even when it changed nothing.
+        if changed || first {
+            self.limits_changed(changed);
         }
     }
 
@@ -97,6 +107,7 @@ impl Core {
     pub(super) fn limits_forget(&mut self, id: &TargetId) {
         self.limits.capable.remove(id);
         self.limits.asked.remove(id);
+        self.limits.answered.remove(id);
         if self.limits.book.remove_target(id) {
             self.limits_changed(true);
         }

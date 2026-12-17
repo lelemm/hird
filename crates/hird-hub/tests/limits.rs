@@ -62,9 +62,15 @@ fn one_account_on_two_targets_is_one_entry_and_another_stays_apart() {
     assert_eq!(claude.windows[0].used_percent, 55, "the newest report wins");
     assert!(!claude.stale);
     assert_eq!(r.accounts[1].key, "codex:bbbb");
-    assert_eq!(r.accounts[1].targets, vec![b]);
+    assert_eq!(r.accounts[1].targets, vec![b.clone()]);
     // Each target was asked once, without refresh, when its providers arrived.
     assert_eq!(wsl.rate_limit_asks(), vec![false]);
+    // Both answered: their limits are known.
+    let mut known = r.known.clone();
+    known.sort();
+    let mut both = vec![a.clone(), b.clone()];
+    both.sort();
+    assert_eq!(known, both);
 
     // A rolling update reaches the window as hub/rateLimits/changed.
     c.drain();
@@ -117,4 +123,21 @@ fn refreshes_are_asked_at_most_every_five_minutes_per_target() {
     wait_until("refresh asked", || wsl.rate_limit_asks().len() == 2);
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert_eq!(wsl.rate_limit_asks(), vec![false, true]);
+}
+
+#[test]
+fn a_target_that_answers_with_no_reports_is_known_and_the_windows_are_told() {
+    let home = Home::new();
+    let quiet = FakeDaemon::new("quiet");
+    quiet.set_providers(vec![provider("pi_claude", "claude")]);
+    quiet.set_rate_limits(vec![]);
+    home.fakes.add(&quiet);
+    let hub = home.start();
+    let c = hub.client();
+    let id = c.add_target("quiet").id;
+    c.wait_status(&id, ConnectionStatus::Connected);
+    // Nothing to show, but the target answered: a draft there may take its default instance.
+    wait_until("known", || get(&c, false).known.contains(&id));
+    assert!(get(&c, false).accounts.is_empty());
+    assert!(changes(&c.drain()).iter().any(|x| x.known.contains(&id)), "hub/rateLimits/changed says so");
 }
