@@ -165,6 +165,14 @@ pub struct ListView {
     /// dialog's as usual); an edit of the field puts the cursor away.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    /// A checklist (the Tags dialog): each row's box, in `items`' order. A click or Space on
+    /// the row under the cursor ticks or unticks it (a toggle of the row's id); Enter is never
+    /// the list's but the dialog's (Save).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Vec<bool>>,
+    /// A dot of this colour (`#rrggbb`) at the end of each row, in `items`' order (a tag's).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dots: Vec<String>,
 }
 
 /// A run of prose.

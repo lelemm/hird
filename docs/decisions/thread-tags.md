@@ -19,6 +19,9 @@ tag.
   each.
 - Tags are put on from the thread menu's **Tags…** and the selection's **Tag selected (n)…**;
   made, changed and deleted in Settings → **Tags**. Rows show their tags as colour dots.
+- Both have a fuzzy **Filter** (owner, 2026-12-17). The dialog opens on it and is driven from
+  the keyboard: ↑ ↓ move, Space ticks, Enter saves. The dialog descriptor's filtered list gains a
+  checklist mode (`checks`, `dots`) for it.
 
 ## Reasoning
 

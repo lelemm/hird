@@ -565,8 +565,12 @@ private fun SettingsField(f: JsonObject, prefix: String, drafts: MutableMap<Stri
             "shortcut" -> ShortcutField(value, f["placeholder"].text, action) { values -> if (action != null) send("settings.action", mapOf("id" to action, "values" to values)) }
             else -> {
                 val secret = f["type"].text == "password"
+                // A live field (a list's filter) sends its action on every edit.
                 BasicTextField(
-                    drafts[prefix + id] ?: value, { drafts[prefix + id] = it },
+                    drafts[prefix + id] ?: value, {
+                        drafts[prefix + id] = it
+                        if (f["live"].flag() && action != null) send("settings.action", mapOf("id" to action, "values" to mapOf(id to it)))
+                    },
                     singleLine = f["type"].text != "textarea", textStyle = (if (f["type"].text == "code") type.mono else type.ui).copy(color = c.text),
                     cursorBrush = SolidColor(c.text), visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
                     // A secret is typed on a password keyboard: no suggestions, nothing learned.

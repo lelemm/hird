@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
@@ -404,6 +405,8 @@ fun ShellDialog(data: JsonObject, send: (String, Any?) -> Unit) {
                         Box(Modifier.size(20.dp).border(1.5.dp, c.muted, RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
                             if (values[fid] == true) Icon(YIcon.Check, c.text, size = 16.dp)
                         }
+                        // A tag's colour before its name (the Tags dialog).
+                        parseColor(f["color"].text)?.let { Spacer(Modifier.width(metrics.s)); Spacer(Modifier.size(metrics.s).background(it, CircleShape)) }
                         Spacer(Modifier.width(10.dp)); T(label)
                     }
                     "choice" -> {
@@ -448,7 +451,7 @@ fun ShellDialog(data: JsonObject, send: (String, Any?) -> Unit) {
             data["hint"].text?.let { Spacer(Modifier.height(metrics.s)); T(it, LocalType.current.small, c.muted) }
             Spacer(Modifier.height(metrics.l))
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(metrics.s, Alignment.End), itemVerticalAlignment = Alignment.CenterVertically) {
-                val cancel = if (id in setOf("mode", "ultrafast", "pullRequest", "project", "folderPicker", "newWorktree", "mute", "fork", "quit", "externalLink")) "Cancel" else "Close"
+                val cancel = if (id in setOf("mode", "ultrafast", "pullRequest", "project", "folderPicker", "newWorktree", "mute", "fork", "quit", "externalLink", "tags")) "Cancel" else "Close"
                 val cancelFocus = remember { FocusRequester() }
                 if (id == "externalLink") LaunchedEffect(instance) { cancelFocus.requestFocus() }
                 // A mode change across a tree of workers: Apply to all beside the default (C14).

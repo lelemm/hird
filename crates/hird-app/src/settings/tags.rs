@@ -40,9 +40,16 @@ pub(crate) fn show(ui: &mut Ui, app: &mut HirdApp) {
         editor(ui, app);
     }
     ui.add_space(space::L);
-    let list: Vec<Tag> = app.client.state.tags.clone();
-    if list.is_empty() {
+    // A fuzzy filter over names and descriptions, best match first (the Tags dialog's).
+    if !app.client.state.tags.is_empty() {
+        ui.add(egui::TextEdit::singleline(&mut app.ui.tag_filter).hint_text("Find a tag").desired_width(280.0));
+    }
+    let list: Vec<Tag> = tags::find(&app.client.state.tags, &app.ui.tag_filter).into_iter().cloned().collect();
+    if app.client.state.tags.is_empty() {
         ui.label(RichText::new("There are no tags yet.").color(p.text2));
+    } else if list.is_empty() {
+        ui.add_space(space::S);
+        ui.label(RichText::new(format!("No tag matches “{}”.", app.ui.tag_filter.trim())).color(p.text2));
     }
     for t in &list {
         ui.add_space(space::S);

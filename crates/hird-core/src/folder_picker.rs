@@ -550,6 +550,8 @@ pub fn dialog(machine: &str, v: &PickerView) -> DialogView {
         items: v.rows(),
         note: v.note.clone(),
         query: Some(FILTER.into()),
+        checks: None,
+        dots: Vec::new(),
     }));
     d.focus = Some(FILTER.into());
     d.actions = vec![Action::primary(v.primary, v.primary_label()).disabled(v.blocked.clone()), Action::cancel()];

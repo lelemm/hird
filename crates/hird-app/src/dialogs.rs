@@ -378,7 +378,8 @@ pub(crate) fn archive(ctx: &egui::Context, app: &mut HirdApp, actions: &mut Vec<
     }
 }
 
-/// The Tags dialog: a box per tag, Save (Enter), Manage tags… (Settings → Tags) or Cancel.
+/// The Tags dialog: a fuzzy filter it opens on, the tags it shows as a checklist (↑ ↓ from the
+/// filter, Space ticks, Enter saves), Manage tags… (Settings → Tags) or Cancel.
 pub(crate) fn tags(ctx: &egui::Context, app: &mut HirdApp, actions: &mut Vec<Action>) {
     let p = app.p;
     let Some(mut d) = app.ui.tags.take() else { return };
@@ -386,6 +387,7 @@ pub(crate) fn tags(ctx: &egui::Context, app: &mut HirdApp, actions: &mut Vec<Act
     for e in ux_dialog::show(ctx, &p, &d.view(&app.client.state)) {
         match e {
             Event::Toggle(id) => d.toggle(&id),
+            Event::Edit(name, text) if name == hird_core::tags::FILTER => d.query = text,
             Event::Action(a) if a == "save" => {
                 app.ui.tags = Some(d.clone());
                 actions.push(Action::SaveTags);

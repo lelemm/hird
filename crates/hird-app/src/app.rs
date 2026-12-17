@@ -209,6 +209,8 @@ pub(crate) struct UiState {
     pub tag_draft: Option<hird_core::tags::TagDraft>,
     /// Settings → Tags: the tag whose Delete asks for a second click.
     pub tag_delete: Option<String>,
+    /// Settings → Tags: the fuzzy filter over the list.
+    pub tag_filter: String,
     /// **Update now**'s confirmation, while turns would be interrupted.
     pub update_now: Option<hird_core::components::UpdateNowDialog>,
     /// The bulk Archive confirmation (D138).
@@ -475,6 +477,7 @@ impl UiState {
             tags: None,
             tag_draft: None,
             tag_delete: None,
+            tag_filter: String::new(),
             update_now: None,
             bulk_archive: None,
             move_dialog: None,

@@ -68,6 +68,7 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("tags-grouped", "tags-grouped"),
     ("tags-rows", "tags-rows"),
     ("tags-dialog", "tags-dialog"),
+    ("tags-dialog-filter", "tags-dialog-filter"),
     ("tags-settings", "tags-settings"),
     ("browser-permission", "browser-permission"),
     ("wake-active", "wake-active"),
@@ -1325,6 +1326,12 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         match id {
             "tags-grouped" => app.ui.grouping.set(hird_core::sidebar::Level::Tag, true),
             "tags-dialog" => app.ui.tags = hird_core::tags::TagsDialog::new(&app.client.state, &[threads::billing()]),
+            "tags-dialog-filter" => {
+                app.ui.tags = hird_core::tags::TagsDialog::new(&app.client.state, &[threads::billing()]).map(|mut d| {
+                    d.query = "re".into();
+                    d
+                });
+            }
             "tags-settings" => {
                 app.ui.settings = true;
                 app.ui.settings_page = Page::Tags;

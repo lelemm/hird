@@ -199,6 +199,8 @@ pub(super) fn view(app: &HirdApp) -> Value {
         }
     } else if let Some(d) = &u.archive {
         described("archive", d.view())
+    } else if let Some(d) = &u.tags && u.platform == hird_core::input::Platform::Android {
+        tags_form(app, d)
     } else if let Some(d) = &u.tags {
         described(hird_core::tags::DIALOG_ID, d.view(&app.client.state))
     } else if let Some(d) = &u.delete {
@@ -1355,9 +1357,39 @@ mod tests {
 }
 
 
-/// The Tags dialog's boxes as a client sent them (`{ <tag id>: bool }`): each one it names is set.
+/// The Tags dialog on Android: a live **Filter** field, then a box per tag it shows (fuzzy, best
+/// first; the description after the name), Save. Manage tags… is Settings → Tags there.
+fn tags_form(app: &HirdApp, d: &hird_core::tags::TagsDialog) -> Value {
+    let state = &app.client.state;
+    if state.tags.is_empty() {
+        return form(hird_core::tags::DIALOG_ID, &d.title,
+            "There are no tags yet. Make them in Settings → Tags.", "", vec![]);
+    }
+    let mut fields = vec![{
+        let mut f = field(hird_core::tags::FILTER, "Filter", &d.query);
+        f["live"] = json!(true);
+        f["placeholder"] = json!("Find a tag");
+        f
+    }];
+    let shown = d.shown(state);
+    fields.extend(shown.iter().map(|t| {
+        let label = if t.description.is_empty() { t.name.clone() } else { format!("{} — {}", t.name, t.description) };
+        json!({ "id": t.id, "label": label, "type": "check", "value": d.chosen.contains(&t.id), "color": t.color })
+    }));
+    let body = if shown.is_empty() { format!("No tag matches {}.", hird_core::dialog_view::quoted(d.query.trim())) } else { String::new() };
+    let mut out = form(hird_core::tags::DIALOG_ID, &d.title, &body, "Save", fields);
+    // The boxes keep what the user ticked while the filter changes the list.
+    out["fieldRevision"] = json!(0);
+    out
+}
+
+/// The Tags dialog's filter and boxes as a client sent them (`{ filter?, <tag id>: bool }`):
+/// the filter is kept, and each box it names is set.
 fn tags_values(app: &mut HirdApp, v: &Value) {
     let (Some(d), Some(values)) = (app.ui.tags.as_mut(), v.as_object()) else { return };
+    if let Some(q) = values.get(hird_core::tags::FILTER).and_then(Value::as_str) {
+        d.query = q.to_owned();
+    }
     for (id, on) in values {
         if let Some(on) = on.as_bool()
             && d.chosen.contains(id) != on

@@ -129,6 +129,31 @@ impl TagDraft {
     }
 }
 
+/// The tags that match `query` by the Commander's fuzzy match ([`crate::commands::fuzzy_score`]),
+/// best first: a match in the name counts double one in the description; ties keep the list's
+/// order. An empty query is the whole list, in its order.
+pub fn find<'a>(tags: &'a [Tag], query: &str) -> Vec<&'a Tag> {
+    let query = query.trim();
+    if query.is_empty() {
+        return tags.iter().collect();
+    }
+    let mut scored: Vec<(u32, usize, &Tag)> = tags.iter().enumerate()
+        .filter_map(|(i, t)| {
+            let score = (crate::commands::fuzzy_score(query, &t.name) * 2).max(crate::commands::fuzzy_score(query, &t.description));
+            (score > 0).then_some((score, i, t))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, _, t)| t).collect()
+}
+
+/// The Tags dialog's filter field.
+pub const FILTER: &str = "filter";
+/// The Tags dialog's checklist.
+pub const LIST: &str = "tags";
+/// How the Tags dialog is driven from the keyboard, under its filter.
+pub const KEYS_CAPTION: &str = "↑ ↓ move · Space ticks · Enter saves";
+
 /// How many threads wear a tag (Settings → Tags says so before deleting it).
 pub fn uses(state: &crate::state::AppState, id: &str) -> usize {
     state.view.values().filter(|v| v.tags.iter().any(|t| t == id)).count()
@@ -149,6 +174,8 @@ pub struct TagsDialog {
     pub chosen: std::collections::BTreeSet<String>,
     /// The boxes the user changed (tag ids): only these are applied.
     pub touched: std::collections::BTreeSet<String>,
+    /// The filter: fuzzy, over names and descriptions ([`find`]).
+    pub query: String,
 }
 
 /// The Tags dialog's id (`dialog.tags…` anchors).
@@ -169,7 +196,7 @@ impl TagsDialog {
             .filter(|t| keys.iter().all(|k| state.has_tag(k, &t.id)))
             .map(|t| t.id.clone())
             .collect();
-        Some(Self { keys, title, chosen, touched: Default::default() })
+        Some(Self { keys, title, chosen, touched: Default::default(), query: String::new() })
     }
 
     /// Tick or untick a tag's box.
@@ -188,24 +215,44 @@ impl TagsDialog {
         self.set(id, on);
     }
 
-    /// The dialog: a box per tag (its description as the tip), or a line saying there are
-    /// none yet; Save, Manage tags… and Cancel.
+    /// The tags the filter shows, best first ([`find`]).
+    pub fn shown<'a>(&self, state: &'a crate::state::AppState) -> Vec<&'a Tag> {
+        find(&state.tags, &self.query)
+    }
+
+    /// The dialog, opened on its filter: **Filter** (fuzzy, over names and descriptions; how
+    /// the keys work under it), then the tags it shows as a checklist with their colours —
+    /// ↑ ↓ move the cursor from the filter, Space ticks the row under it, Enter saves — or a
+    /// line saying none matches; Save, Manage tags… and Cancel. With no tags at all, a line
+    /// sending the user to Settings → Tags.
     pub fn view(&self, state: &crate::state::AppState) -> crate::dialog_view::DialogView {
-        use crate::dialog_view::{Action, Block, DialogView, DialogWidth};
+        use crate::dialog_view::{Action, Block, Control, DialogView, DialogWidth, ListView, Value};
         let mut v = DialogView::new(DIALOG_ID, self.title.clone(), DialogWidth::Confirm);
         if state.tags.is_empty() {
             v.body.push(Block::prose("There are no tags yet. Make them in Settings → Tags: each has a name, a colour and a description, and every thread can wear any of them."));
             v.actions = vec![Action::primary(MANAGE_ACTION, "Manage tags…"), Action::cancel()];
             return v;
         }
-        for t in &state.tags {
-            v.body.push(Block::Check {
-                name: t.id.clone(),
-                label: t.name.clone(),
-                checked: self.chosen.contains(&t.id),
-                tip: (!t.description.is_empty()).then(|| t.description.clone()),
-            });
-        }
+        v.body.push(Block::Group {
+            label: "Filter".into(),
+            value: Value::Controls {
+                controls: vec![Control::Field { name: FILTER.into(), value: self.query.clone(), placeholder: "Find a tag".into(), lines: 1, width: None, error: None }],
+            },
+            caption: Some(KEYS_CAPTION.into()),
+        });
+        let shown = self.shown(state);
+        let ticked = state.tags.iter().filter(|t| self.chosen.contains(&t.id)).count();
+        v.body.push(Block::List(ListView {
+            name: LIST.into(),
+            header: format!("{ticked} of {} ticked", state.tags.len()),
+            action: None,
+            items: shown.iter().map(|t| (t.id.clone(), t.name.clone())).collect(),
+            note: shown.is_empty().then(|| format!("No tag matches {}.", crate::dialog_view::quoted(self.query.trim()))),
+            query: Some(FILTER.into()),
+            checks: Some(shown.iter().map(|t| self.chosen.contains(&t.id)).collect()),
+            dots: shown.iter().map(|t| t.color.clone()).collect(),
+        }));
+        v.focus = Some(FILTER.into());
         v.actions = vec![Action::primary("save", "Save"), Action::quiet(MANAGE_ACTION, "Manage tags…"), Action::cancel()];
         v
     }
@@ -302,6 +349,37 @@ mod tests {
         let view = d.view(&s);
         assert_eq!(view.id, DIALOG_ID);
         assert!(view.actions.iter().any(|a| a.name == MANAGE_ACTION));
+    }
+
+    #[test]
+    fn the_filter_is_fuzzy_over_names_then_descriptions_best_first() {
+        let mut tags = vec![tag("a", "Blocked", "#ff0000"), tag("b", "Backlog", "#00ff00"), tag("c", "Review", "#0000ff")];
+        tags[2].description = "Ready to read the diff".into();
+        let names = |q: &str| find(&tags, q).iter().map(|t| t.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names(""), ["Blocked", "Backlog", "Review"]);
+        assert_eq!(names("bl"), ["Blocked", "Backlog"], "a run in Blocked first, letters in order in Backlog");
+        assert_eq!(names("diff"), ["Review"], "the description matches too");
+        assert!(names("zzz").is_empty());
+    }
+
+    #[test]
+    fn the_dialog_lists_what_the_filter_shows_as_a_checklist_opened_on_the_filter() {
+        use crate::dialog_view::Block;
+        let tags = [tag("a", "Bug", "#ff0000"), tag("b", "Review", "#00ff00")];
+        let s = state_with(&tags, &[("one", &["b"])]);
+        let mut d = TagsDialog::new(&s, &[crate::key::ThreadKey::new("lab", "one")]).unwrap();
+        d.query = "rev".into();
+        let view = d.view(&s);
+        assert_eq!(view.focus.as_deref(), Some(FILTER));
+        let list = view.body.iter().find_map(|b| if let Block::List(l) = b { Some(l) } else { None }).unwrap();
+        assert_eq!(list.items, [("b".to_owned(), "Review".to_owned())]);
+        assert_eq!(list.checks.as_deref(), Some(&[true][..]));
+        assert_eq!(list.dots, ["#00ff00"]);
+        assert_eq!(list.query.as_deref(), Some(FILTER));
+        d.query = "nothing".into();
+        let view = d.view(&s);
+        let list = view.body.iter().find_map(|b| if let Block::List(l) = b { Some(l) } else { None }).unwrap();
+        assert!(list.items.is_empty() && list.note.is_some());
     }
 
     #[test]

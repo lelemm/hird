@@ -273,12 +273,18 @@ tags are the `tags` of its `hub/view/*` entry), the daemon never hears of them, 
 does not touch them. A tagged thread counts as kept (`thread/keep`), so discovery caps never cut
 it.
 
+- **Finding tags:** both the dialog and Settings → Tags have a **Filter**: the Commander's fuzzy
+  match over names and descriptions (a name match counts double), best first; empty, the list's
+  own order.
 - **Making tags:** Settings → **Tags**: New tag…, Edit, Delete. Deleting a tag asks a second time,
   saying how many threads wear it; every thread loses it.
 - **Tagging threads:** the thread menu's **Tags…**, or **Tag selected (n)…** for a selection,
-  opens a dialog with a checkbox per tag (the description is its tip), **Save**, **Manage tags…**
-  and Cancel. For several threads a box starts ticked when all of them wear the tag; only the
-  boxes the user changes are applied, so other tags stay as they were on each thread.
+  opens a dialog on its Filter, with the tags it shows as a checklist (each with its colour),
+  **Save**, **Manage tags…** and Cancel. It is driven from the keyboard without leaving the
+  filter: type to narrow, ↑ ↓ move the cursor, **Space** ticks the row under it (with no cursor
+  Space types), **Enter** saves. For several threads a box starts ticked when all of them wear the
+  tag; only the boxes the user changes are applied, so other tags stay as they were on each
+  thread. On Android the filter narrows the boxes as it is typed.
 - **Seeing them:** a row shows its tags as small dots of their colours at the end of its second
   line (the names on hover; read out on Android). Grouping by tag ([below](#sidebar-grouping))
   lists a section per tag.

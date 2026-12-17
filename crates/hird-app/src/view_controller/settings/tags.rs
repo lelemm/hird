@@ -27,7 +27,17 @@ pub(super) fn view(app: &HirdApp) -> Value {
     let state = &app.client.state;
     let attached = state.hub.attached;
     let mut rows = vec![json!({ "id": "intro", "detail": crate::settings::tags::INTRO })];
-    for t in &state.tags {
+    // A fuzzy filter over names and descriptions, best match first; it narrows on every edit.
+    if !state.tags.is_empty() {
+        let mut filter = with(field("filter", "Filter", &app.ui.tag_filter, "Find a tag"), json!({ "live": true, "action": "tags.filter" }));
+        filter["value"] = json!(app.ui.tag_filter);
+        rows.push(json!({ "id": "filter", "fields": [filter] }));
+    }
+    let shown = hird_core::tags::find(&state.tags, &app.ui.tag_filter);
+    if !state.tags.is_empty() && shown.is_empty() {
+        rows.push(json!({ "id": "none", "detail": format!("No tag matches “{}”.", app.ui.tag_filter.trim()) }));
+    }
+    for t in shown {
         let used = hird_core::tags::uses(state, &t.id);
         let mut delete = args(action("tags.delete", "Delete", attached), json!({ "tag": t.id }));
         delete["confirm"] = json!({
@@ -75,6 +85,10 @@ pub(super) fn command(app: &mut HirdApp, id: &str, values: &Value) -> Result<(),
                 return Err(why);
             }
             app.client.put_tag(tag.as_deref(), &s("name"), &s("color"), &s("description"));
+            Ok(())
+        }
+        "tags.filter" => {
+            app.ui.tag_filter = s("filter");
             Ok(())
         }
         "tags.delete" => {
