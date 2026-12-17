@@ -20,6 +20,7 @@ mod project_icon_generation;
 mod retention;
 mod retention_views;
 mod ssh;
+mod tailnet_targets;
 mod telemetry;
 mod stream;
 mod target_browser;
@@ -281,6 +282,8 @@ pub(crate) enum CoreEvent {
     HostUpdate(host_update::Event),
     /// Moving the hub to another machine moved on (`hub/transfer/*`).
     Transfer(transfer::Event),
+    /// A `hub/tailnet/*` task's report ([`tailnet_targets`]).
+    Tailnet(tailnet_targets::Event),
 }
 
 /// Why the hub stopped.
@@ -478,6 +481,8 @@ enum Pending {
     RateLimits,
     /// `hubHost/*` for moving the hub ([`transfer`]).
     Transfer(transfer::Ask),
+    /// `tailnet/enroll` or `tailnet/release` ([`tailnet_targets`]).
+    Tailnet(tailnet_targets::Ask),
     Ignore,
 }
 
@@ -835,6 +840,7 @@ pub(crate) struct Core {
     starts: HashMap<TargetId, Vec<(ClientKey, RpcId)>>,
     /// SSH setup state: host keys to confirm, open install sessions.
     ssh: ssh::SshState,
+    tailnet_ops: tailnet_targets::TailnetOps,
     /// Hand-overs asked of older daemons, per target ([`Handover`]).
     handovers: HashMap<TargetId, Handover>,
     /// Rate limits of every account on every target (D161).
@@ -1011,6 +1017,7 @@ impl Core {
             pool,
             starts: HashMap::new(),
             ssh: ssh::SshState::default(),
+            tailnet_ops: tailnet_targets::TailnetOps::default(),
             handovers: HashMap::new(),
             limits: limits::LimitsState::new(loaded.rate_limits),
             exit: None,
@@ -1377,6 +1384,7 @@ impl Core {
             CoreEvent::Signal => self.exit = Some(ExitReason::Signal),
             CoreEvent::HostUpdate(event) => self.host_update_event(event),
             CoreEvent::Transfer(event) => self.transfer_event(event),
+            CoreEvent::Tailnet(event) => self.tailnet_event(event),
             CoreEvent::Tailscale(status) => {
                 if status != self.tailscale {
                     self.tailscale = status;
@@ -1780,7 +1788,7 @@ impl Core {
             return Some(Err(hub_err(ext::codes::REMOTE_NOT_ALLOWED, "The hub is stopped only from its own computer, never from a client over Tailscale.")));
         }
         if (self.installing_wsl_update() && method == attach::names::SHUTDOWN)
-            || (self.wsl_update_running() && matches!(method, attach::names::TARGETS_ADD | attach::names::TARGETS_UPDATE | attach::names::TARGETS_REMOVE | attach::names::TARGETS_ENABLE)) {
+            || (self.wsl_update_running() && matches!(method, attach::names::TARGETS_ADD | attach::names::TARGETS_UPDATE | attach::names::TARGETS_REMOVE | attach::names::TARGETS_ENABLE | attach::names::TAILNET_SWITCH | attach::names::TAILNET_ADD | attach::names::TAILNET_REMOVE)) {
             return Some(Err(hub_err(attach::host_update::codes::IN_PROGRESS, "HIRD is installing an update on this PC.")));
         }
         if method == attach::names::TRANSFER_START && self.wsl_update_running() {
@@ -1860,6 +1868,9 @@ impl Core {
                 None
             }
             attach::names::TRANSFER_START => self.transfer_start(client, id, params),
+            attach::names::TAILNET_MACHINES | attach::names::TAILNET_SWITCH | attach::names::TAILNET_ADD | attach::names::TAILNET_REMOVE => {
+                self.tailnet_request(client, id, method, params)
+            }
             attach::names::TRANSFER_CONFIRM => Some(self.transfer_confirm(params)),
             attach::names::RATE_LIMITS_GET => Some(parse(params).and_then(|p| self.limits_get(&p))),
             attach::names::TARGETS_ADD => Some(parse(params).and_then(|p| self.targets_add(p))),
@@ -3068,7 +3079,9 @@ impl Core {
             for error in [
                 stores.project_icons.reconcile(&id, &[]).err(),
                 stores.cache.remove_target(&id).err().map(|e| e.to_string()),
-                stores.drafts.view_remove_target(&id).err().map(|e| e.to_string()),
+                // The threads' view state (settled, pinned, muted) is kept by target id: the
+                // same id coming back (a hub move, a switch) finds it again (tailnet-transport
+                // defect 4).
             ].into_iter().flatten() {
                 log(format!("store: {error}"));
             }
@@ -3222,10 +3235,12 @@ impl Core {
         self.flush_batches();
         let mut transfer_asks = Vec::new();
         let mut renames = Vec::new();
+        let mut tailnet_asks = Vec::new();
         for (_, pending) in conn.pending {
             match pending {
                 Pending::ProjectName { op } => renames.push(op),
                 Pending::Transfer(ask) => transfer_asks.push(ask),
+                Pending::Tailnet(ask) => tailnet_asks.push(ask),
                 Pending::Routed { client, id: rid, method, op, read, .. } => {
                     if let Some(thread) = read && let Some(c) = self.clients.get_mut(&client) {
                         c.outbox.read_finished(&(id.clone(), thread), None);
@@ -3295,6 +3310,7 @@ impl Core {
         }
         self.uploads_on_closed(id);
         self.transfer_closed(id, &transfer_asks);
+        self.tailnet_closed(id, tailnet_asks);
         if was_ready {
             self.send_rosters();
         }
@@ -3851,6 +3867,7 @@ impl Core {
             }
             Pending::RateLimits => self.limits_answered(id, outcome),
             Pending::Transfer(ask) => self.transfer_response(id, &ask, outcome),
+            Pending::Tailnet(ask) => self.tailnet_response(id, ask, outcome),
             Pending::Deliver { message_id } => self.on_delivered(id, message_id, outcome),
             Pending::UploadBegin { handle } => self.on_upload_begun(id, &handle, outcome),
             Pending::UploadEnd { handle } => self.on_upload_ended(id, &handle, outcome),

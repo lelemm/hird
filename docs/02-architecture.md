@@ -792,6 +792,49 @@ The hub builds the connector itself (`hird_transport::tailnet::TailnetConnector`
 
 The TCP connection is the target's one connection: no child, no second channel.
 
+#### Getting a machine onto Tailscale
+
+The hub runs these steps itself, over connections it owns, through the attach methods
+`hub/tailnet/*` ([03](03-protocol.md#tailnet-enrolment)). Each carries the window's operation
+id; every step is announced with `hub/tailnet/progress`, and an answer lost with a dropped
+connection is reported as unknown, never sent again.
+
+- **Use Tailscale** (`hub/tailnet/switch`) on an SSH target that is connected and whose
+  `hirdd` has the `tailnetEnroll` feature, when Tailscale tells the hub its own node
+  (`Self.ID`):
+  1. `tailnet/enroll { opId, hub: { node, name } }` on the live SSH connection. If the machine
+     answers `listening: false`, or refuses, nothing changes and the reason (its `needs`, or
+     the error) is shown.
+  2. The target's transport becomes `{ kind: "tailnet", node, host }` under the **same id**, so
+     its threads and their view state stay. The SSH connection is closed.
+  3. If HIRD installed its key on that server, Revoke runs now, while there is no live
+     connection to the server (invariant 1). If another target still reaches that server over
+     SSH, the key is kept and the window says so. If Revoke cannot remove it (or SSH is not
+     available in this hub), the switch still goes on and the window shows the complete line to
+     remove by hand, as Revoke does; the record stays until it is gone.
+  4. The hub connects over Tailscale. The answer carries the machine's `needs` (for example
+     `linger`, with the command the user can run), which the window shows as warnings on the
+     row. HIRD runs none of them.
+- **Add machine…** (`hub/tailnet/add`) for a machine `hub/tailnet/machines` lists: an online
+  machine of the hub's own Tailscale login that no target uses yet (by name, address or node
+  id). The window first reads and confirms the host key with `hub/ssh/reach` as SSH Setup does;
+  the confirmed key goes into HIRD's `known_hosts`. Then the hub runs **one short SSH session**,
+  only while no live connection to that server exists: it signs in with Tailscale SSH or the
+  user's own `ssh` setup (`BatchMode`, never prompting), or, after the server refused that
+  (`ssh_sign_in_needed`), with the password or key file the user then gives, used once through
+  the askpass helper and wiped. That session runs stage 0 and `hirdd connect`, then `initialize`
+  and `tailnet/enroll`, and closes. HIRD generates no key, writes nothing to `authorized_keys`
+  and records no SSH key, so there is nothing to revoke. Only if the machine says `listening`
+  does the hub add a `tailnet` target (`hub/targets/add`) and connect. A machine with no SSH
+  server must join from the machine itself ([tailnet-transport](decisions/tailnet-transport.md#joining-from-the-machine-owner-2026-12-17)).
+- **Remove** (`hub/tailnet/remove`) of a `tailnet` target: when it is connected and has the
+  feature, `tailnet/release { opId, node }` first, then the target is forgotten. When it is not
+  connected (or cannot be told), it is forgotten anyway and the window says the machine still
+  lists this hub in its `~/.hird/hubs.json`.
+
+Removing any target keeps its threads' view state (settled, pinned, muted) in the drafts store
+under the target id, so the same id coming back finds it again.
+
 ### Paths
 
 A path on a target is not a path on the host. A Windows path, a WSL path, and a remote Linux

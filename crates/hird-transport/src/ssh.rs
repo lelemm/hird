@@ -226,12 +226,26 @@ pub struct SshConfig {
     pub timeouts: Stage0Timeouts,
     /// Where a server with no runtime gets one.
     pub runtime: Option<RuntimeSource>,
+    /// Sign in once with what the user typed (the short session that adds a tailnet machine):
+    /// a password or a key file, answered through `SSH_ASKPASS`. Takes the place of
+    /// [`Self::identity`]. Never used for a target's own connection.
+    pub sign_in: Option<SshSignIn>,
+}
+
+/// A one-time sign-in for [`SshConfig::sign_in`]. The secret itself is not here: it is behind
+/// the askpass helper whose environment `askpass_env` names, and lives only as long as it.
+#[derive(Clone, Debug)]
+pub struct SshSignIn {
+    /// `Some`: this key file (its passphrase asked through askpass); `None`: a password.
+    pub key_file: Option<PathBuf>,
+    /// The environment that points `ssh` at the askpass helper.
+    pub askpass_env: Vec<(OsString, OsString)>,
 }
 
 impl SshConfig {
     /// A connection to `target` with the defaults.
     pub fn new(target: SshTarget, bundle: Option<DaemonBundle>) -> Self {
-        Self { target, identity: None, shell: "sh".into(), hop: None, bundle, env: Vec::new(), timeouts: Stage0Timeouts::default(), runtime: None }
+        Self { target, identity: None, shell: "sh".into(), hop: None, bundle, env: Vec::new(), timeouts: Stage0Timeouts::default(), runtime: None, sign_in: None }
     }
 }
 
@@ -268,7 +282,11 @@ impl SshConnector {
     async fn open(&self) -> Result<Stream, ConnectError> {
         let config = &self.config;
         let what = format!("SSH server {}", config.target.label());
-        let auth = config.identity.as_deref().map_or(SshAuth::Default, SshAuth::Key);
+        let auth = match &config.sign_in {
+            Some(SshSignIn { key_file: Some(file), .. }) => SshAuth::KeyFile(file),
+            Some(SshSignIn { key_file: None, .. }) => SshAuth::Password,
+            None => config.identity.as_deref().map_or(SshAuth::Default, SshAuth::Key),
+        };
         if let Some(SshHop::Windows { exe, .. }) = &config.hop {
             let mut child = config.target.command(auth, &remote_exec(&[exe.clone(), "local-daemon".into()]))
                 .stderr(Stdio::piped()).spawn().map_err(|source| ConnectError::Spawn { what: self.describe(), source })?;
@@ -294,9 +312,13 @@ impl SshConnector {
             }
             _ => (stage0_remote_command(&config.shell, &env), STAGE0.as_bytes()),
         };
-        let child = config
-            .target
-            .command(auth, &remote)
+        let mut command = config.target.command(auth, &remote);
+        if let Some(sign_in) = &config.sign_in {
+            for (k, v) in &sign_in.askpass_env {
+                command.env(k, v);
+            }
+        }
+        let child = command
             .spawn()
             .map_err(|source| ConnectError::Spawn { what: self.describe(), source })?;
         bootstrap_child(child, input, bundle, config.runtime.as_ref(), &what, config.timeouts, explain).await

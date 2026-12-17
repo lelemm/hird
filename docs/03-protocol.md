@@ -310,6 +310,26 @@ short SSH session that adds a machine.
   (then `hubs.json` is removed too); the listener stops shortly after the answer, which may
   travel through it. An unknown node changes nothing and returns the current hubs.
 
+The window drives these through the hub, never directly (attach protocol, `hub/hello`
+`tailnetTargets`; [02](02-architecture.md#getting-a-machine-onto-tailscale)):
+
+- `hub/tailnet/machines {}` → `{ hub?: { node, name }, tailnet: { machines[{ name, host, os,
+  tailscaleSsh, node }], unavailable? } }`: the hub's own node, and the machines of its login no
+  target uses yet.
+- `hub/tailnet/switch { opId, id }` → `{ switched, target, needs, key? }`: **Use Tailscale** on a
+  connected SSH target. `key` is `none`, `revoked`, `kept { reason }` or
+  `removeByHand { line, reason }`.
+- `hub/tailnet/add { opId, name, node, host, port?, user?, fingerprint, password?, keyFile?,
+  passphrase? }` → `{ target, needs }`: **Add machine…** through one short SSH session. Error
+  `ssh_sign_in_needed`: sign in with a password or key file and call it again (a new `opId`).
+- `hub/tailnet/remove { opId, id }` → `{ released?, note? }`.
+- `hub/tailnet/progress { opId, step, text }`, hub → windows, as each step begins.
+
+Errors: `tailnet_unavailable` (not connected, not an SSH target, the hub's node unknown),
+`tailnet_not_enrolled` (the machine's HIRD refused or is too old), and the `hub/ssh/*` codes for
+the add session. `DaemonSummary.tailnetEnroll` tells the window which targets can be offered
+**Use Tailscale**.
+
 ### Terminal
 
 A target advertising `terminal` accepts `terminal/shells`, `open`, `attach`, `resize`,

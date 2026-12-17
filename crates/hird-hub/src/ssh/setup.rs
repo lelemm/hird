@@ -62,7 +62,7 @@ fn tail(stderr: &[u8]) -> String {
 
 /// An `ssh` failure in plain words: host-key trouble and refusals are explained, and anything
 /// that means the server was never reached is marked unreachable.
-fn classify(stderr: &[u8], refused: &str) -> Fail {
+pub(crate) fn classify(stderr: &[u8], refused: &str) -> Fail {
     let said = tail(stderr);
     let full = String::from_utf8_lossy(stderr);
     if full.contains("Permission denied") || full.contains("Too many authentication failures") {

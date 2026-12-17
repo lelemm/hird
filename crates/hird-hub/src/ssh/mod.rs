@@ -21,6 +21,7 @@
 
 pub mod askpass;
 pub(crate) mod setup;
+pub(crate) mod add;
 
 use std::collections::HashMap;
 use std::ffi::OsString;

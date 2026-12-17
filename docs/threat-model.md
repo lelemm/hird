@@ -244,6 +244,26 @@ A change that breaks one is a finding unless the same change adds a decision tha
   16 KiB. It reads at most 16 KiB of answer, within 15 s, before anything else, and a refusal
   fails the attempt with the listener's sentence; nothing is retried outside the supervisor's
   backoff.
+- **Use Tailscale, Add machine and tailnet Remove (`hub/tailnet/*`).** Window → hub methods
+  over the local attach (and from a same-login Tailscale client, as every target method is).
+  They act only on targets and machines the hub already knows: a switch only on a connected SSH
+  target whose `hirdd` has `tailnetEnroll`, a remove only on a `tailnet` target, an add only
+  after the user confirmed the host key the hub read with `hub/ssh/reach`. Each carries an
+  operation id and is never re-sent; a dropped answer is reported as unknown.
+  - **The add session** is one SSH session to a machine of the hub's own login, while no live
+    connection to it exists (invariant 1). It signs in with Tailscale SSH or the user's own
+    `ssh` setup (`BatchMode`, so it never prompts), or once with a password or key file through
+    the askpass helper, which is wiped when the sign-in ends. Over it the hub runs stage 0 (which
+    may install the runtime and `hirdd`, exactly as an SSH target's first connection does),
+    `hirdd connect`, `initialize` and `tailnet/enroll` — nothing else — and closes it. It can
+    therefore do on the machine what any SSH target's connection can, for the length of the
+    session. **Nothing of it is persisted on the hub**: no key is generated, no line is written
+    to `authorized_keys`, no SSH record is made; only the confirmed host key goes into HIRD's
+    own `known_hosts`, as for SSH Setup. On the machine, `tailnet/enroll` writes this hub's node
+    id into `~/.hird/hubs.json` and installs the user service, as the decision says.
+  - **The switch** runs `tailnet/enroll` over the target's existing connection, then Revoke of
+    HIRD's own key (only that line) once that connection is closed. If Revoke fails, the record
+    and the key stay and the user is shown the line, as with Revoke.
 - The hub listens on TCP only when `tailscaleAttach` is on, only on
   the addresses `tailscale status` reports for this host — never `0.0.0.0`, `::`, or a LAN
   address — and only after `tailscale whois` names the **same login** (case-insensitive). A
