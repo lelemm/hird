@@ -1740,15 +1740,33 @@ quiet samples (about 60 seconds). Missing metrics
 are not zero. Non-Linux equivalents remain to be implemented.
 
 The Linux target daemon samples without an attached host. When it has active
-HIRD-controlled threads and an available provider advertises Full access, it
+or measurably heavy HIRD-controlled threads and an available provider advertises Full access, it
 fences one coordinator launch durably before sending it to that provider. An
 uncertain launch is not retried, even after restart, until a new pressure
 episode. The coordinator has its own root thread, with no parent delegation.
-The detector writes one HIRD-authored notice per eligible active local thread,
+The detector writes one HIRD-authored notice per eligible active or heavy local thread,
 including the coordinator address, into the mesh and transcript. It attempts
 steering or the provider's native mid-turn delivery; if neither is possible,
 the notice is visible immediately and stays queued for the next supported
 boundary instead of silently stopping the turn.
+
+Whether a thread has a turn running is not evidence of cost: a harness's
+background job (a build started with `run_in_background`, say) keeps running
+after the turn ends, while HIRD shows the thread idle. So while any PSI reading
+is above its high level, and during an incident, the daemon also reads
+`/proc/*/stat` every sample and attributes CPU time and resident memory over the
+interval to threads ([resource-pressure-attribution](decisions/resource-pressure-attribution.md),
+Proposed). A process descending from a harness process that serves one
+conversation (`processRoots`, today Claude Code) belongs to that thread. Other
+processes, including those of shared harness servers, are matched by working
+folder to the most specific thread folder, never the home folder; a folder
+shared by more than three threads is reported as unclear. A thread with at
+least half a core or 1 GiB attributed joins the notified threads even when
+idle; its notice states the measured load and job. The coordinator's prompt
+lists the measured threads, the total and the unattributed remainder, so load
+is called "outside HIRD" only when it is. Job names are the outermost non-shell
+command below the harness, truncated and with likely credentials redacted. One
+scan of about 1,500 processes takes about 60 ms and runs only under pressure.
 
 The coordinator asks what work is in progress, identifies costly workloads,
 and introduces their threads to one another to negotiate resource-intensive

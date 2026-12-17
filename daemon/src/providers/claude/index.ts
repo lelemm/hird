@@ -632,6 +632,10 @@ export class ClaudeProvider implements HarnessProvider {
     });
   }
 
+  processRoots(): { thread: NativeId; pid: number }[] {
+    return [...this.live.values()].flatMap((l) => l.pid !== null && !l.ended ? [{ thread: l.native, pid: l.pid }] : []);
+  }
+
   /** Native ids of the threads that have a live query now, least recently used first. */
   liveThreads(): NativeId[] {
     return [...this.live.values()].sort((a, b) => a.lastUsed - b.lastUsed).map((l) => l.native);

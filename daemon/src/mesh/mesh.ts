@@ -78,6 +78,8 @@ import { answersByQuestion, ASK_USER_QUESTIONS, parseQuestions } from "./user-qu
 import { ProjectIconExports } from "./project-icons.js";
 import { identityBlock, type IdentityParent, PROJECT_ICON_FEATURE_QUERY, AGENT_CALL_FEATURE_QUERY, TOOLS, MESH_HARNESS_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
 import type { PressureSample, Resource } from "../session/resource-pressure.js";
+import os from "node:os";
+import { ProcessLoadSampler, type LoadReport, type ThreadLoad } from "../session/process-load.js";
 
 // Longer than the hub’s live read deadline, shorter than the MCP bridge deadline.
 const HUB_READ_TIMEOUT_MS = 20_000;
@@ -715,6 +717,7 @@ export class Mesh implements CoreMeshHooks {
   schedules: Schedules | null = null;
 
   private resourceIncident: string | undefined;
+  private readonly processLoad = new ProcessLoadSampler();
 
   setResourceIncident(id: string | undefined): void {
     this.resourceIncident = id;
@@ -733,9 +736,48 @@ export class Mesh implements CoreMeshHooks {
       && !rt.committedRecord.archived && !this.core.retentionFencesThread(rt.id);
   }
 
+  /** Measured load that makes an idle thread a participant: its background jobs outlive its turn. */
+  private static heavy(load: ThreadLoad | undefined): boolean {
+    return !!load && (load.cpu >= 50 || load.rssBytes >= 1024 ** 3);
+  }
+
   private pressureRecipients(): ThreadRuntime[] {
+    const load = new Map(this.processLoad.latest()?.threads.map(t => [t.threadId, t]));
     return this.core.allThreads().filter(rt => this.resourceCandidate(rt)
-      && ["running", "waiting", "needsAttention"].includes(this.core.summaryOf(rt).state));
+      && (["running", "waiting", "needsAttention"].includes(this.core.summaryOf(rt).state) || Mesh.heavy(load.get(rt.id))));
+  }
+
+  /** Sample which threads' processes carry the load (process-load.ts). Linux only. */
+  async observeProcessLoad(): Promise<LoadReport | undefined> {
+    if (process.platform !== "linux") return undefined;
+    return this.processLoad.sample(() => ({
+      roots: this.core.harnessProcessRoots(),
+      folders: this.core.allThreads().filter(rt => this.resourceCandidate(rt)).map(rt => ({ threadId: rt.id, cwd: rt.record.cwd })),
+      self: process.pid,
+      home: os.homedir(),
+    }));
+  }
+
+  resetProcessLoad(): void { this.processLoad.reset(); }
+
+  private static describeLoad(load: ThreadLoad): string {
+    const cores = load.cpu >= 100 ? `about ${(load.cpu / 100).toFixed(1)} cores` : `about ${load.cpu}% of a core`;
+    const memory = load.rssBytes >= 256 * 1024 ** 2 ? `, ${(load.rssBytes / 1024 ** 3).toFixed(1)} GiB resident` : "";
+    const how = load.how === "process" ? "processes it started" : "processes running in its folder";
+    return `${cores}${memory} from ${how}${load.jobs.length ? `: ${load.jobs.join("; ")}` : ""}`;
+  }
+
+  private loadLines(): string[] {
+    const report = this.processLoad.latest();
+    if (!report) return ["HIRD has no per-thread load measurement for this incident."];
+    const lines = [`CPU measured by HIRD over the last few seconds (100% = one core; ${os.availableParallelism()} cores): total ${report.totalCpu}%, not attributable to any HIRD thread ${report.unattributedCpu}%.`];
+    const listed = report.threads.filter(t => Mesh.heavy(t)).slice(0, 20);
+    if (listed.length) {
+      lines.push("Measured per thread (a thread can be idle in HIRD while background jobs it started keep running; folder matches are only likely):");
+      for (const t of listed) lines.push(`- ${this.addressOf(t.threadId)}: ${Mesh.describeLoad(t)}`);
+    }
+    for (const f of report.crowdedFolders) lines.push(`- ${f.cpu}% CPU runs in ${f.folder}, used by ${f.threads} threads (owner unclear).`);
+    return lines;
   }
 
   private resourceNoticeId(coordinator: ThreadRuntime, recipient: ThreadRuntime): string {
@@ -762,6 +804,7 @@ export class Mesh implements CoreMeshHooks {
       "Identify the costly jobs, introduce the matching peers to each other by their exact HIRD addresses, and have them agree directly on non-overlapping time windows. Use send_message with delivery: now to reach them mid-turn.",
       "Hardware pressure can come from outside HIRD. Give outside work priority, reserve only spare capacity, and do not manipulate or stop unrelated OS workloads. Ask HIRD threads to lower concurrency, pause a heavy job safely, or wait for their slot.",
       "Only as a last resort, while pressure persists and after asking that thread to cooperate, use stop_thread on a single local HIRD thread with a reason. Do not use shell/process kills; do not take over, bypass prompts, change unrelated settings or spawn more agents.",
+      ...this.loadLines(),
       "Summarize your agreements and finish once coordination is arranged. Use these addresses for initial discovery (other affected threads may contact you):",
       ...recipients.slice(0, 100).map(rt => `- ${this.addressOf(rt.id)}`),
     ].join("\n");
@@ -783,12 +826,13 @@ export class Mesh implements CoreMeshHooks {
     if (!coordinator) return;
     const from = this.addressOf(coordinator.id);
     const recipients = this.pressureRecipients().filter(rt => !this.store.get(this.resourceNoticeId(coordinator, rt)));
+    const load = new Map(this.processLoad.latest()?.threads.map(t => [t.threadId, t]));
     for (let offset = 0; offset < recipients.length; offset += 4) {
       if (this.stopping.signal.aborted || this.resourceIncident !== id) return;
       const outcomes = await Promise.allSettled(recipients.slice(offset, offset + 4).map(async rt => {
         if (!this.resourceCandidate(rt)) return;
         await this.send({ id: this.resourceNoticeId(coordinator, rt), from, fromRt: coordinator, to: this.addressOf(rt.id),
-          kind: "notice", text: `This machine is under sustained ${resources.join(", ")} pressure. Resource coordinator ${from} is organizing use of the remaining hardware capacity. Tell it briefly what you are working on, any costly commands and their approximate durations. Coordinate directly with peers it names; do not start avoidable heavy jobs until a slot is agreed.`,
+          kind: "notice", text: `This machine is under sustained ${resources.join(", ")} pressure. Resource coordinator ${from} is organizing use of the remaining hardware capacity. ${Mesh.heavy(load.get(rt.id)) ? ` HIRD measured ${Mesh.describeLoad(load.get(rt.id)!)}; check whether that is yours, including background jobs from earlier turns.` : ""} Tell it briefly what you are working on, any costly commands and their approximate durations. Coordinate directly with peers it names; do not start avoidable heavy jobs until a slot is agreed.`,
           now: true, sentItem: true, senderSkipsApprovals: false });
         this.background(this.tryNow(rt), "delivering a resource-pressure notice");
       }));

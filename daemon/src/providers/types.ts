@@ -504,6 +504,9 @@ export interface SideChatSession {
 }
 
 export interface HarnessProvider {
+  /** Live harness processes that each serve one conversation, for resource-pressure
+   *  attribution. A provider whose server is shared by many conversations leaves this out. */
+  processRoots?(): { thread: NativeId; pid: number }[];
   /** A bounded native page or a description of a whole-session read for the indexer process. */
   readHistoryForIndex?(thread: NativeId, view: "summary" | "full", cursor: string | null, fallback: number):
     Promise<import("../search/records.js").HistoryPage | import("../search/records.js").SessionRead>;

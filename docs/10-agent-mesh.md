@@ -1564,7 +1564,9 @@ harness-owned workflows (P447) does not introduce this runner or MCP method.
 ## Resource-pressure incidents
 
 On a Linux target, `hirdd` can start one [resource coordinator](02-architecture.md#resource-pressure-and-persistence-latency)
-in an advertised Full access mode during a sustained incident. It is not the
+in an advertised Full access mode during a sustained incident. Threads that
+are running, and idle threads whose processes HIRD measures as carrying load,
+are notified. It is not the
 parent of the other threads. HIRD sends and journals an attributed notice
 containing its address; the coordinator can contact notified local peers and
 they can reply. The coordinator can ask them to coordinate directly, but new

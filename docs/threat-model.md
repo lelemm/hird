@@ -636,6 +636,16 @@ confirmed.
     Codex's own prompt with HIRD's confirmation; `--from-cli` (which pins a package) is never
     passed.
 
+### Resource-pressure attribution (Proposed, [resource-pressure-attribution](decisions/resource-pressure-attribution.md))
+
+Under resource pressure `hirdd` reads `/proc` for every process of its user (it cannot read other
+users' command lines or folders) and puts the command lines of the heaviest jobs attributed to
+HIRD threads into the resource coordinator's prompt and into notices to those threads. That text
+reaches their model providers. Only processes below a thread's harness process or running in a
+thread's own folder are named; command lines are cut to 120 characters, and a value after a
+secret-looking flag or `-H`, a secret-looking `name=value`, and URL user info are redacted.
+Attribution never stops, signals or changes a process; it only decides whom HIRD asks.
+
 ### Compatibility code (invariant 5)
 
 - Nothing outside the dialect module reads a protocol version. A dialect step that adapts an

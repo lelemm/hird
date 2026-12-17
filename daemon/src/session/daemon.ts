@@ -442,6 +442,8 @@ export class Daemon implements FrozenCoreHost {
         setIncident: id => this.mesh.setResourceIncident(id),
         prepare: (id, resources, sample) => this.mesh.prepareResourceCoordinator(id, resources, sample),
         notify: (id, resources) => this.mesh.notifyResourcePressure(id, resources),
+        observeLoad: () => this.mesh.observeProcessLoad(),
+        resetLoad: () => this.mesh.resetProcessLoad(),
         log: line => this.log(line),
       });
     }
