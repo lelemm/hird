@@ -52,6 +52,8 @@ impl Tailnet for Fake {
             name: name.into(),
             dns_name: Some(format!("{name}.tail0.ts.net")),
             addresses: vec![IpAddr::V4(Ipv4Addr::new(100, 64, 0, ip))],
+            os: "linux".into(),
+            online: true,
         };
         let mut nodes = vec![node(HUB, "hub", 1)];
         if !self.box_elsewhere {

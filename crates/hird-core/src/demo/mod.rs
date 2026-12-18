@@ -333,6 +333,7 @@ impl DemoHub {
             finish_notice: Some(true),
             tailnet_machines: None,
             tailnet_targets: None,
+            tailnet_migrate: None,
             message_source: None,
             latest_family_retention: None,
             compression: None,

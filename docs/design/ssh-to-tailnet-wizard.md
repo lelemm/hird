@@ -1,7 +1,14 @@
 # Move to Tailscale: a wizard from SSH to the tailnet transport
 
-- **Status:** Proposal (design only, nothing built). The owner answered every open question on
-  2026-12-18 (see the end). Builds on
+- **Status:** Being built. The owner answered every open question on 2026-12-18 (see the end).
+  **Built (part 2a):** the read-only check: `tailnet/probe` on the daemon (feature
+  `tailnetProbe`, item 1) and `hub/tailnet/plan` on the hub with `hub/hello` `tailnetMigrate`
+  (items 2 and 14 without the card), including the node-per-machine decision of
+  *Tailscale on Windows and in the distro* (the choice is `choices` on the plan). Not built yet:
+  the move (`hub/tailnet/migrate`), the run record, Back to SSH, the reroute of distros, the
+  reverse bridge, and every window and phone page. Known limit of the plan: a PC side that already serves this hub is
+  recognised by its node (a distro's probe) or by its Tailscale HostName being the PC's name; one
+  renamed on Tailscale is not, since the hub records no PC on a tailnet target. Builds on
   [tailnet-transport](../decisions/tailnet-transport.md) and
   [tailnet-hub-secret](../decisions/tailnet-hub-secret.md), and on what #164 and #171 built
   (`crates/hird-hub/src/core/tailnet_targets.rs`, `daemon/src/tailnet/`, the window's
@@ -705,8 +712,8 @@ docs.
 
 | # | What | Where | Size |
 | --- | --- | --- | --- |
-| 1 | **`tailnet/probe {}`** (daemon, feature `tailnetProbe`), read-only. Returns `{ tailscale: { state, node?, host?, login?, userId?, tagged }, service: { kind: systemd \| launchd \| windows \| none, linger?: on \| off \| unknown }, port47381: free \| ours \| other \| windows (test bind on the would-be addresses), hubs: [{ node, name }] (no secrets), wsl?: { distro, user, networkingMode, pcName?, ownNode?: { state, node?, login? } }, hirdKeyLine?: present \| absent \| unknown (for a line the hub names) }`. Reuses `selfStatus` and the service code in `daemon/src/tailnet/service.ts`. | `daemon/src/tailnet/`, `hird-protocol` | M |
-| 2 | **`hub/tailnet/plan {}`**: probes every connected SSH target in parallel (read-only, each on its own connection), adds the hub's checks (own node, same login, peer online, one user per machine by node, capabilities, `via`), groups by machine and returns rows with state, reason and fix. Also feeds the card. | `core/tailnet_targets.rs` (new `tailnet_migrate.rs`) | M |
+| 1 | **Built (2a).** **`tailnet/probe {}`** (daemon, feature `tailnetProbe`), read-only. Returns `{ tailscale: { state, node?, host?, login?, userId?, tagged }, service: { kind: systemd \| launchd \| windows \| none, linger?: on \| off \| unknown }, port47381: free \| ours \| other \| windows (test bind on the would-be addresses), hubs: [{ node, name }] (no secrets), wsl?: { distro, user, networkingMode, pcName?, ownNode?: { state, node?, login? } }, hirdKeyLine?: present \| absent \| unknown (for a line the hub names) }`. As built, the shape is in [03](../03-protocol.md#tailnet-enrolment): `port { state, holder? }`, `key`, `user` and `hostname` at the top, `wsl.interop` and `wsl.tailscaledAtBoot`; inside WSL `tailscale` is the distro's own node. | `daemon/src/tailnet/probe.ts`, `hird-protocol` | M |
+| 2 | **Built (2a)**, without the card. **`hub/tailnet/plan {}`**: probes every connected SSH target in parallel (read-only, each on its own connection), adds the hub's checks (own node, same login, peer online, one user per machine by node, capabilities, `via`), groups by machine and returns rows with state, reason and fix. Also feeds the card. | `core/tailnet_plan.rs` | M |
 | 3 | **`hub/tailnet/migrate { opId, targets[], removeKey, waitIdle }`** with `hub/tailnet/migration` notifications (per target: step, state, text), `hub/tailnet/migration/get {}` for a client that attaches mid-run, and `…/stop {}` (stop after the current machine). Drives the existing switch per machine, sequentially, with the pause after a first failure. | hub core, `attach` types | L |
 | 4 | **Run record on disk** (`<data>/tailnet/migration.json`): written before each step and after each answer; on start, a step under way becomes *Not known*. | hub | M |
 | 5 | **New switch order:** keep secret, switch, close, connect, **verify** (first `initialize` on the tailnet connection, 60 s), then key removal. Today Revoke runs before connecting; the single **Use Tailscale…** should use the same order. | `tailnet_switch_now` and `tailnet_switched` | M |
@@ -719,7 +726,7 @@ docs.
 | 11 | **Wizard in the view controller** (`hird-core`/`hird-app`): state machine over plan, migrate and migration notifications; never blocks the UI thread, all calls async, repaint only on notifications. | `crates/hird-core` | L |
 | 12 | **egui pages** (five steps, the card, Back to SSH, Remove key on rows). | egui renderer | M |
 | 13 | **Android: the read-only run page**, the run card and the end-of-run notification (the phone only follows, owner 2026-12-18). | `android/` | S–M |
-| 14 | **`hub/hello` flag `tailnetMigrate`** so older hubs keep only **Use Tailscale…**; the card's dismissal in `ui_state`. | protocol, hub | S |
+| 14 | **Flag built (2a); the card's dismissal not yet.** **`hub/hello` flag `tailnetMigrate`** so older hubs keep only **Use Tailscale…**; the card's dismissal in `ui_state`. | protocol, hub | S |
 | 15 | **Docs:** decision file, 07-ui (Settings → Targets), 03-protocol (methods above), 02-architecture (*Getting a machine onto Tailscale*), threat model (`tailnet/probe`, `sshKey/remove`, `migration.json`), 14-android. | docs | S |
 
 Rough total: about three to four weeks of work, in this order: 7 and 5 (they fix the single

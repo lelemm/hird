@@ -283,6 +283,21 @@ A change that breaks one is a finding unless the same change adds a decision tha
     removal failed or was cut short), the server's record names the tailnet target. A later
     Revoke then sends `sshKey/remove` over that target's live connection, or refuses when it is
     not connected. It never signs in over SSH beside the tailnet connection (invariant 1).
+  - **`tailnet/probe { key? }`** (`daemon/src/tailnet/probe.ts`, feature `tailnetProbe`) is a new
+    read-only remote command a hub can send any target whose `hirdd` advertises it, over the
+    target's existing connection (the **Move to Tailscale** check, `hub/tailnet/plan`). It writes
+    nothing and starts no service; it never turns linger on. It runs read-only programs:
+    `tailscale status --json` (in WSL only the distro's own CLI pinned to its own socket, never
+    `tailscale.exe`), `systemctl --user show-environment`, `loginctl show-user`, `systemctl
+    is-enabled tailscaled`, `wslinfo --networking-mode`, `hostname.exe` through WSL interop, and
+    `ss -Hltnp` for port 47381. Its one side effect is a **test bind** of TCP 47381 on the
+    machine's own Tailscale addresses (`Self.TailscaleIPs`, never a wildcard), closed as soon as
+    it succeeds; it accepts nothing on it. It skips the bind while HIRD's listener runs. It
+    returns `hubs.json`'s hub nodes and names, never their secrets, and, when the hub names a
+    public key blob, whether that blob is in `authorized_keys` (yes or no, never the file). What
+    it reveals (Tailscale login and node, user name, PC name, which programs hold the port) a hub
+    could already read through stage 0, so it grants a hub nothing new. The plan changes
+    nothing on the hub either: no setting, secret or record.
   - **`<data>/tailnet/ops.json`** records each tailnet operation under way (kind, target, name,
     step, time) and those the hub's stop cut short, user-only, with no secret. It only lets the
     window say what may have happened; nothing in it is ever sent again.

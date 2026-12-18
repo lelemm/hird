@@ -186,3 +186,166 @@ pub struct HubTailnetProgress {
     /// What is being done, in words for the user.
     pub text: String,
 }
+
+// ── hub/tailnet/plan: the read-only check of Move to Tailscale ───────────────────────────────
+// (docs/design/ssh-to-tailnet-wizard.md, Step 1). The hub probes every connected SSH target over
+// its live connection (`tailnet/probe`), adds its own checks, and groups the targets by machine.
+// Nothing is written anywhere.
+
+/// The side of a PC with WSL that serves this hub as the machine's one tailnet node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum HubTailnetNodeSide {
+    /// Windows' own Tailscale.
+    Windows,
+    /// A WSL distro's own Tailscale.
+    Distro { distro: String },
+}
+
+/// The user's choice of node side for one machine (a PC whose Windows and distro are both
+/// signed in to the hub's login).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetNodeChoice {
+    /// [`HubTailnetPlanMachine::key`].
+    pub machine: String,
+    pub side: HubTailnetNodeSide,
+}
+
+/// `hub/tailnet/plan` params.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetPlanParams {
+    /// Node sides the user chose; a machine with both sides signed in uses Windows otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<HubTailnetNodeChoice>,
+}
+
+/// How a row reads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HubTailnetPlanState {
+    /// Can move now; ticked by default.
+    Ready,
+    /// Can move once the fixes are done.
+    NeedsFix,
+    /// Cannot move; `fixes` says why. It stays on SSH.
+    CannotMove,
+    /// Not connected, so not checked.
+    Offline,
+    /// A WSL distro (or Windows) that moves through its machine's node, after it.
+    Through,
+    /// One of several users of the same machine: only one can use Tailscale.
+    ChooseOne,
+}
+
+/// What the target is, for the row's plain words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HubTailnetPlanKind {
+    /// A machine with Tailscale on it (Linux, macOS, Windows): `{ node }`.
+    Host,
+    /// A WSL distro reached through its PC's Windows node: `{ node: PC, wsl }`.
+    DistroThroughPc,
+    /// A WSL distro with its own Tailscale node: `{ node: distro }`.
+    DistroOwnNode,
+    /// Windows behind its distro's node: `{ node: distro, windows }`.
+    WindowsThroughDistro,
+    /// Not known yet (not checked).
+    Unknown,
+}
+
+/// Something the user can do on a row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HubTailnetPlanAction {
+    /// `hub/targets/updateDaemon` (**Update now**).
+    UpdateDaemon,
+    /// Probe again (**Check again**).
+    CheckAgain,
+    /// Connect the target first (**Retry**).
+    Connect,
+}
+
+/// A reason or fix on a row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetPlanFix {
+    /// A sentence for the user.
+    pub text: String,
+    /// A command the user runs (with **Copy**). HIRD never runs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// A web page (the Tailscale download).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<HubTailnetPlanAction>,
+}
+
+/// One SSH target in the plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetPlanRow {
+    pub id: TargetId,
+    pub name: String,
+    pub kind: HubTailnetPlanKind,
+    pub state: HubTailnetPlanState,
+    /// Why it is not Ready, and what to do (empty when Ready).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixes: Vec<HubTailnetPlanFix>,
+    /// Said on the row whatever the state (Windows sign-in, macOS not checked, another hub).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    /// For `through`: the name of the machine side it moves behind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<String>,
+    /// The user the target signs in as, for "Choose one".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+}
+
+/// One machine: its targets, and the node that would serve this hub for all of them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetPlanMachine {
+    /// Stable within a plan: `node:<id>`, `pc:<name>` or `host:<ssh host>`.
+    pub key: String,
+    /// The machine's name, for the group heading.
+    pub name: String,
+    /// `linux`, `macos`, `windows`, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    /// The tailnet node that would serve this hub (`Self.ID`), when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// The machine's MagicDNS name, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// For a PC with WSL: the side that is the node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<HubTailnetNodeSide>,
+    /// For a PC whose Windows and a distro are both signed in: the sides the user may choose
+    /// between, Windows first (recommended).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sides: Vec<HubTailnetNodeSide>,
+    pub rows: Vec<HubTailnetPlanRow>,
+}
+
+/// `hub/tailnet/plan` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetPlanResult {
+    /// The hub's own node; absent when Tailscale cannot say (then `unavailable` says why).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<TailnetHub>,
+    /// The hub's Tailscale login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
+    /// The whole wizard is unavailable: why, with the fix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<HubTailnetPlanFix>,
+    /// Every SSH target, grouped by machine.
+    #[serde(default)]
+    pub machines: Vec<HubTailnetPlanMachine>,
+}

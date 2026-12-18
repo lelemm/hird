@@ -58,6 +58,8 @@ pub(crate) enum Ask {
     Undo,
     /// `sshKey/remove` of a switch, over the new Tailscale connection.
     KeyRemove(OpId),
+    /// `tailnet/probe` of a plan (`hub/tailnet/plan`).
+    Probe(u64),
     /// `sshKey/remove` of a later Revoke (`hub/ssh/revoke`) of a switched server's key, over its
     /// tailnet target's connection.
     Revoke { client: ClientKey, id: RpcId, ident: Ident },
@@ -82,6 +84,10 @@ pub(crate) enum Event {
     VerifyTimeout { op: OpId },
     /// The add session ended.
     Added { op: OpId, outcome: Result<TailnetEnrollResult, Fail> },
+    /// The hub's own node and its login's machines, for a plan.
+    PlanTailnet { plan: u64, hub: Result<TailnetHub, String>, own: Result<OwnNodes, String> },
+    /// A plan's wait for its targets is over.
+    PlanTimeout { plan: u64 },
 }
 
 #[derive(Debug)]
@@ -189,6 +195,10 @@ impl Core {
             attach::names::TAILNET_SWITCH => parse::<HubTailnetSwitchParams>(params).and_then(|p| self.tailnet_switch(client, id, &p)),
             attach::names::TAILNET_ADD => parse::<HubTailnetAddParams>(params).and_then(|p| self.tailnet_add(client, id, p)),
             attach::names::TAILNET_REMOVE => parse::<HubTailnetRemoveParams>(params).and_then(|p| self.tailnet_remove(client, id, &p)),
+            attach::names::TAILNET_PLAN => parse::<attach::HubTailnetPlanParams>(params).map(|p| {
+                self.tailnet_plan(client, id, p);
+                None
+            }),
             attach::names::TAILNET_DISMISS => parse::<HubTailnetDismissParams>(params).map(|p| {
                 self.tailnet_ops.log.dismiss(&p.op_id);
                 Some(serde_json::json!({}))
@@ -428,6 +438,7 @@ impl Core {
                 }
             }
             Ask::Undo => {}
+            Ask::Probe(plan) => self.tailnet_plan_probed(target, plan, outcome),
             Ask::KeyRemove(op) => self.tailnet_on_key_removed(target, &op, outcome),
             Ask::Revoke { client, id, ident } => {
                 let name = self.targets.get(target).map(|t| t.def.name.as_str().to_owned()).unwrap_or_default();
@@ -941,6 +952,8 @@ impl Core {
             Event::SwitchCheck { op, target, enrolled, own } => self.tailnet_on_switch_check(op, target, enrolled, own),
             Event::VerifyTimeout { op } => self.tailnet_on_verify_timeout(&op),
             Event::Added { op, outcome } => self.tailnet_on_added(&op, outcome),
+            Event::PlanTailnet { plan, hub, own } => self.tailnet_plan_tailnet(plan, hub, own),
+            Event::PlanTimeout { plan } => self.tailnet_plan_timeout(plan),
         }
     }
 

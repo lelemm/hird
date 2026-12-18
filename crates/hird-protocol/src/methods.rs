@@ -296,6 +296,9 @@ catalogue! {
         /// a switch to Tailscale has connected), and HIRD's record of it.
         SshKeyRemove = "sshKey/remove" as SSH_KEY_REMOVE:
             t::SshKeyRemoveParams => t::SshKeyRemoveResult, HostToDaemon, request Control, response Control, op;
+        /// What moving this target to Tailscale would need, read only: nothing is written.
+        TailnetProbe = "tailnet/probe" as TAILNET_PROBE:
+            t::TailnetProbeParams => t::TailnetProbeResult, HostToDaemon, request Control, response Control;
 
         // ── Providers ──────────────────────────────────────────────────────────────────
         /// All provider instances on the target, each with a full descriptor.

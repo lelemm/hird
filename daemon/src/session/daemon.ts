@@ -44,6 +44,7 @@ import { ResourceCoordinator } from "./resource-coordinator.js";
 import { Schedules, type ScheduleClock } from "./schedules.js";
 import { TailnetService, defaultServiceDeps, type ServiceDeps } from "../tailnet/service.js";
 import { defaultSshKeyDeps, removeSshKey, type SshKeyDeps } from "../tailnet/ssh-key.js";
+import { defaultProbeDeps, probe, type ProbeDeps } from "../tailnet/probe.js";
 import { METHODS } from "../protocol/generated/constants.js";
 import { RpcError } from "../protocol/rpc.js";
 
@@ -103,6 +104,8 @@ export interface DaemonConfig {
   tailnet?: Partial<ServiceDeps>;
   /** sshKey/remove: tests point it at a temporary `authorized_keys`. */
   sshKeys?: Partial<SshKeyDeps>;
+  /** Tests: what `tailnet/probe` reads. */
+  tailnetProbe?: Partial<ProbeDeps>;
   /** Schedules (P627): tests inject the clock. */
   schedules?: { clock?: ScheduleClock };
 }
@@ -463,6 +466,18 @@ export class Daemon implements FrozenCoreHost {
       this.extraMethods.set(METHODS.SSH_KEY_REMOVE, (client, p) => {
         if (!client.view.features.allows("sshKeyRemove")) throw new RpcError("capability_missing", "sshKey/remove was not negotiated");
         return this.core.ops.run(METHODS.SSH_KEY_REMOVE, p.opId, async () => removeSshKey(sshKeys, typeof p.key === "string" ? p.key : "", typeof p.id === "string" ? p.id : ""));
+      });
+      // The read-only check of Move to Tailscale: writes nothing (owner decision 11).
+      const probeDeps: ProbeDeps = {
+        ...defaultProbeDeps({
+          home: tailnet.d.home, env: tailnet.d.env, platform: tailnet.d.platform, inWsl: tailnet.d.inWsl, user: tailnet.d.user,
+          tailscale: tailnet.d.tailscale, run: tailnet.d.run, listening: () => tailnet.listeningNow(),
+        }),
+        ...config.tailnetProbe,
+      };
+      this.extraMethods.set(METHODS.TAILNET_PROBE, (client, p) => {
+        if (!client.view.features.allows("tailnetProbe")) throw new RpcError("capability_missing", "tailnet/probe was not negotiated");
+        return probe(probeDeps, p as never);
       });
       // A service definition left pointing at a removed runtime or build is mended; a running
       // listener is never restarted.
