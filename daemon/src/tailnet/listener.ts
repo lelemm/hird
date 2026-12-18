@@ -6,13 +6,18 @@
 // 30 s. Each connection is named by `tailscale whois` before a byte is read from it, and only a
 // node of this machine's own login that carries no tags is heard. The hub's identity comes from
 // whois, never from the client. `~/.hird/hubs.json` then says whether that hub owns this target
-// (ownership between the user's own hubs, not a security check). The hub sends one header line
-// naming the target on this machine, gets one reply line, and the connection becomes the stream
-// of one child: stage 0 (`sh -c 'eval "$(dd …)"'`), `wsl.exe … --exec sh -c …` for a WSL distro
+// (ownership between the user's own hubs). Then both ends prove they hold the secret the hub
+// generated for this target at enrolment (docs/decisions/tailnet-hub-secret.md): the listener
+// answers the header with a challenge (its nonce and proof), the hub answers with its proof, and
+// only then is anything started. The whois check names a machine; the secret names the hub's
+// HIRD on it, and this listener as HIRD's. The hub sends one header line naming the target on
+// this machine, the proofs are exchanged, the hub gets one reply line, and the connection becomes
+// the stream of one child: stage 0 (`sh -c 'eval "$(dd …)"'`), `wsl.exe … --exec sh -c …` for a WSL distro
 // of a Windows PC, or this installation's own `hirdd connect` for the Windows host. One
 // connection is one child; nothing else is opened (invariant 1).
 
 import { spawn as nodeSpawn } from "node:child_process";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
@@ -36,12 +41,14 @@ const MAX_CHILD_STDERR = 16 * 1024;
 /** How long an error reply waits for the hub to close before the socket is destroyed. */
 const ERROR_LINGER_MS = 5_000;
 
-export type ErrorCode = "notOwner" | "notSetUp" | "badRequest" | "unavailable";
+export type ErrorCode = "notOwner" | "notSetUp" | "noSecret" | "badProof" | "badRequest" | "unavailable";
 export type TargetSpec = "host" | { wsl: { distro: string; user: string | null } };
 export interface Header {
   target: TargetSpec;
   env: Array<[string, string]>;
   stage0Bytes: number;
+  /** The hub's nonce (`N_h`), 64 hex digits. */
+  nonce: string;
 }
 
 /** Runs the `tailscale` CLI with these arguments (status, whois). */
@@ -85,8 +92,9 @@ export interface ListenerConfig {
 // ---------------------------------------------------------------------------------------------
 // Pure parts
 
-/** `Self.TailscaleIPs` and the machine's own login from `tailscale status --json`. */
-export function parseStatus(stdout: string): { ips: string[]; login: string } | undefined {
+/** `Self.TailscaleIPs`, the machine's own login and its stable node id (`Self.ID`, the `T` of
+ *  the proof) from `tailscale status --json`. */
+export function parseStatus(stdout: string): { ips: string[]; login: string; node: string } | undefined {
   let d: unknown;
   try { d = JSON.parse(stdout); } catch { return undefined; }
   if (!isObject(d) || !isObject(d.Self)) return undefined;
@@ -96,8 +104,9 @@ export function parseStatus(stdout: string): { ips: string[]; login: string } | 
   const users = isObject(d.User) ? d.User : {};
   const user = (typeof uid === "number" || typeof uid === "string") ? users[String(uid)] : undefined;
   const login = isObject(user) && typeof user.LoginName === "string" ? user.LoginName : "";
-  if (ips.length === 0 || !login) return undefined;
-  return { ips, login };
+  const node = typeof d.Self.ID === "string" ? d.Self.ID : "";
+  if (ips.length === 0 || !login || !node) return undefined;
+  return { ips, login, node };
 }
 
 /** The peer named by `tailscale whois --json`. */
@@ -161,7 +170,35 @@ export function parseHeader(line: string): Header | string {
   }
   const n = d.stage0Bytes;
   if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > MAX_STAGE0) return "stage0Bytes is not an integer from 1 to 65536";
-  return { target, env, stage0Bytes: n };
+  if (typeof d.nonce !== "string" || !HEX64.test(d.nonce)) return "the connection header has no nonce (is HIRD on the hub up to date?)";
+  return { target, env, stage0Bytes: n, nonce: d.nonce };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The proof (docs/decisions/tailnet-hub-secret.md)
+
+const HEX64 = /^[0-9a-fA-F]{64}$/;
+/** A secret as `hubs.json` keeps it: 64 lowercase hex digits (32 bytes). */
+export const SECRET_HEX = /^[0-9a-f]{64}$/;
+
+function hmacHex(secretHex: string, message: string): string {
+  return createHmac("sha256", Buffer.from(secretHex, "hex")).update(message, "utf8").digest("hex");
+}
+
+/** The listener's proof: `HMAC("hird-tailnet listener\n"+H+"\n"+T+"\n"+N_h+"\n"+N_l)`, hex. */
+export function listenerProof(secretHex: string, hub: string, target: string, hubNonce: string, listenerNonce: string): string {
+  return hmacHex(secretHex, `hird-tailnet listener\n${hub}\n${target}\n${hubNonce}\n${listenerNonce}`);
+}
+
+/** The hub's proof: `HMAC("hird-tailnet hub\n"+H+"\n"+T+"\n"+N_l+"\n"+N_h)`, hex. */
+export function hubProof(secretHex: string, hub: string, target: string, hubNonce: string, listenerNonce: string): string {
+  return hmacHex(secretHex, `hird-tailnet hub\n${hub}\n${target}\n${listenerNonce}\n${hubNonce}`);
+}
+
+/** Whether `given` (hex) is the `expected` proof (hex), compared in constant time. */
+export function proofMatches(expected: string, given: unknown): boolean {
+  if (typeof given !== "string" || !HEX64.test(given)) return false;
+  return timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(given, "hex"));
 }
 
 /** The program stage 0 runs as: it reads exactly `n` bytes of the stream and evaluates them. */
@@ -195,7 +232,9 @@ export function plan(header: Header, cfg: Pick<ListenerConfig, "platform" | "sel
 // ---------------------------------------------------------------------------------------------
 // hubs.json
 
-export interface HubEntry { node: string; name: string }
+/** A hub this machine serves. `secret` (64 lowercase hex) is the one the hub generated at
+ *  enrolment; an entry without one cannot connect (`noSecret`). It is never logged or shown. */
+export interface HubEntry { node: string; name: string; secret?: string }
 
 export function hubsPath(home: string): string {
   return path.join(home, "hubs.json");
@@ -211,10 +250,14 @@ export function readHubs(home: string): HubEntry[] | undefined {
   const d: unknown = JSON.parse(text);
   if (!isObject(d) || !Array.isArray(d.hubs)) throw new Error("hubs.json has no hubs list");
   return d.hubs.flatMap((h): HubEntry[] => isObject(h) && typeof h.node === "string" && h.node
-    ? [{ node: h.node, name: typeof h.name === "string" && h.name ? h.name : h.node }] : []);
+    ? [{
+      node: h.node,
+      name: typeof h.name === "string" && h.name ? h.name : h.node,
+      ...(typeof h.secret === "string" && SECRET_HEX.test(h.secret) ? { secret: h.secret } : {}),
+    }] : []);
 }
 
-/** Writes hubs.json user-only (`0600` in a `0700` directory), atomically. */
+/** Writes hubs.json user-only (`0600` in a `0700` directory), atomically, secrets included. */
 export function writeHubs(home: string, hubs: HubEntry[]): void {
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") fs.chmodSync(home, 0o700);
@@ -231,6 +274,7 @@ export function writeHubs(home: string, hubs: HubEntry[]): void {
 export class TailnetListener {
   private readonly servers = new Map<string, net.Server>();
   private selfLogin = "";
+  private selfNode = "";
   private pending = 0;
   private timer: NodeJS.Timeout | undefined;
   private backoff = BACKOFF_MIN_MS;
@@ -289,6 +333,7 @@ export class TailnetListener {
       // they are rechecked as soon as Tailscale answers again.
     } else {
       this.selfLogin = status.login;
+      this.selfNode = status.node;
       const want = new Set(status.ips);
       for (const [ip, server] of this.servers) {
         if (!want.has(ip)) {
@@ -374,7 +419,9 @@ export class TailnetListener {
       sock.destroy();
       return;
     }
-    const read = await readHeaderLine(sock, this.cfg.headerTimeoutMs ?? HEADER_TIMEOUT_MS);
+    // One deadline covers the header and the hub's proof.
+    const deadline = Date.now() + (this.cfg.headerTimeoutMs ?? HEADER_TIMEOUT_MS);
+    const read = await readHeaderLine(sock, deadline - Date.now());
     if (sock.destroyed) return;
     if ("error" in read) {
       this.reply(sock, { code: "badRequest", message: read.error }, release);
@@ -391,15 +438,34 @@ export class TailnetListener {
       this.reply(sock, { code: "notSetUp", message: `${machine} is not set up for a HIRD hub over the tailnet. Add it from the hub.` }, release);
       return;
     }
-    if (!hubs.some(h => h.node === peer.node)) {
+    const entry = hubs.find(h => h.node === peer.node);
+    if (!entry) {
       const names = hubs.map(h => h.name);
       const owners = names.length ? names.join(", ") : "no hub";
       this.reply(sock, { code: "notOwner", message: `${machine} belongs to ${owners}, not to ${peer.name || peer.node}.`, hubs: names }, release);
       return;
     }
+    if (!entry.secret) {
+      this.reply(sock, { code: "noSecret", message: `${machine} has no secret for ${peer.name || peer.node}. Use Use Tailscale or Add machine on the hub again.` }, release);
+      return;
+    }
     const header = parseHeader(read.line);
     if (typeof header === "string") {
       this.reply(sock, { code: "badRequest", message: header }, release);
+      return;
+    }
+    // The proof: this listener's first, then the hub's, within the header's deadline.
+    const listenerNonce = randomBytes(32).toString("hex");
+    const proof = listenerProof(entry.secret, peer.node, this.selfNode, header.nonce, listenerNonce);
+    sock.write(JSON.stringify({ challenge: { nonce: listenerNonce, proof } }) + "\n");
+    const answer = await readHeaderLine(sock, deadline - Date.now(), read.rest);
+    if (sock.destroyed) return;
+    let given: unknown;
+    if (!("error" in answer)) {
+      try { const d: unknown = JSON.parse(answer.line); given = isObject(d) ? d.proof : undefined; } catch { given = undefined; }
+    }
+    if ("error" in answer || !proofMatches(hubProof(entry.secret, peer.node, this.selfNode, header.nonce, listenerNonce), given)) {
+      this.reply(sock, { code: "badProof", message: `${peer.name || peer.node} could not prove it is the hub this machine was set up for.` }, release);
       return;
     }
     const p = plan(header, this.cfg);
@@ -426,7 +492,7 @@ export class TailnetListener {
     release();
     const target = header.target === "host" ? "host" : `WSL ${header.target.wsl.distro}`;
     this.cfg.log(`hirdd listen: ${peer.name || peer.node} connected (${target})`);
-    this.bridge(sock, child, read.rest, `${peer.name || peer.node} ${target}`);
+    this.bridge(sock, child, answer.rest, `${peer.name || peer.node} ${target}`);
   }
 
   private reply(sock: net.Socket, error: { code: ErrorCode; message: string; hubs?: string[] }, release: () => void): void {
@@ -471,12 +537,16 @@ export class TailnetListener {
   }
 }
 
-/** Reads one `\n`-terminated line of at most `MAX_HEADER_BYTES`; keeps what follows it. */
-export function readHeaderLine(sock: net.Socket, timeoutMs: number): Promise<{ line: string; rest: Buffer } | { error: string }> {
+/** Reads one `\n`-terminated line of at most `MAX_HEADER_BYTES`, starting with the bytes already
+ *  read (`initial`); keeps what follows it. */
+export function readHeaderLine(sock: net.Socket, timeoutMs: number, initial: Buffer = Buffer.alloc(0)): Promise<{ line: string; rest: Buffer } | { error: string }> {
   return new Promise(resolve => {
     const chunks: Buffer[] = [];
     let size = 0;
+    let done = false;
     const finish = (r: { line: string; rest: Buffer } | { error: string }) => {
+      if (done) return;
+      done = true;
       clearTimeout(timer);
       sock.off("data", onData);
       sock.off("end", onEnd);
@@ -498,7 +568,9 @@ export function readHeaderLine(sock: net.Socket, timeoutMs: number): Promise<{ l
       if (size > MAX_HEADER_BYTES) finish({ error: `the connection header is longer than ${MAX_HEADER_BYTES} bytes` });
     };
     const onEnd = () => finish({ error: "the connection ended before its header" });
-    const timer = setTimeout(() => finish({ error: "no connection header in time" }), timeoutMs);
+    const timer = setTimeout(() => finish({ error: "no connection header in time" }), Math.max(0, timeoutMs));
+    if (initial.length) onData(initial);
+    if (done) return;
     sock.on("data", onData);
     sock.once("end", onEnd);
     sock.once("close", onEnd);

@@ -694,6 +694,14 @@ pub(crate) fn rewrite_settings(settings: &Settings, dest: &TargetId, destination
     (out, files)
 }
 
+/// The hub's tailnet secrets, when it has any: a move carries them as it carries HIRD's own SSH
+/// keys (docs/decisions/tailnet-hub-secret.md: interim, until the move wizard enrols the new hub
+/// on each target with a fresh secret). User-only on both ends.
+pub(crate) fn tailnet_secret_file(data_dir: &Path) -> Option<MovedFile> {
+    let store = crate::tailnet_secrets::SecretStore::new(data_dir);
+    store.path().is_file().then(|| MovedFile { path: store.path().to_owned(), name: format!("data/{}", crate::tailnet_secrets::FILE) })
+}
+
 /// Copy a SQLite store, including committed WAL content, without writing to the source.
 pub fn snapshot_file(src: &Path, dest: &Path) -> Result<(), String> {
     use rusqlite::OpenFlags;
@@ -773,6 +781,17 @@ mod tests {
         let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
         let slug = ident.slug();
         assert_eq!(names, [format!("data/ssh/keys/{slug}/id_ed25519.pub"), format!("data/ssh/keys/{slug}/id_ed25519"), "data/ssh/known_hosts".into()]);
+    }
+
+    #[test]
+    fn a_move_carries_the_tailnet_secrets_only_when_there_are_some() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(tailnet_secret_file(dir.path()).is_none());
+        let store = crate::tailnet_secrets::SecretStore::new(dir.path());
+        store.put(&TargetId::new("box"), "nBox", &hird_transport::tailnet::TailnetSecret::from_bytes([9; 32])).unwrap();
+        let file = tailnet_secret_file(dir.path()).expect("the secrets go");
+        assert_eq!(file.name, "data/tailnet/secrets.json");
+        assert_eq!(file.path, store.path());
     }
 
     #[test]

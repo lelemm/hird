@@ -342,6 +342,7 @@ test("only the armed connection's close promotes files, preserves backups and st
   assert.equal((await put(client, opId, "bin/hird", exe)).params.message, undefined);
   assert.equal((await put(client, opId, "data/ssh/keys/me@server_22-222/id_ed25519", Buffer.from("key"))).params.message, undefined);
   assert.equal((await put(client, opId, "data/ssh/known_hosts", Buffer.from("host key"))).params.message, undefined);
+  assert.equal((await put(client, opId, "data/tailnet/secrets.json", Buffer.from("{}"))).params.message, undefined);
   const retention = Buffer.from("new retention coordinator data");
   assert.equal((await put(client, opId, "data/housekeeping.sqlite", retention)).params.message, undefined);
   fs.writeFileSync(path.join(data, "housekeeping.sqlite"), "old retention");
@@ -366,6 +367,8 @@ test("only the armed connection's close promotes files, preserves backups and st
   assert.deepEqual(fs.readFileSync(path.join(settings, "hub.json")), config);
   assert.equal(fs.readFileSync(path.join(data, "ssh", "keys", "me@server_22-222", "id_ed25519"), "utf8"), "key");
   assert.equal(fs.readFileSync(path.join(data, "ssh", "known_hosts"), "utf8"), "host key");
+  assert.equal(fs.readFileSync(path.join(data, "tailnet", "secrets.json"), "utf8"), "{}");
+  assert.equal(fs.statSync(path.join(data, "tailnet", "secrets.json")).mode & 0o777, 0o600, "user-only, as on the old hub");
   assert.equal(fs.readFileSync(path.join(data, "transfer-start", "replaced", "config", "hub.json"), "utf8"), "old");
   assert.equal(fs.readFileSync(path.join(data, "transfer-start", "replaced", "data", "moved.json"), "utf8"), "old tombstone");
   assert.equal(fs.existsSync(path.join(data, "moved.json")), false);

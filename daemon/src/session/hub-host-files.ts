@@ -15,7 +15,9 @@ const DATABASES = ["data/cache.sqlite", "data/relay.sqlite", "data/drafts.sqlite
 const FILE_COMPONENT = "(?!\\.{1,2}(?:/|$))[A-Za-z0-9._@-]{1,255}";
 const KEY_FILE = new RegExp(`^data/(?:keys/${FILE_COMPONENT}|ssh/keys/${FILE_COMPONENT}/id_ed25519(?:\\.pub)?)(?![\\s\\S])`);
 const JUMP_PIN = /^data\/ssh\/keys\/jump-[0-9a-f]{64}\/known_hosts(?![\s\S])/;
-const FIXED_FILES = [HUB_BINARY, HUB_CONFIG, ...DATABASES, "data/ssh/known_hosts"];
+// `data/tailnet/secrets.json`: the hub's tailnet secrets, carried by a move until the move wizard
+// enrols the new hub afresh (docs/decisions/tailnet-hub-secret.md, interim).
+const FIXED_FILES = [HUB_BINARY, HUB_CONFIG, ...DATABASES, "data/ssh/known_hosts", "data/tailnet/secrets.json"];
 
 export function validateTransferId(opId: string): void {
   if (typeof opId !== "string" || !opId || opId.length > 128 || /[^A-Za-z0-9_-]/.test(opId)) {

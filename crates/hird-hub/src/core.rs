@@ -2726,8 +2726,15 @@ impl Core {
             }
             // Tailnet targets: the hub's own connector, which asks its Tailscale where the
             // machine is on every attempt.
+            // Its secret is read here, never kept in settings or shown.
             (attach::TargetTransport::Tailnet(n), _) => match &self.cfg.tailnet_targets {
-                Some(defaults) => Ok(defaults.connector(n, self.cfg.tailnet.clone())),
+                Some(defaults) => {
+                    let secret = crate::tailnet_secrets::SecretStore::new(&self.cfg.paths.data_dir).get(id, &n.node).unwrap_or_else(|e| {
+                        log(format!("tailnet target {id}: {e}"));
+                        None
+                    });
+                    Ok(defaults.connector(n, secret, self.cfg.tailnet.clone()))
+                }
                 None => self.cfg.connectors.connector(&t.def),
             },
             _ => self.cfg.connectors.connector(&t.def),

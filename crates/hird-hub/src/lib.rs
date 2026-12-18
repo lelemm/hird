@@ -59,6 +59,7 @@ pub mod naming;
 pub mod settings;
 pub mod ssh;
 pub mod tailnet;
+pub mod tailnet_secrets;
 pub mod transfer;
 mod transfer_routes;
 mod worker;

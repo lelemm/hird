@@ -2,20 +2,28 @@
 //! each answer the listener can give, an answer that never comes or is too long, and, on Unix
 //! with a Node.js 22+, stage 0 run exactly as the listener runs it (`sh -c 'eval "$(dd …)"'
 //! hird-stage0 'K=V'…`, no shell in between) with the stream after the hand-over checked byte
-//! for byte.
+//! for byte. Every fake listener runs the proof of docs/decisions/tailnet-hub-secret.md first.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hird_transport::bootstrap::{DaemonBundle, STAGE0};
-use hird_transport::tailnet::{MAX_LINE, TAILNET_PORT};
+use hird_transport::tailnet::{IMPOSTOR, MAX_LINE, NO_SECRET, TAILNET_PORT, TailnetSecret};
 use hird_transport::{BoxFuture, ConnectCtx, ConnectError, Connector, NodeResolver, TailnetConfig, TailnetConnector, TailnetTarget};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 const ECHO_DAEMON: &[u8] = b"if (process.argv[2] !== 'connect') process.exit(3);\nprocess.stdin.pipe(process.stdout);\n";
+
+/// The hub's and the target's stable node ids.
+const HUB: &str = "nHub11CNTRL";
+const NODE: &str = "nBox11CNTRL";
+
+fn secret() -> TailnetSecret {
+    TailnetSecret::from_bytes([42; 32])
+}
 
 struct Fixed(Result<Vec<IpAddr>, String>);
 
@@ -24,25 +32,66 @@ impl NodeResolver for Fixed {
         let out = self.0.clone();
         Box::pin(async move { out })
     }
+
+    fn hub_node(&self) -> BoxFuture<'static, Result<String, String>> {
+        Box::pin(async { Ok(HUB.to_owned()) })
+    }
 }
 
 fn config(port: u16, target: TailnetTarget, addresses: Vec<IpAddr>) -> TailnetConfig {
-    let mut c = TailnetConfig::new("box.example.ts.net", target, Arc::new(Fixed(Ok(addresses))), Some(DaemonBundle::new("0.0.9", ECHO_DAEMON.to_vec())));
+    let mut c = TailnetConfig::new("box.example.ts.net", target, NODE, Some(secret()), Arc::new(Fixed(Ok(addresses))), Some(DaemonBundle::new("0.0.9", ECHO_DAEMON.to_vec())));
     c.port = port;
     c
 }
 
 const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
-/// A listener that reads the header, keeps it, and lets `answer` handle the connection.
-async fn listener<F, Fut>(answer: F) -> (u16, Arc<Mutex<Option<Value>>>)
+async fn write_json(s: &mut BufReader<TcpStream>, v: &Value) {
+    let mut line = serde_json::to_vec(v).unwrap();
+    line.push(b'\n');
+    s.get_mut().write_all(&line).await.unwrap();
+}
+
+/// How the fake listener runs the proof.
+#[derive(Clone)]
+struct Prover {
+    /// The secret it holds.
+    secret: TailnetSecret,
+    /// Its own node id (`T`).
+    node: &'static str,
+    /// `N_l`.
+    nonce: String,
+    /// A fixed listener proof to send instead of its own (a replay).
+    replay: Option<String>,
+}
+
+impl Default for Prover {
+    fn default() -> Self {
+        Self { secret: secret(), node: NODE, nonce: "cd".repeat(32), replay: None }
+    }
+}
+
+/// What the fake listener saw of one connection.
+#[derive(Clone, Debug, Default)]
+struct Seen {
+    header: Option<Value>,
+    /// Whatever line the hub sent after the challenge (its proof).
+    proof: Option<String>,
+    /// Whether that proof checked out.
+    proof_ok: bool,
+}
+
+/// A listener that reads the header, runs the proof as `prover` says, and hands a connection
+/// whose proof checked out to `answer`. A wrong hub proof gets `badProof`, as `hirdd listen`
+/// answers.
+async fn proving_listener<F, Fut>(prover: Prover, answer: F) -> (u16, Arc<Mutex<Seen>>)
 where
     F: FnOnce(BufReader<TcpStream>, Value) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send,
 {
     let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = l.local_addr().unwrap().port();
-    let seen = Arc::new(Mutex::new(None));
+    let seen = Arc::new(Mutex::new(Seen::default()));
     let keep = seen.clone();
     tokio::spawn(async move {
         let (s, _) = l.accept().await.unwrap();
@@ -51,20 +100,144 @@ where
         s.read_line(&mut line).await.unwrap();
         assert!(line.ends_with('\n') && line.len() <= MAX_LINE, "one line of at most 16 KiB");
         let header: Value = serde_json::from_str(&line).unwrap();
-        *keep.lock().unwrap() = Some(header.clone());
+        keep.lock().unwrap().header = Some(header.clone());
+        let hub_nonce = header["nonce"].as_str().unwrap().to_owned();
+        let proof = prover.replay.clone().unwrap_or_else(|| prover.secret.listener_proof(HUB, prover.node, &hub_nonce, &prover.nonce));
+        write_json(&mut s, &json!({ "challenge": { "nonce": prover.nonce, "proof": proof } })).await;
+        let mut line = String::new();
+        let _ = tokio::time::timeout(Duration::from_secs(2), s.read_line(&mut line)).await;
+        if line.is_empty() {
+            return;
+        }
+        let proof: Value = serde_json::from_str(&line).unwrap_or_default();
+        let ok = prover.secret.verify_hub_proof(proof["proof"].as_str().unwrap_or_default(), HUB, prover.node, &hub_nonce, &prover.nonce);
+        {
+            let mut seen = keep.lock().unwrap();
+            seen.proof = Some(line);
+            seen.proof_ok = ok;
+        }
+        if !ok {
+            write_json(&mut s, &json!({ "error": { "code": "badProof", "message": "The hub's proof is wrong." } })).await;
+            return;
+        }
         answer(s, header).await;
     });
     (port, seen)
 }
 
+/// [`proving_listener`] with the right secret.
+async fn listener<F, Fut>(answer: F) -> (u16, Arc<Mutex<Seen>>)
+where
+    F: FnOnce(BufReader<TcpStream>, Value) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send,
+{
+    proving_listener(Prover::default(), answer).await
+}
+
 async fn refused_with(reply: Value) -> ConnectError {
-    let (port, _) = listener(move |mut s, _| async move {
-        let mut line = serde_json::to_vec(&reply).unwrap();
-        line.push(b'\n');
-        s.get_mut().write_all(&line).await.unwrap();
+    let (port, _) = listener(move |mut s, _| async move { write_json(&mut s, &reply).await }).await;
+    TailnetConnector::new(config(port, TailnetTarget::Host, vec![LOOPBACK])).connect(&ConnectCtx::default()).await.unwrap_err()
+}
+
+/// A listener that refuses at once, before any challenge (as for `notOwner` or `noSecret`).
+async fn refused_before_the_challenge(reply: Value) -> ConnectError {
+    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (s, _) = l.accept().await.unwrap();
+        let mut s = BufReader::new(s);
+        let mut line = String::new();
+        s.read_line(&mut line).await.unwrap();
+        write_json(&mut s, &reply).await;
+    });
+    TailnetConnector::new(config(port, TailnetTarget::Host, vec![LOOPBACK])).connect(&ConnectCtx::default()).await.unwrap_err()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_proof_runs_both_ways_before_the_stream() {
+    let (port, seen) = listener(|mut s, _| async move {
+        s.get_mut().write_all(b"{\"ok\":true,\"os\":\"windows\",\"stage0\":false}\n").await.unwrap();
+        let mut sink = Vec::new();
+        let _ = s.read_to_end(&mut sink).await;
     })
     .await;
-    TailnetConnector::new(config(port, TailnetTarget::Host, vec![LOOPBACK])).connect(&ConnectCtx::default()).await.unwrap_err()
+    TailnetConnector::new(config(port, TailnetTarget::Host, vec![LOOPBACK])).connect(&ConnectCtx::default()).await.expect("connected");
+    let seen = seen.lock().unwrap().clone();
+    let nonce = seen.header.unwrap()["nonce"].as_str().unwrap().to_owned();
+    assert_eq!(nonce.len(), 64, "32 random bytes, hex");
+    assert!(nonce.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert!(seen.proof_ok, "the hub proved it holds the secret: {:?}", seen.proof);
+    let proof: Value = serde_json::from_str(&seen.proof.unwrap()).unwrap();
+    assert_eq!(proof.as_object().unwrap().len(), 1, "the proof line carries the proof only, never the secret");
+    assert!(!proof.to_string().contains(&secret().to_hex()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn each_connection_has_its_own_nonce() {
+    let mut nonces = Vec::new();
+    for _ in 0..2 {
+        let (port, seen) = listener(|mut s, _| async move { s.get_mut().write_all(b"{\"ok\":true,\"os\":\"windows\",\"stage0\":false}\n").await.unwrap() }).await;
+        let _ = TailnetConnector::new(config(port, TailnetTarget::Host, vec![LOOPBACK])).connect(&ConnectCtx::default()).await;
+        nonces.push(seen.lock().unwrap().header.clone().unwrap()["nonce"].clone());
+    }
+    assert_ne!(nonces[0], nonces[1]);
+}
+
+/// An impostor on the target: another secret, or none, or a proof replayed from another
+/// connection, or one made for another machine. The hub says so and sends nothing more.
+#[tokio::test(flavor = "current_thread")]
+async fn a_listener_that_cannot_prove_itself_gets_nothing_more() {
+    let replayed = secret().listener_proof(HUB, NODE, &"ee".repeat(32), &"cd".repeat(32));
+    let cases = [
+        ("another secret", Prover { secret: TailnetSecret::from_bytes([1; 32]), ..Prover::default() }),
+        ("a replayed proof", Prover { replay: Some(replayed), ..Prover::default() }),
+        ("another machine's proof", Prover { node: "nOther11CNTRL", ..Prover::default() }),
+        ("no proof at all", Prover { replay: Some(String::new()), ..Prover::default() }),
+    ];
+    for (case, prover) in cases {
+        let (port, seen) = proving_listener(prover, |_, _| async { panic!("never reached") }).await;
+        let e = TailnetConnector::new(config(port, TailnetTarget::Host, vec![LOOPBACK])).connect(&ConnectCtx::default()).await.unwrap_err();
+        assert!(e.to_string().contains(IMPOSTOR), "{case}: {e}");
+        // The listener's read ends when the hub closes; it must have read nothing.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let seen = seen.lock().unwrap().clone();
+        assert!(seen.proof.is_none(), "{case}: the hub sent {:?}", seen.proof);
+    }
+}
+
+/// The listener holds another secret than the hub (the hub's own check fails first, above);
+/// its `badProof` tells the user what to do.
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_proof_says_what_to_do() {
+    let e = refused_with(json!({ "error": { "code": "badProof", "message": "The hub's proof is wrong." } })).await;
+    assert!(e.to_string().contains("did not accept this hub's proof") && e.to_string().contains("Use Tailscale"), "{e}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_target_without_a_secret_is_not_dialled() {
+    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let mut c = config(port, TailnetTarget::Host, vec![LOOPBACK]);
+    c.secret = None;
+    let e = TailnetConnector::new(c).connect(&ConnectCtx::default()).await.unwrap_err();
+    assert!(e.to_string().contains(NO_SECRET), "{e}");
+    let mut c = config(port, TailnetTarget::Host, vec![LOOPBACK]);
+    c.node = String::new();
+    let e = TailnetConnector::new(c).connect(&ConnectCtx::default()).await.unwrap_err();
+    assert!(e.to_string().contains(NO_SECRET), "{e}");
+    let accepted = tokio::time::timeout(Duration::from_millis(100), l.accept()).await;
+    assert!(accepted.is_err(), "nothing was dialled");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_listener_entry_without_a_secret_says_what_to_do() {
+    let e = refused_before_the_challenge(json!({ "error": { "code": "noSecret", "message": "This hub has no secret here." } })).await;
+    assert!(e.to_string().contains("no secret for this hub") && e.to_string().contains("Use Tailscale or Add machine again"), "{e}");
+    let e = refused_before_the_challenge(json!({ "error": { "code": "notOwner", "message": "This machine belongs to another hub.", "hubs": ["office-pc"] } })).await;
+    assert!(e.to_string().contains("office-pc"), "{e}");
+    // A listener from before the secret answers `ok` at once: not a challenge.
+    let e = refused_before_the_challenge(json!({ "ok": true, "os": "linux", "stage0": true })).await;
+    assert!(e.to_string().contains("neither a challenge nor an error"), "{e}");
 }
 
 #[test]
@@ -102,7 +275,8 @@ async fn without_stage0_the_stream_is_the_protocol_at_once() {
     let ((), read) = tokio::join!(writer, stream.reader.read_exact(&mut back));
     read.unwrap();
     assert_eq!(back, payload, "binary-clean");
-    let header = seen.lock().unwrap().clone().unwrap();
+    let mut header = seen.lock().unwrap().header.clone().unwrap();
+    assert!(header.as_object_mut().unwrap().remove("nonce").is_some());
     assert_eq!(header, json!({ "target": { "wsl": { "distro": "Ubuntu", "user": null } }, "env": { "HIRD_HOME": "/h" }, "stage0Bytes": STAGE0.len() }));
 }
 
@@ -236,7 +410,7 @@ async fn with_stage0_the_hub_installs_and_hands_over_as_over_ssh() {
     let ((), read) = tokio::join!(writer, reader);
     read.expect("echo in time").unwrap();
     assert_eq!(back, payload, "the stream after OK run is binary-clean");
-    let header = seen.lock().unwrap().clone().unwrap();
+    let header = seen.lock().unwrap().header.clone().unwrap();
     assert_eq!(header["target"], "host");
     assert_eq!(header["env"]["HIRD_HOME"], home.display().to_string());
     assert!(home.join("daemon").join(DaemonBundle::new("0.0.9", ECHO_DAEMON.to_vec()).build).join("hirdd.mjs").is_file(), "installed in-band");
@@ -244,17 +418,41 @@ async fn with_stage0_the_hub_installs_and_hands_over_as_over_ssh() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+struct E2e {
+    addr: IpAddr,
+    hub: String,
+}
+
+impl NodeResolver for E2e {
+    fn addresses(&self) -> BoxFuture<'static, Result<Vec<IpAddr>, String>> {
+        let addr = self.addr;
+        Box::pin(async move { Ok(vec![addr]) })
+    }
+
+    fn hub_node(&self) -> BoxFuture<'static, Result<String, String>> {
+        let hub = self.hub.clone();
+        Box::pin(async move { Ok(hub) })
+    }
+}
+
 /// Against a real `hirdd listen` on another machine of the tailnet, run on demand:
 /// `HIRD_E2E_TAILNET_ADDR=<its Tailscale IP> HIRD_E2E_TAILNET_HOME=<a scratch HIRD_HOME there>
-/// [HIRD_E2E_TAILNET_NODE=<node.js there>] cargo test -p hird-transport --test tailnet -- --ignored`.
-/// The listener must list this machine's node in `<scratch home>/hubs.json`. Stage 0 installs the
-/// echo daemon into the scratch home only, and the stream after the hand-over must echo back.
+/// HIRD_E2E_TAILNET_SECRET=<64 hex> HIRD_E2E_TAILNET_HUB=<this machine's Self.ID>
+/// HIRD_E2E_TAILNET_TARGET=<that machine's Self.ID> [HIRD_E2E_TAILNET_NODE=<node.js there>]
+/// cargo test -p hird-transport --test tailnet -- --ignored`.
+/// The listener's `hubs.json` (in its own `HIRD_HOME`) must list this machine's node with the
+/// same secret. Stage 0 installs the echo daemon into the scratch home only, and the stream after
+/// the hand-over must echo back.
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "needs a real hirdd listener on another tailnet machine"]
 async fn end_to_end_against_a_real_listener() {
     let addr: IpAddr = std::env::var("HIRD_E2E_TAILNET_ADDR").expect("HIRD_E2E_TAILNET_ADDR").parse().unwrap();
     let home = std::env::var("HIRD_E2E_TAILNET_HOME").expect("HIRD_E2E_TAILNET_HOME");
-    let mut c = TailnetConfig::new("e2e", TailnetTarget::Host, Arc::new(Fixed(Ok(vec![addr]))), Some(DaemonBundle::new("0.0.9", ECHO_DAEMON.to_vec())));
+    let secret = TailnetSecret::from_hex(&std::env::var("HIRD_E2E_TAILNET_SECRET").expect("HIRD_E2E_TAILNET_SECRET")).expect("64 hex digits");
+    let hub = std::env::var("HIRD_E2E_TAILNET_HUB").expect("HIRD_E2E_TAILNET_HUB");
+    let target = std::env::var("HIRD_E2E_TAILNET_TARGET").expect("HIRD_E2E_TAILNET_TARGET");
+    let resolver = Arc::new(E2e { addr, hub });
+    let mut c = TailnetConfig::new("e2e", TailnetTarget::Host, target, Some(secret), resolver, Some(DaemonBundle::new("0.0.9", ECHO_DAEMON.to_vec())));
     c.env.push(("HIRD_HOME".into(), home));
     if let Ok(node) = std::env::var("HIRD_E2E_TAILNET_NODE") {
         c.env.push(("HIRD_NODE".into(), node));

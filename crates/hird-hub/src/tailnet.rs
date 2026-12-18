@@ -177,6 +177,23 @@ pub trait Tailnet: Send + Sync {
         let id = id.to_owned();
         Box::pin(async move { Err(format!("Tailscale does not know the machine {id}.")) })
     }
+    /// This host's own machine on the tailnet, as targets record their hub in `hubs.json`:
+    /// `Self.ID` and its name ([`parse_self`]). An error is a sentence for the user. A tailnet
+    /// that cannot tell knows no node.
+    fn hub_node(&self) -> BoxFuture<'static, Result<hird_protocol::TailnetHub, String>> {
+        Box::pin(async { Err("Tailscale did not say which machine this is.".to_owned()) })
+    }
+}
+
+/// `tailscale status --json` → this host as a hub: `Self.ID`, and its MagicDNS name (without
+/// the final dot) or else its `HostName`. Tailscale must be running.
+pub fn parse_self(status: &Value) -> Result<hird_protocol::TailnetHub, String> {
+    parse_status(status)?;
+    let me = status.get("Self").ok_or("Tailscale did not describe this host.")?;
+    let node = me.get("ID").and_then(Value::as_str).filter(|id| !id.is_empty()).ok_or("Tailscale did not give this host's node id.")?;
+    let dns = me.get("DNSName").and_then(Value::as_str).map(|d| d.trim_end_matches('.')).filter(|d| !d.is_empty());
+    let name = dns.or_else(|| me.get("HostName").and_then(Value::as_str).filter(|n| !n.is_empty())).unwrap_or(node);
+    Ok(hird_protocol::TailnetHub { node: node.to_owned(), name: name.to_owned() })
 }
 
 /// A machine of the tailnet, found by its stable node id.
@@ -230,6 +247,11 @@ impl hird_transport::NodeResolver for NodeAddresses {
             }
             Ok(node.addresses)
         })
+    }
+
+    fn hub_node(&self) -> BoxFuture<'static, Result<String, String>> {
+        let ask = self.tailnet.hub_node();
+        Box::pin(async move { Ok(ask.await?.node) })
     }
 }
 
@@ -352,6 +374,11 @@ impl Tailnet for TailscaleCli {
         let run = self.run(vec!["status".into(), "--json".into()]);
         let id = id.to_owned();
         Box::pin(async move { parse_node(&run.await?, &id) })
+    }
+
+    fn hub_node(&self) -> BoxFuture<'static, Result<hird_protocol::TailnetHub, String>> {
+        let run = self.run(vec!["status".into(), "--json".into()]);
+        Box::pin(async move { parse_self(&run.await?) })
     }
 }
 
@@ -692,6 +719,22 @@ mod tests {
         assert_eq!(path("100.1.2.2"), PeerPath { kind:"derp", handshake_ms:0 });
         assert_eq!(path("100.1.2.3"), PeerPath { kind:"unknownPath", handshake_ms:0 });
         assert_eq!(path("100.1.2.4").kind, "unknownPath");
+    }
+
+    #[test]
+    fn this_hub_is_its_node_id_and_magicdns_name() {
+        let mut status = json!({
+            "BackendState": "Running",
+            "Self": { "ID": "nHub11CNTRL", "HostName": "arch", "DNSName": "arch.tail0.ts.net.", "UserID": 1, "TailscaleIPs": ["100.64.0.1"] },
+            "User": { "1": { "LoginName": "me@example.com" } }
+        });
+        assert_eq!(parse_self(&status).unwrap(), hird_protocol::TailnetHub { node: "nHub11CNTRL".into(), name: "arch.tail0.ts.net".into() });
+        status["Self"]["DNSName"] = json!("");
+        assert_eq!(parse_self(&status).unwrap().name, "arch", "without MagicDNS: the host name");
+        status["Self"]["ID"] = json!("");
+        assert!(parse_self(&status).is_err(), "no node id: no hub node");
+        status["BackendState"] = json!("Stopped");
+        assert!(parse_self(&status).unwrap_err().contains("not running"));
     }
 
     #[test]

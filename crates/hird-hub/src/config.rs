@@ -90,8 +90,9 @@ pub struct TailnetDefaults {
 
 impl TailnetDefaults {
     /// The connector for one tailnet target, its node resolved through `tailnet` on every
-    /// attempt.
-    pub(crate) fn connector(&self, t: &hird_protocol::attach::TailnetTransport, tailnet: Arc<dyn crate::tailnet::Tailnet>) -> Arc<dyn Connector> {
+    /// attempt, proving `secret` (the target's, from [`crate::tailnet_secrets`]; without one the
+    /// target is not dialled).
+    pub(crate) fn connector(&self, t: &hird_protocol::attach::TailnetTransport, secret: Option<hird_transport::tailnet::TailnetSecret>, tailnet: Arc<dyn crate::tailnet::Tailnet>) -> Arc<dyn Connector> {
         use hird_transport::{TailnetConfig, TailnetConnector, TailnetTarget};
         let host = if t.host.trim().is_empty() { t.node.clone() } else { t.host.clone() };
         let target = match &t.wsl {
@@ -99,7 +100,7 @@ impl TailnetDefaults {
             None => TailnetTarget::Host,
         };
         let resolver = Arc::new(crate::tailnet::NodeAddresses { tailnet, node: t.node.clone(), host: host.clone() });
-        let mut config = TailnetConfig::new(host, target, resolver, self.bundle.clone());
+        let mut config = TailnetConfig::new(host, target, t.node.clone(), secret, resolver, self.bundle.clone());
         config.port = self.port;
         config.env.clone_from(&self.env);
         config.runtime.clone_from(&self.runtime);
@@ -481,10 +482,10 @@ mod tests {
 
         let tailnet = TailnetDefaults { port: 1, bundle: Some(DaemonBundle::new("0.1.0+7", b"x".to_vec())), env: Vec::new(), runtime: None };
         let tailscale: Arc<dyn crate::tailnet::Tailnet> = Arc::new(crate::tailnet::TailscaleCli::default());
-        let host = tailnet.connector(&t, tailscale.clone());
+        let host = tailnet.connector(&t, None, tailscale.clone());
         assert_eq!(host.describe(), "tailnet: box.tail0.ts.net over Tailscale port 1 <stage 0>");
         assert_eq!(host.daemon_build().as_deref(), Some(DaemonBundle::new("0.1.0+7", b"x".to_vec()).build.as_str()));
         let distro = TailnetTransport { wsl: Some(WslTransport { distro: "Ubuntu".into(), user: None }), ..t };
-        assert!(tailnet.connector(&distro, tailscale).describe().contains("Ubuntu on box.tail0.ts.net"));
+        assert!(tailnet.connector(&distro, None, tailscale).describe().contains("Ubuntu on box.tail0.ts.net"));
     }
 }

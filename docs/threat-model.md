@@ -209,7 +209,10 @@ A change that breaks one is a finding unless the same change adds a decision tha
   a secret does not connect, and nothing falls back to the login-only check.
 - **The hub's side of a tailnet target** (`hird_transport::tailnet`). The hub dials only the
   addresses its own Tailscale reports for the target's stable node id, and never a machine
-  Tailscale says is offline; `host` is never dialled. It sends no credential. Its header carries
+  Tailscale says is offline; `host` is never dialled. It sends no credential: it proves the
+  target's secret, and checks the listener's proof before it sends anything else (a target it
+  has no secret for is not dialled). The secret is read from `<data>/tailnet/secrets.json`
+  (`0600` in `0700`) and appears nowhere else on the hub. Its header carries
   only `HIRD_[A-Z0-9_]+` variables whose values have no line break or single quote, at most
   16 KiB. It reads at most 16 KiB of answer, within 15 s, before anything else, and a refusal
   fails the attempt with the listener's sentence; nothing is retried outside the supervisor's
@@ -344,9 +347,12 @@ No new listener, connection to a target or arbitrary probe destination is expose
   hub will generate its own key per classic SSH server, and the old hub will append its public
   line over the live connection. The new hub proves it with a key-only login, then removes the
   old hub's line over its own connection. Without a live old connection, the user signs in from
-  the new hub. **Until then (interim):** a move copies HIRD's own key for every classic SSH
-  server HIRD set up, used by a target or not, user-only on both ends. A key record without its
-  key would otherwise block setting that server up again. Never the user's own keys.
+  the new hub. **Until then (interim, confirmed by the owner, 2026-12-18):** a move copies
+  HIRD's own key for every classic SSH server HIRD set up, used by a target or not, user-only on
+  both ends. A key record without its key would otherwise block setting that server up again.
+  Never the user's own keys. The same interim carries the hub's tailnet secrets
+  (`data/tailnet/secrets.json`), user-only on both ends; with the wizard the old hub enrols the
+  new one with fresh secrets instead.
 - Harness and forge credentials are never read by HIRD except the Claude voice fallback (P390),
   which holds the token only for the handshake and never returns, copies, refreshes or logs it,
   and the project clone (P615). The clone reads the target's own `gh` or `az` token on that

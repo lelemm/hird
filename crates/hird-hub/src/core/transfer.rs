@@ -1150,6 +1150,7 @@ impl Core {
         let transfer = self.transfer.as_ref().unwrap();
         let routes = &transfer.routes;
         let (mut settings, mut files) = rewrite_settings(&self.settings, &x, &transfer.host_name, Some(&ssh_dir), &to, routes);
+        files.extend(crate::transfer::tailnet_secret_file(&self.cfg.paths.data_dir));
         if let crate::protocol::TailscaleAttach::Listening { addresses, .. } = &self.tailscale {
             for address in addresses {
                 if !settings.moved_from.contains(address) {

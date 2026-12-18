@@ -760,17 +760,28 @@ The hub builds the connector itself (`hird_transport::tailnet::TailnetConnector`
    for display.
 2. **Dial.** It connects to each of the machine's Tailscale addresses in turn on port 47381
    (20 s each), with the same TCP keepalive as an attach over Tailscale. The listener asks
-   `tailscale whois` who is connecting before reading a byte; the hub sends no credential.
+   `tailscale whois` who is connecting before reading a byte. Before it dials, the hub reads
+   the target's secret from `<data>/tailnet/secrets.json` (`0600` in `0700`, keyed by target
+   id beside the node id it was made for, read when the target's connector is built) and its
+   own stable node id (`Self.ID`). A target with no secret for its node is not dialled: *HIRD
+   has no secret for this machine; use Use Tailscale or Add machine again.*
 3. **Header.** One line of JSON, at most 16 KiB:
-   `{"target":"host"|{"wsl":{"distro":"Ubuntu","user":null}},"env":{"HIRD_…":"…"},"stage0Bytes":<n>}`.
+   `{"target":"host"|{"wsl":{"distro":"Ubuntu","user":null}},"env":{"HIRD_…":"…"},"stage0Bytes":<n>,"nonce":N_h}`.
    `env` carries only `HIRD_[A-Z0-9_]+` names with values free of line breaks and single
    quotes (the rule of the SSH remote command); `stage0Bytes` is the length of the stage 0
-   program.
-4. **Answer.** One line of JSON within 15 s, at most 16 KiB.
+   program; `nonce` is 32 random bytes, hex.
+4. **Proof** ([tailnet-hub-secret](decisions/tailnet-hub-secret.md)). The listener answers
+   `{"challenge":{"nonce":N_l,"proof":…}}`. The hub checks that proof in constant time; on a
+   mismatch it closes and says *This machine's listener could not prove it is HIRD's; another
+   program may hold port 47381.*, sending nothing more. Otherwise it sends `{"proof":…}`. Each
+   line is read within 15 s and at most 16 KiB.
+5. **Answer.** One line of JSON within 15 s, at most 16 KiB.
    `{"ok":true,"os":…,"stage0":true|false}` goes on. `{"error":{"code","message","hubs"}}`
-   (`notOwner`, `notSetUp`, `badRequest`, `unavailable`) fails the attempt with the listener's
-   own sentence, and `notOwner` names the hubs the machine serves.
-5. **Stage 0 or not.** With `"stage0":true` the listener runs `sh -c 'eval "$(dd bs=1
+   (`notOwner`, `notSetUp`, `noSecret`, `badProof`, `badRequest`, `unavailable`) fails the
+   attempt with the listener's own sentence, and `notOwner` names the hubs the machine serves.
+   An error may also come instead of the challenge. `noSecret` and `badProof` tell the user to
+   use **Use Tailscale** or **Add machine** again.
+6. **Stage 0 or not.** With `"stage0":true` the listener runs `sh -c 'eval "$(dd bs=1
    count=<n> 2>/dev/null)"' hird-stage0 'HIRD_…=…'…` as argv, with no shell in between (for a
    WSL target behind `wsl.exe -d <distro> [-u <user>] --`), and bridges the connection to it.
    The hub then does exactly what the SSH connector does: it writes the program first and runs
@@ -937,24 +948,32 @@ listens nowhere and looks again every 30 s. Each connection then goes through th
    once and more are closed. Whois has 10 s. The hub's identity is whois's `Node.StableID` and
    `Node.Name`, never anything the client sends.
 2. **One header line** from the hub (UTF-8 JSON, `\n`-terminated, at most 16 KiB, within 15 s):
-   `{"target":"host"|{"wsl":{"distro":…,"user":…|null}},"env":{"HIRD_…":"…"},"stage0Bytes":n}`.
+   `{"target":"host"|{"wsl":{"distro":…,"user":…|null}},"env":{"HIRD_…":"…"},"stage0Bytes":n,"nonce":N_h}`.
    Env names match `^HIRD_[A-Z0-9_]+$`, values hold no `\n`, `\r` or `'`, and there are at most
-   64. `stage0Bytes` is an integer from 1 to 65536. A distro or user is non-empty, has no
-   control characters and does not start with `-`.
-3. **Ownership.** `~/.hird/hubs.json` (`{"hubs":[{"node":"<StableID>","name":"…"}]}`, `0600`
-   in `0700`) must list the hub's node. A missing file gets `notSetUp`, and an unlisted hub gets
-   `notOwner` with the listed hubs' names. A malformed header gets `badRequest`.
-4. **One reply line**: `{"ok":true,"os":"linux"|"windows"|"darwin","stage0":bool}`, or
-   `{"error":{"code":"notOwner"|"notSetUp"|"badRequest"|"unavailable","message":…,"hubs":[…]}}`
+   64. `stage0Bytes` is an integer from 1 to 65536. `nonce` is 64 hex digits. A distro or user
+   is non-empty, has no control characters and does not start with `-`.
+3. **Ownership.** `~/.hird/hubs.json` (`{"hubs":[{"node":"<StableID>","name":"…","secret":"<64 hex>"}]}`,
+   `0600` in `0700`) must list the hub's node. A missing file gets `notSetUp`, an unlisted hub
+   gets `notOwner` with the listed hubs' names, and an entry without a secret gets `noSecret`.
+   A malformed header gets `badRequest`.
+4. **Proof** ([tailnet-hub-secret](decisions/tailnet-hub-secret.md)). The listener sends
+   `{"challenge":{"nonce":N_l,"proof":HMAC("hird-tailnet listener\n"+H+"\n"+T+"\n"+N_h+"\n"+N_l)}}`,
+   where `H` is whois's `Node.StableID`, `T` this machine's `Self.ID`, `N_l` 32 random bytes
+   (hex) and `HMAC` HMAC-SHA256 keyed with the entry's secret. The hub's
+   `{"proof":HMAC("hird-tailnet hub\n"+H+"\n"+T+"\n"+N_l+"\n"+N_h)}` line must arrive within
+   the same 15 s as the header and match in constant time (`crypto.timingSafeEqual`), or the
+   reply is `badProof`. Nothing is started before the proof matches. The secret is never logged.
+5. **One reply line**: `{"ok":true,"os":"linux"|"windows"|"darwin","stage0":bool}`, or
+   `{"error":{"code":"notOwner"|"notSetUp"|"noSecret"|"badProof"|"badRequest"|"unavailable","message":…,"hubs":[…]}}`
    and the connection is closed.
-5. **One child, bridged.** On Linux and macOS this is stage 0, spawned without a shell in
+6. **One child, bridged.** On Linux and macOS this is stage 0, spawned without a shell in
    between: `sh -c 'eval "$(dd bs=1 count=<n> 2>/dev/null)"' hird-stage0 'HIRD_…=…' …`. The hub
    then sends stage 0 and the dialogue continues as over SSH. On Windows, the host target runs
    this installation's own `hirdd connect` (`stage0:false`, with the header's `HIRD_` variables
    added to its environment). A WSL target runs `wsl.exe -d <distro> [-u <user>] --exec sh -c
    <same program> hird-stage0 …`, which is `--exec` as in the WSL transport, so no login shell
    re-splits the program. A WSL target on Linux or macOS is a `badRequest`. Socket and child are
-   piped both ways, and bytes that came after the header go to the child first. The child's
+   piped both ways, and bytes that came after the hub's proof line go to the child first. The child's
    standard error goes to `hirdd listen`'s log, at most 16 KiB per connection. When the socket
    closes the child is killed, and when the child ends the socket is closed.
 

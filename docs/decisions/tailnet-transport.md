@@ -179,7 +179,8 @@ threads and view state stay the same.
    (fixed on `ssh-key-missing`: Setup refuses only when the key is present).
 2. **A hub move carried HIRD's keys only for servers a target used.** A move now copies no
    keys at all and re-keys each server from the new hub (*Moving the hub*, step 4). The interim
-   copy-all fix on `ssh-key-missing` is removed with that change.
+   copy-all fix on `ssh-key-missing` stays until the move wizard is built (confirmed by the
+   owner, 2026-12-18) and is removed with that change.
 3. **The UI had no way to change a target's route.** *"Turn it back on, or set a route to it"*
    pointed at a missing action, so the user removed and re-added the target. The fix is **Change
    route** in the target's row, using `hub/targets/update`.
@@ -221,8 +222,10 @@ The wording of these invariants in `CLAUDE.md` is updated when this is confirmed
 ## Servers outside the tailnet (owner, 2026-12-17)
 
 They keep the classic SSH transport: HIRD's own key, the host key confirmed and kept, Setup
-and Revoke. A hub move does not copy those keys. It re-keys each server from the new hub
-(*Moving the hub*, step 4), so the new hub never depends on files it did not make.
+and Revoke. Once the move wizard is built, a hub move does not copy those keys. It re-keys each
+server from the new hub (*Moving the hub*, step 4), so the new hub never depends on files it did
+not make. Until then the interim copy of HIRD's own keys stays (confirmed by the owner,
+2026-12-18).
 
 ## Open
 
