@@ -945,10 +945,8 @@ pub(crate) enum Action {
     NewDashboard,
     /// The header's **Dashboard | Chat** switch.
     DashboardMode(ThreadKey, crate::dashboard::Mode),
-    /// **Allow** or **Deny** on a dashboard access request; only the user answers it.
-    DashboardAccessAnswer(ThreadKey, String, bool),
-    /// **Revoke** in a dashboard's Access list.
-    DashboardRevoke(ThreadKey, String),
+    /// **Revoke** in the watched dashboard's Access list.
+    DashboardRevoke(hird_protocol::Address),
     /// The sidebar's **Threads | Schedules | Desktops** switch (P627).
     SidebarTab(hird_core::schedules::SidebarTab),
     /// **New** in the Schedules tab.
@@ -2879,13 +2877,11 @@ impl HirdApp {
                 }
                 Action::NewThread => self.new_thread(),
                 Action::NewDashboard => {
-                    let id = self.client.blank_thread();
-                    self.dashboards.drafts.insert(id);
+                    let id = self.client.new_dashboard(None, None);
                     self.show_new_draft(id);
                 }
-                Action::DashboardMode(key, mode) => self.dashboards.set_mode(&key, mode),
-                Action::DashboardAccessAnswer(key, request, allow) => crate::dashboard::answer_access(self, &key, &request, allow),
-                Action::DashboardRevoke(key, grant) => crate::dashboard::revoke(self, &key, &grant),
+                Action::DashboardMode(key, mode) => self.dashboards.set_mode(&self.client.state, &key, mode),
+                Action::DashboardRevoke(caller) => self.client.dashboard_revoke(&caller),
                 Action::SidebarTab(tab) => self.ui.sidebar_tab = tab,
                 Action::Desktop(key) => crate::desktop_ui::select(self, key),
                 Action::NewSchedule => {
@@ -4775,7 +4771,7 @@ impl eframe::App for HirdApp {
             ctx.request_repaint_after(delay);
         }
         self.preview_ui.sync(&self.browsers, visible.as_ref());
-        crate::dashboard_ui::upkeep(self, ctx);
+        crate::dashboard_ui::upkeep(self, ctx, visible.as_ref());
         crate::preview_ui::target::upkeep(self, visible.as_ref());
         // Agent browser calls (docs/11-preview.md#agents), on the calling thread's tabs.
         #[cfg(feature = "preview")]

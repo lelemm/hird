@@ -71,6 +71,10 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("tags-dialog-filter", "tags-dialog-filter"),
     ("tags-settings", "tags-settings"),
     ("browser-permission", "browser-permission"),
+    ("dashboard", "dashboard"),
+    ("dashboard-empty", "dashboard"),
+    ("dashboard-settled", "dashboard"),
+    ("dashboard-access", "dashboard"),
     ("clone-permission", "clone-permission"),
     ("clone-card", "clone-card"),
     ("clone-projects-folder", "clone-projects-folder"),
@@ -782,6 +786,10 @@ pub(crate) fn scene_size(id: &str) -> Option<[f32; 2]> {
 }
 
 fn waiting_for_diff(app: &HirdApp, id: &str) -> bool {
+    // A dashboard waits for its page to load and draw the fixture (docs/19).
+    if id.starts_with("dashboard") && id != "dashboard-access" && !crate::dashboard_ui::painted(app) {
+        return true;
+    }
     id.starts_with("pane-")
         && app.client.state.selected_thread()
             .and_then(|key| app.browsers.areas.get(key))
@@ -1233,6 +1241,32 @@ fn wake_fixture(app: &mut HirdApp, scene: &str) {
 }
 
 pub(crate) fn setup(app: &mut HirdApp, id: &str) {
+    if let Some(variant) = id.strip_prefix("dashboard") {
+        // docs/19: thread 03 as a dashboard thread showing the renderer's fixture.
+        setup(app, "03");
+        let key = app.client.state.selected_thread().expect("a thread").clone();
+        if let Some(rec) = app.client.state.threads.get_mut(&key) {
+            rec.summary.surface = Some(hird_protocol::ThreadSurface::Dashboard);
+        }
+        let mut view = hird_core::dashboards::DashboardView::loading(key.clone());
+        #[cfg(feature = "preview")]
+        {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+            let mut snapshot = crate::dashboard::fixture_snapshot(&key, now);
+            match variant {
+                "-empty" => { snapshot.spec = None; snapshot.values.clear(); }
+                "-settled" => snapshot.published = false,
+                _ => {}
+            }
+            view.apply_snapshot(snapshot);
+        }
+        app.client.state.dashboard = Some(view);
+        #[cfg(feature = "preview")]
+        { app.dashboards.page = None; }
+        app.dashboards.set_mode(&app.client.state, &key, crate::dashboard::Mode::Dashboard);
+        app.dashboards.panel = (variant == "-access").then_some(crate::dashboard::Panel::Access);
+        return;
+    }
     if matches!(id, "resources-card" | "resources-dock" | "resources-pill") {
         setup(app, match id { "resources-card" => "28", "resources-pill" => "27", _ => "48" });
         use hird_protocol::attach::{TargetTransport, WslTransport, WindowsInteropTransport};

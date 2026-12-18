@@ -441,7 +441,8 @@ fn new_menu_offers_thread_and_project_on_each_target() {
     // New ▸ Dashboard opens the same composer with the dashboard surface chosen.
     command(&mut app, &ctx, "sidebar.action", &json!({ "action": "new.dashboard", "ids": [] })).unwrap();
     let Selection::NewThread(id) = app.client.state.selection else { panic!("a draft") };
-    assert!(app.dashboards.drafts.contains(&id));
+    let d = app.client.state.new_threads.iter().find(|d| d.id == id).unwrap();
+    assert_eq!(d.surface, Some(hird_protocol::ThreadSurface::Dashboard));
 }
 
 #[cfg(test)]

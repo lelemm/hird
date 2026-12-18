@@ -243,6 +243,7 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
         let title = match (&r.body, &perm) {
             (_, Some(_)) => "This agent wants to work with other agents".to_owned(),
             (RequestBody::BrowserPermission(_), _) => requests::BROWSER_PERMISSION_TITLE.to_owned(),
+            (RequestBody::DashboardAccess(_), _) => requests::DASHBOARD_ACCESS_TITLE.to_owned(),
             (RequestBody::Approval(a), _) => requests::approval_title(a).to_owned(),
             (RequestBody::Question(_), _) => requests::QUESTION_TITLE.to_owned(),
             (RequestBody::Form(_), _) => "Form".to_owned(),
@@ -349,7 +350,17 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                     (RequestBody::Question(q), _) => question_body(ui, v, viewing, key, r, q, item, actions),
                     (RequestBody::Dialog(d), _) => dialog_body(ui, v, viewing, key, r, d, actions),
                     (RequestBody::ScheduleProposal(_), _) => proposal_body(ui, v, viewing, key, r, item, actions),
-                    (RequestBody::BrowserPermission(b), _) => browser_permission_body(ui, v, viewing, key, r, b, &target, item, actions),
+                    (RequestBody::BrowserPermission(b), _) => {
+                        let text = requests::browser_permission_text(b, &target, true);
+                        allow_deny_body(ui, v, viewing, key, r, &text, "browser", item, actions,
+                            |allow| hird_protocol::RequestResponse::BrowserPermission(hird_protocol::BrowserPermissionAnswer { allow }));
+                    }
+                    // Only the user answers it (docs/19, Who may write).
+                    (RequestBody::DashboardAccess(d), _) => {
+                        let text = requests::dashboard_access_text(d, true);
+                        allow_deny_body(ui, v, viewing, key, r, &text, "dashboard", item, actions,
+                            |allow| hird_protocol::RequestResponse::DashboardAccess(hird_protocol::DashboardAccessAnswer { allow }));
+                    }
                     (RequestBody::Form(f), _) => {
                         ui.label(&f.message);
                         ui.label(widgets::secondary("This form must be answered in the harness itself.", &p));
@@ -587,6 +598,9 @@ fn body_summary(ui: &mut egui::Ui, v: &View<'_>, r: &RequestItem, perm: Option<&
         }
         (RequestBody::BrowserPermission(b), _) => {
             ui.label(format!("{} · {}\n{}", b.browser, b.profile, b.summary));
+        }
+        (RequestBody::DashboardAccess(d), _) => {
+            ui.label(requests::dashboard_access_text(d, false));
         }
         _ => {
             ui.label(widgets::secondary("A request", &p));
@@ -1012,20 +1026,22 @@ fn proposal_body(
 }
 
 /// An agent asks to use a browser profile on its machine (P680): Allow or Deny, nothing else.
+/// A request answered with **Allow** or **Deny** (a browser permission, dashboard access).
 #[allow(clippy::too_many_arguments)]
-fn browser_permission_body(
+fn allow_deny_body(
     ui: &mut egui::Ui,
     v: &mut View<'_>,
     viewing: &ThreadKey,
     key: &ThreadKey,
     r: &RequestItem,
-    b: &hird_protocol::BrowserPermissionRequest,
-    machine: &str,
+    text: &str,
+    anchor: &str,
     item: &hird_protocol::Item,
     actions: &mut Vec<Action>,
+    answer: impl FnOnce(bool) -> hird_protocol::RequestResponse,
 ) {
     let p = v.p;
-    ui.label(requests::browser_permission_text(b, machine, true));
+    ui.label(text);
     ui.add_space(8.0);
     let buttons = [GroupButton::new(Primary, "Allow", Some("Enter")), GroupButton::new(Quiet, "Deny", Some("Esc"))];
     let group = ux::action_group(ui, &p, &buttons, Some((0, 1)), None);
@@ -1036,7 +1052,7 @@ fn browser_permission_body(
     let mut focused = false;
     for (index, button) in group.decisions {
         let id = ["allow", "deny"][index];
-        crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.browser:{id}", r.request_id),
+        crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.{anchor}:{id}", r.request_id),
             crate::anchors::Anchor { visual: button.rect, hit: Some(button.rect), text: None });
         if button.has_focus() {
             focused = ux::fully_visible(&button);
@@ -1050,7 +1066,7 @@ fn browser_permission_body(
         allow = Some(false);
     }
     if let Some(allow) = allow {
-        let response = hird_protocol::RequestResponse::BrowserPermission(hird_protocol::BrowserPermissionAnswer { allow });
+        let response = answer(allow);
         let summary = if allow { "Allowed" } else { "Denied" }.to_owned();
         actions.push(Action::Respond { viewing: viewing.clone(), key: key.clone(), request: r.request_id.clone(), response, summary });
     }

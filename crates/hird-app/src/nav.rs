@@ -79,7 +79,7 @@ pub(crate) fn label(app: &HirdApp, e: &Entry) -> (String, Option<String>) {
         }
         Place::Settings(page) => (format!("Settings · {}", page.label()), None),
         Place::Draft(id) => (app.client.state.new_threads.iter().find(|d| d.id == *id)
-            .map_or_else(|| "New thread".to_owned(), |d| crate::dashboard::draft_title(app, d)), None),
+            .map_or_else(|| "New thread".to_owned(), crate::dashboard::draft_title), None),
     }
 }
 

@@ -347,7 +347,7 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut HirdApp, map: &Attention
                     ui.vertical_centered(|ui| ui.label(widgets::secondary(format!("Previewing {}", summary.title), &p)));
                 }
                 ui.push_id("docked-agent-preview", |ui| transcript(ui, app, map, preview, now, actions));
-            } else if app.dashboards.mode(key) == crate::dashboard::Mode::Dashboard {
+            } else if app.dashboards.mode(&app.client.state, key) == crate::dashboard::Mode::Dashboard {
                 // A dashboard thread shows its dashboard here; the composer stays under it.
                 crate::dashboard_ui::area(ui, app, map, key, room, actions);
             } else {

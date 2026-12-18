@@ -109,7 +109,7 @@
       if (e && isNum(e.updatedAt) && (!best || e.updatedAt > best.updatedAt)) best = e;
     }
     if (!best) return "";
-    const name = who(best.updatedBy);
+    const name = best.updatedByLabel || who(best.updatedBy);
     return name ? `${name}, ${ago(best.updatedAt)}` : ago(best.updatedAt);
   }
   function isStale(ids) {

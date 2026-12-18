@@ -29,11 +29,11 @@ fn segment_width(ui: &Ui, label: &str) -> f32 {
 
 /// The header's two-way switch, and in Dashboard view the **Access** and **Activity** lists.
 pub(crate) fn switch_row(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, actions: &mut Vec<Action>) {
-    if !app.dashboards.is_dashboard(key) {
+    if !hird_core::dashboards::is_dashboard(&app.client.state, key) {
         return;
     }
     let p = app.p;
-    let mode = app.dashboards.mode(key);
+    let mode = app.dashboards.mode(&app.client.state, key);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::XS;
         for (choice, label, anchor) in dashboard::SWITCH {
@@ -62,10 +62,14 @@ pub(crate) fn switch_row(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, action
             ui.add_space(space::M);
             let open = app.dashboards.panel;
             for (panel, label, anchor) in [(Panel::Access, "Access", "thread.dashboard.access"), (Panel::Activity, "Activity", "thread.dashboard.activity")] {
+                ui.add_space(space::S);
                 let r = crate::widgets::link(ui, &p, label, ux::font(text::CAPTION));
                 ux_side::record_visible(ui, anchor, ux::Painted::same(r.rect));
                 if r.clicked() {
                     app.dashboards.panel = (open != Some(panel)).then_some(panel);
+                    if app.dashboards.panel == Some(Panel::Activity) {
+                        app.client.dashboard_activity();
+                    }
                 }
             }
         }
@@ -86,10 +90,9 @@ pub(crate) fn area(ui: &mut Ui, app: &mut HirdApp, map: &AttentionMap, key: &Thr
         }
         top = bar.bottom();
     }
-    let requests = app.dashboards.models.get(key).map(|m| m.requests.clone()).unwrap_or_default();
-    for (i, request) in requests.iter().enumerate() {
+    for (i, (request, body)) in dashboard::access_requests(&app.client.state, key).iter().enumerate() {
         let bar = Rect::from_min_size(pos2(room.left(), top), vec2(room.width(), row::ONE + space::S * 2.));
-        access_bar(ui, &p, bar, key, request, i, actions);
+        access_bar(ui, &p, bar, key, request, body, i, actions);
         top = bar.bottom();
     }
     let page = Rect::from_min_max(pos2(room.left(), top), room.max);
@@ -113,10 +116,12 @@ fn needs_bar(ui: &mut Ui, p: &Palette, bar: Rect, label: &str, anchor: &str) -> 
 
 /// *"build-bot" in project "infra" on devbox wants to update this dashboard: <reason>* with
 /// **Allow** and **Deny** (docs/19, Who may write). Only the user answers it.
-fn access_bar(ui: &mut Ui, p: &Palette, bar: Rect, key: &ThreadKey, r: &dashboard::AccessRequest, i: usize, actions: &mut Vec<Action>) {
+#[allow(clippy::too_many_arguments)]
+fn access_bar(ui: &mut Ui, p: &Palette, bar: Rect, key: &ThreadKey, request: &hird_protocol::RequestId,
+    r: &hird_protocol::DashboardAccessRequest, i: usize, actions: &mut Vec<Action>) {
     ui.painter().rect_filled(bar, 0.0, p.needs.gamma_multiply(0.10));
     ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, egui::Stroke::new(1.0, p.border));
-    let label = format!("“{}” in project “{}” on {} wants to update this dashboard: {}", r.who, r.project, r.machine, r.reason);
+    let label = hird_core::requests::dashboard_access_text(r, false);
     ui.scope_builder(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(space::L, space::XS))), |ui| {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = space::S;
@@ -129,7 +134,10 @@ fn access_bar(ui: &mut Ui, p: &Palette, bar: Rect, key: &ThreadKey, r: &dashboar
             let deny = ux::button(ui, p, &ux::ButtonText { variant: ButtonVariant::Quiet, label: "Deny", hint: None }, true);
             ux_side::record_visible(ui, format!("thread.dashboard.request.{i}.deny"), ux::Painted::same(deny.rect));
             if allow.clicked() || deny.clicked() {
-                actions.push(Action::DashboardAccessAnswer(key.clone(), r.id.clone(), allow.clicked()));
+                let allow = allow.clicked();
+                let response = hird_protocol::RequestResponse::DashboardAccess(hird_protocol::DashboardAccessAnswer { allow });
+                let summary = if allow { "Allowed" } else { "Denied" }.to_owned();
+                actions.push(Action::Respond { viewing: key.clone(), key: key.clone(), request: request.clone(), response, summary });
             }
         });
     });
@@ -138,48 +146,57 @@ fn access_bar(ui: &mut Ui, p: &Palette, bar: Rect, key: &ThreadKey, r: &dashboar
 /// The **Access** and **Activity** lists, in the dashboard's place while open.
 fn lists(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, panel: Panel, room: Rect, actions: &mut Vec<Action>) {
     let p = app.p;
-    let Some(model) = app.dashboards.models.get(key).cloned() else { return };
+    let Some(view) = app.client.state.dashboard.as_ref().filter(|d| &d.key == key) else { return };
+    let (access, activity) = (view.access.clone(), view.activity.clone());
+    let now = app.now();
     let column = crate::thread::column(room, app.ui.chat_width, app.ui.chat_alignment);
     ui.scope_builder(egui::UiBuilder::new().max_rect(column.shrink2(vec2(0.0, space::L))), |ui| {
         ui.spacing_mut().item_spacing.y = space::S;
         let (title, note) = match panel {
             Panel::Access => ("Access", "Threads of other projects you allowed to update this dashboard. Threads of its own project write without asking."),
-            Panel::Activity => ("Activity", "The last updates: who, when, which metrics."),
+            Panel::Activity => ("Activity", "The last 200 updates: who, when, which metrics."),
         };
         ui.label(egui::RichText::new(title).font(crate::theme::bold(text::UI.size + 2.0)).color(p.text));
         ui.label(egui::RichText::new(note).font(ux::font(text::UI)).color(p.text2));
         ui.add_space(space::S);
+        let caption = |s: String| egui::RichText::new(s).font(ux::font(text::CAPTION)).color(p.text2);
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| match panel {
-            Panel::Access if model.access.is_empty() => {
-                ui.label(egui::RichText::new("No other project may write.").color(p.text2));
+            Panel::Access if access.is_empty() => {
+                ui.label(egui::RichText::new("No thread of another project may write.").color(p.text2));
             }
             Panel::Access => {
-                for (i, g) in model.access.iter().enumerate() {
+                for (i, g) in access.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(format!("{} · project {} · {}", g.who, g.project, g.machine)).font(ux::font(text::UI)).color(p.text));
+                        ui.label(egui::RichText::new(&g.label).font(ux::font(text::UI)).color(p.text));
+                        if let Some(project) = &g.project {
+                            ui.label(caption(format!("project {project}")));
+                        }
+                        ui.label(caption(format!("allowed {} ago", hird_core::time::duration((now - g.granted_at / 1000).max(0)))));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let b = ux::button(ui, &p, &ux::ButtonText { variant: ButtonVariant::Danger, label: "Revoke", hint: None }, true);
                             ux_side::record_visible(ui, format!("thread.dashboard.access.{i}.revoke"), ux::Painted::same(b.rect));
                             if b.clicked() {
-                                actions.push(Action::DashboardRevoke(key.clone(), g.id.clone()));
+                                actions.push(Action::DashboardRevoke(g.caller.clone()));
                             }
                         });
                     });
                 }
             }
-            Panel::Activity if model.activity.is_empty() => {
-                ui.label(egui::RichText::new("No updates yet.").color(p.text2));
-            }
-            Panel::Activity => {
-                let now = app.now();
-                for a in &model.activity {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(egui::RichText::new(&a.who).font(ux::font(text::UI)).color(p.text));
-                        ui.label(egui::RichText::new(format!("{} ago", hird_core::time::duration((now - a.at / 1000).max(0)))).font(ux::font(text::CAPTION)).color(p.text2));
-                        ui.label(egui::RichText::new(a.metrics.join(", ")).font(crate::theme::mono(text::CAPTION.size)).color(p.text2));
-                    });
+            Panel::Activity => match &activity {
+                None => { ui.label(egui::RichText::new("Loading…").color(p.text2)); }
+                Some(list) if list.is_empty() => { ui.label(egui::RichText::new("No updates yet.").color(p.text2)); }
+                Some(list) => {
+                    for a in list {
+                        ui.horizontal_wrapped(|ui| {
+                            let who = a.by_label.clone().unwrap_or_else(|| a.by.to_string());
+                            ui.label(egui::RichText::new(who).font(ux::font(text::UI)).color(p.text));
+                            ui.label(caption(format!("{} ago", hird_core::time::duration((now - a.at / 1000).max(0)))));
+                            let what = if a.define { "defined the dashboard".to_owned() } else { a.metrics.join(", ") };
+                            ui.label(egui::RichText::new(what).font(crate::theme::mono(text::CAPTION.size)).color(p.text2));
+                        });
+                    }
                 }
-            }
+            },
         });
     });
 }
@@ -228,7 +245,6 @@ fn page(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, room: Rect) -> Result<(
         app.dashboards.page = Some(Page { key: key.clone(), view, sent: Default::default(), ready: false, drawn: pass, hidden_at: None });
     }
     let theme = theme(app);
-    let model = app.dashboards.models.get(key).cloned().unwrap_or_default();
     let page = app.dashboards.page.as_mut().expect("opened above");
     page.drawn = pass;
     page.hidden_at = None;
@@ -243,8 +259,12 @@ fn page(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, room: Rect) -> Result<(
         }
     }
     let links = std::mem::take(&mut page.view.external_links);
-    if page.ready {
-        match page.sent.next(key, &model, &theme, std::time::Instant::now()) {
+    let view = app.client.state.dashboard.as_mut().filter(|d| &d.key == key);
+    if let Some(error) = view.as_ref().and_then(|v| v.error.clone()) {
+        return Err(error);
+    }
+    if page.ready && let Some(view) = view {
+        match page.sent.next(view, &theme, std::time::Instant::now()) {
             dashboard::Push::Now(message) => {
                 page.view.tab.send(hird_preview::wire::Action::DashboardPush(message.to_string()));
                 // Another pass sees whether more is waiting (a theme, then the values).
@@ -261,7 +281,7 @@ fn page(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, room: Rect) -> Result<(
         app.browsers.request_dashboard_link(key, &link);
     }
     if chat {
-        app.dashboards.set_mode(key, Mode::Chat);
+        app.dashboards.set_mode(&app.client.state, key, Mode::Chat);
     }
     Ok(())
 }
@@ -274,7 +294,13 @@ pub(crate) fn theme(app: &HirdApp) -> serde_json::Map<String, serde_json::Value>
 
 /// Each pass: a page not drawn this pass is hidden, and closed [`dashboard::CLOSE_AFTER`]
 /// later (a repaint is asked for then, and not before).
-pub(crate) fn upkeep(app: &mut HirdApp, ctx: &egui::Context) {
+pub(crate) fn upkeep(app: &mut HirdApp, ctx: &egui::Context, visible: Option<&ThreadKey>) {
+    // The window watches only the dashboard it shows: the selected dashboard thread's.
+    match visible.filter(|k| hird_core::dashboards::is_dashboard(&app.client.state, k)) {
+        Some(key) => app.client.dashboard_watch(key),
+        None if app.client.state.dashboard.is_some() => app.client.dashboard_unwatch(),
+        None => {}
+    }
     #[cfg(feature = "preview")]
     {
         let pass = ctx.cumulative_pass_nr();
@@ -294,11 +320,15 @@ pub(crate) fn upkeep(app: &mut HirdApp, ctx: &egui::Context) {
         }
     }
     #[cfg(not(feature = "preview"))]
-    let _ = (app, ctx);
+    let _ = ctx;
 }
 
 /// Whether the dashboard page has drawn its first frame (screenshots wait for it).
 pub(crate) fn painted(app: &HirdApp) -> bool {
+    #[cfg(feature = "preview")]
+    if app.browsers.dashboard_reason().is_some() || app.dashboards.page.as_ref().is_some_and(|p| p.view.state.error.is_some()) {
+        return true; // nothing will paint: the "unavailable" message is the picture
+    }
     #[cfg(feature = "preview")]
     return app.dashboards.page.as_ref().is_some_and(|p| p.ready
         && p.sent.at.is_some_and(|at| at.elapsed() > std::time::Duration::from_millis(1500)));
