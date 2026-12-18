@@ -528,6 +528,16 @@ pub fn heading_depth(grouping: Grouping, section: &Section) -> usize {
     }
 }
 
+/// Whether `section`'s heading names a machine: a machine heading, or (machine is the last
+/// level ticked) a group named by its machine. Such a heading is led by the monitor glyph.
+pub fn heading_names_machine(grouping: Grouping, section: &Section) -> bool {
+    match section.kind {
+        SectionKind::Machine(_) => true,
+        SectionKind::Group => section.header.is_some() && grouping.machine && !grouping.worktree && !grouping.tag,
+        _ => false,
+    }
+}
+
 /// The project key and the machine of a group (the machine only while grouping by machine).
 fn group_keys(state: &AppState, grouping: Grouping, s: &Section) -> Option<(Option<String>, Option<TargetId>)> {
     let h = s.header.as_ref()?;

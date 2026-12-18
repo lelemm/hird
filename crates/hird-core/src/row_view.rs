@@ -169,6 +169,7 @@ pub enum MetaKind {
     /// A pull request's state words after its link: `merged`, `draft · checks running`, `+1`.
     PrState { text: String },
     Model { name: String },
+    /// The monitor glyph and the machine (target) the thread runs on.
     Target { name: String },
     /// A schedule's run (P627): the clock glyph and the schedule's name.
     Schedule { name: String },

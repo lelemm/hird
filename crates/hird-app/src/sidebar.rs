@@ -1704,12 +1704,13 @@ fn header(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, rect: Rect, actions
     let name = view.name.as_str();
     // The project's icon leads its own heading; a machine or worktree under it does not repeat it.
     let under_project = app.ui.grouping.project && head_depth(app, s) > 0;
-    let icon_project = if under_project || matches!(s.kind, SectionKind::Machine(_)) { None } else { h.icon.as_deref().or(h.project.as_deref()) };
+    let machine_head = hird_core::sidebar::heading_names_machine(app.ui.grouping, s);
+    let icon_project = if under_project || machine_head { None } else { h.icon.as_deref().or(h.project.as_deref()) };
     // Grouped by tag: the tag's colour where a project's icon would be, its description on hover.
     let tag = h.tag.as_deref().and_then(|id| app.client.state.tag(id)).map(|t| (t.rgb(), t.description.clone()));
     let g = ux_side::GroupHead {
         name,
-        project_icon: icon_project.is_some() || tag.is_some(),
+        project_icon: icon_project.is_some() || tag.is_some() || machine_head,
         count: view.count,
         toggles: view.toggles,
         expanded: !view.folded,
@@ -1732,9 +1733,12 @@ fn header(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, rect: Rect, actions
     let more_hit = ux_side::group_more_hit(ui, rect, &g);
     let more_hot = ui.rect_contains_pointer(rect) || ui.memory(|m| m.has_focus(more_id));
     let painted = ux_side::group_head(ui, &p, rect, st, &g, more_hot);
-    if matches!(s.kind, SectionKind::Project(_)) || matches!(s.kind, SectionKind::Machine(_)) && head_depth(app, s) == 0 {
-        let line = hird_core::design::line::HAIRLINE;
-        ui.painter().hline(rect.x_range(), rect.bottom() - line / 2.0, egui::Stroke::new(line, p.border));
+    // A machine's heading is told apart by its monitor in the icon slot, not by a rule
+    // (sections are separated by space and a small heading, never by lines).
+    if machine_head {
+        let a = ux::anatomy(rect, false, 0);
+        let c = egui::pos2(a.text_x + row::ICON / 2.0, a.line_top + text::UI.line / 2.0);
+        ux::glyph(&crate::icons::soft(ui.painter()), c, row::ICON, icon::MONITOR, p.text2);
     }
     if let Some(project) = icon_project.and_then(|id| app.client.state.project(id)) {
         let a = ux::anatomy(rect, false, 0);
