@@ -72,6 +72,10 @@ export interface ServiceDeps {
   log: (line: string) => void;
 }
 
+function hubsFileExists(home: string): boolean {
+  return fs.existsSync(hubsPath(home));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Pure parts
 
@@ -327,18 +331,40 @@ export class TailnetService {
     try { hubs = readHubs(this.d.home) ?? []; } catch (e) {
       throw new RpcError("internal_error", `${hubsPath(this.d.home)} cannot be read: ${(e as Error).message}`);
     }
+    const before = hubsFileExists(this.d.home) ? hubs.map(h => ({ ...h })) : undefined;
     const i = hubs.findIndex(h => h.node === hub.node);
     if (i < 0) hubs.push(hub);
     else hubs[i] = hub;
     writeHubs(this.d.home, hubs);
-    this.d.log(`tailnet: serving hub ${hub.name} (${hub.node})`);
-    // 3. The service.
+    // The hub keeps the new secret only when this enrolment succeeds and the machine listens.
+    // Otherwise the previous entry (or no file) comes back, so the machine's other targets keep
+    // proving the secret the hub still holds (tailnet-hub-secret).
+    const restore = () => {
+      try {
+        if (before) writeHubs(this.d.home, before);
+        else fs.rmSync(hubsPath(this.d.home), { force: true });
+      } catch (e) {
+        this.d.log(`tailnet: cannot restore ${hubsPath(this.d.home)}: ${(e as Error).message}`);
+      }
+    };
+    let listening: boolean;
     const needs: TailnetNeed[] = [];
-    if (this.d.platform === "win32") await this.installWindows(needs);
-    else if (this.d.platform === "darwin") await this.installMac(needs);
-    else await this.installLinux(needs);
-    // 4. Bound?
-    const listening = await this.waitListening(this.d.listenWaitMs);
+    try {
+      // 3. The service.
+      if (this.d.platform === "win32") await this.installWindows(needs);
+      else if (this.d.platform === "darwin") await this.installMac(needs);
+      else await this.installLinux(needs);
+      // 4. Bound?
+      listening = await this.waitListening(this.d.listenWaitMs);
+    } catch (e) {
+      restore();
+      throw e;
+    }
+    if (!listening) {
+      restore();
+      return { node: status.node, host: status.host, listening, needs };
+    }
+    this.d.log(`tailnet: serving hub ${hub.name} (${hub.node})`);
     return { node: status.node, host: status.host, listening, needs };
   }
 

@@ -210,6 +210,29 @@ test("the hub's secret: stored with its entry, replaced by a re-enrol, removed b
   assert.ok(!logs.some(l => l.includes(HUB.secret) || l.includes(fresh) || l.includes(HUB2.secret)), "never logged");
 });
 
+test("a failed or not-listening enrol puts the previous hubs.json entry back", { skip: process.platform === "win32" }, async () => {
+  // A later step throws (the launcher cannot be written): the previous secret comes back.
+  const f = fake();
+  bound(f.deps.home);
+  const svc = new TailnetService(f.deps);
+  await svc.enroll(HUB);
+  await svc.enroll(HUB2);
+  const before = readHubs(f.deps.home);
+  const bin = path.dirname(launcherPath(f.deps.home));
+  fs.rmSync(bin, { recursive: true, force: true });
+  fs.writeFileSync(bin, "not a directory");
+  await assert.rejects(svc.enroll({ ...HUB, secret: "d4".repeat(32) }));
+  assert.deepEqual(readHubs(f.deps.home), before, "the machine keeps the secret the hub still holds");
+  fs.rmSync(bin, { force: true });
+
+  // The service cannot start, so the machine does not listen: the hub keeps nothing, and
+  // neither does the machine.
+  const down = fake({}, { "systemctl --user show-environment": fail("Failed to connect to bus") });
+  const first = new TailnetService(down.deps);
+  assert.equal((await first.enroll(HUB)).listening, false);
+  assert.equal(readHubs(down.deps.home), undefined, "no file before, none after");
+});
+
 test("Linux enrol: not listening without listen.json, or with a dead pid", { skip: process.platform === "win32" }, async () => {
   const f = fake();
   const svc = new TailnetService(f.deps);

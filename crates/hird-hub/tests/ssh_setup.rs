@@ -451,6 +451,12 @@ fn adding_a_tailnet_machine_signs_in_once_and_installs_no_key() {
     let e = add("op-0", json!({ "fingerprint": "SHA256:not-the-key" })).unwrap_err();
     assert!(e.message.contains("reach it again"), "{e:?}");
 
+    // One user per machine over Tailscale: a machine with a host tailnet target takes no second.
+    let other = r.c.call(attach::names::TARGETS_ADD, json!({ "name": "alice", "transport": { "kind": "tailnet", "node": "nspare", "host": "spare.tail0.ts.net" }, "enabled": false })).unwrap();
+    let e = add("op-taken", json!({})).unwrap_err();
+    assert!(e.message.contains("already a Tailscale target as alice") && e.message.contains("one user per machine"), "{e:?}");
+    r.c.call(attach::names::TARGETS_REMOVE, json!({ "id": other["target"]["id"] })).unwrap();
+
     let e = add("op-1", json!({})).unwrap_err();
     assert_eq!(code(&e), codes::SSH_SIGN_IN_NEEDED, "{e:?}");
 

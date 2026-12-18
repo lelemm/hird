@@ -270,6 +270,7 @@ fn hirds_key_is_shown_to_remove_by_hand_when_it_cannot_be_revoked_and_kept_while
     rig.home.fakes.add(&second);
     rig.daemon.set_family_answer(names::TAILNET_ENROLL, Ok(enrolled(true)));
     second.set_family_answer(names::TAILNET_ENROLL, Ok(enrolled(true)));
+    second.set_family_answer(names::TAILNET_RELEASE, Ok(json!({ "remaining": [], "uninstalled": true })));
     rig.seed(
         &json!([
             { "id": "t-box", "name": "box", "transport": { "kind": "ssh", "host": "box.lan", "user": "dev" }, "enabled": true },
@@ -287,6 +288,13 @@ fn hirds_key_is_shown_to_remove_by_hand_when_it_cannot_be_revoked_and_kept_while
     let r = c.call(attach::names::TAILNET_SWITCH, json!({ "opId": "op-1", "id": box_id })).unwrap();
     assert_eq!(r["key"]["kind"], "kept", "{r}");
     assert!(r["key"]["reason"].as_str().unwrap().contains("box-again"));
+
+    // A second target of the same machine cannot use Tailscale too (one user per machine).
+    let e = c.call(attach::names::TAILNET_SWITCH, json!({ "opId": "op-1b", "id": again_id })).unwrap_err();
+    assert!(e.message.contains("one user per machine"), "{e:?}");
+    wait_until("the undo on box-again", || second.family_calls().iter().any(|(m, p)| m == names::TAILNET_RELEASE && p["opId"] == "op-1b-undo"));
+    c.call(attach::names::TARGETS_REMOVE, json!({ "id": box_id })).unwrap();
+    c.wait_status(&again_id, ConnectionStatus::Connected);
 
     // The last one: Revoke cannot run in this hub (no SSH), so the line is shown.
     let r = c.call(attach::names::TAILNET_SWITCH, json!({ "opId": "op-2", "id": again_id })).unwrap();
@@ -383,28 +391,71 @@ fn machines_lists_this_hubs_node_and_leaves_out_machines_already_targets() {
 }
 
 /// The machine keeps one `hubs.json` entry, and the hub one secret, per machine
-/// (tailnet-hub-secret): its host and a WSL distro on it share them. Removing one of the two
-/// keeps the secret and does not tell the machine to stop; removing the last does both.
+/// (tailnet-hub-secret): its host and a WSL distro on it share them. Removing one while the other
+/// stays keeps the secret and tells the machine nothing. The entry lives on the host side, so the
+/// last target being a WSL distro is never asked to release: the hub forgets it and says the
+/// machine still lists this hub.
 #[test]
-fn targets_of_one_machine_share_its_secret_until_the_last_is_removed() {
+fn targets_of_one_machine_share_its_secret_and_only_the_host_side_releases() {
     let mut rig = Rig::new("box");
-    rig.daemon.set_family_answer(names::TAILNET_RELEASE, Ok(json!({ "remaining": [], "uninstalled": true })));
+    rig.daemon.set_family_answer(names::TAILNET_RELEASE, Ok(json!({ "remaining": [], "uninstalled": false })));
     let hub = rig.start();
     let c = hub.client();
     let store = SecretStore::new(&rig.home.paths().data_dir);
     store.put(NODE, &TailnetSecret::from_bytes([8; 32])).unwrap();
     let host = entry(&c.call(attach::names::TARGETS_ADD, json!({ "name": "box", "transport": { "kind": "tailnet", "node": NODE, "host": "box.tail0.ts.net" }, "enabled": true })).unwrap()["target"]);
-    let distro = entry(&c.call(attach::names::TARGETS_ADD, json!({ "name": "box-ubuntu", "transport": { "kind": "tailnet", "node": NODE, "host": "box.tail0.ts.net", "wsl": { "distro": "Ubuntu" } }, "enabled": false })).unwrap()["target"]);
+    let distro = entry(&c.call(attach::names::TARGETS_ADD, json!({ "name": "box-ubuntu", "transport": { "kind": "tailnet", "node": NODE, "host": "box.tail0.ts.net", "wsl": { "distro": "Ubuntu" } }, "enabled": true })).unwrap()["target"]);
     c.wait_status(&host.id, ConnectionStatus::Connected);
+    c.wait_status(&distro.id, ConnectionStatus::Connected);
 
-    let r = c.call(attach::names::TAILNET_REMOVE, json!({ "opId": "op-rm-1", "id": distro.id })).expect("removed");
+    let r = c.call(attach::names::TAILNET_REMOVE, json!({ "opId": "op-rm-1", "id": host.id })).expect("removed");
     assert!(r.get("released").is_none());
-    assert!(r["note"].as_str().unwrap().contains("box is on the same machine"), "{r}");
-    assert!(rig.daemon.family_calls().iter().all(|(m, _)| m != names::TAILNET_RELEASE), "the machine was not told");
-    assert!(store.get(NODE).unwrap().is_some(), "the host target still proves the machine's secret");
+    assert!(r["note"].as_str().unwrap().contains("box-ubuntu is on the same machine"), "{r}");
+    assert!(store.get(NODE).unwrap().is_some(), "the distro still proves the machine's secret");
 
-    let r = c.call(attach::names::TAILNET_REMOVE, json!({ "opId": "op-rm-2", "id": host.id })).expect("removed");
-    assert_eq!(r["released"], json!({ "remaining": [], "uninstalled": true }));
+    // The last target is the distro, connected and able to release: it is still not asked.
+    let r = c.call(attach::names::TAILNET_REMOVE, json!({ "opId": "op-rm-2", "id": distro.id })).expect("removed");
+    assert!(r.get("released").is_none(), "{r}");
+    assert!(r["note"].as_str().unwrap().contains("the machine still lists this hub"), "{r}");
+    assert!(rig.daemon.family_calls().iter().all(|(m, _)| m != names::TAILNET_RELEASE), "no release over WSL");
     assert_eq!(store.get(NODE).unwrap(), None, "the last target of the machine takes the secret with it");
+    hub.shutdown();
+}
+
+/// One user per machine over Tailscale (tailnet-hub-secret): a machine with a host tailnet target
+/// takes no second one. By name, before enrolling; by node, after it, undoing the enrolment. A
+/// WSL target of the machine does not count.
+#[test]
+fn a_second_users_target_of_a_machine_cannot_use_tailscale() {
+    let mut rig = Rig::new("box");
+    rig.daemon.set_family_answer(names::TAILNET_ENROLL, Ok(enrolled(true)));
+    rig.daemon.set_family_answer(names::TAILNET_RELEASE, Ok(json!({ "remaining": [], "uninstalled": true })));
+    let hub = rig.start();
+    let c = hub.client();
+    let a = entry(&c.call(attach::names::TARGETS_ADD, json!({ "name": "alice", "transport": { "kind": "tailnet", "node": NODE, "host": "box.tail0.ts.net" }, "enabled": false })).unwrap()["target"]);
+
+    // By name: nothing is sent.
+    let by_name = entry(&c.call(attach::names::TARGETS_ADD, json!({ "name": "box", "transport": { "kind": "ssh", "host": "box.tail0.ts.net.", "user": "bob" }, "enabled": true })).unwrap()["target"]);
+    c.wait_status(&by_name.id, ConnectionStatus::Connected);
+    let e = c.call(attach::names::TAILNET_SWITCH, json!({ "opId": "op-1", "id": by_name.id })).unwrap_err();
+    assert!(e.message.contains("already a Tailscale target as alice") && e.message.contains("one user per machine"), "{e:?}");
+    assert!(rig.daemon.family_calls().is_empty(), "refused before enrolling");
+    c.call(attach::names::TARGETS_REMOVE, json!({ "id": by_name.id })).unwrap();
+
+    // By node (the SSH host is another name of the machine): refused, and undone on the machine.
+    let by_node = entry(&c.call(attach::names::TARGETS_ADD, json!({ "name": "box", "transport": { "kind": "ssh", "host": "box.lan", "user": "carol" }, "enabled": true })).unwrap()["target"]);
+    c.wait_status(&by_node.id, ConnectionStatus::Connected);
+    let e = c.call(attach::names::TAILNET_SWITCH, json!({ "opId": "op-2", "id": by_node.id })).unwrap_err();
+    assert!(e.message.contains("already a Tailscale target as alice") && e.message.contains("Nothing was switched"), "{e:?}");
+    wait_until("the undo", || rig.daemon.family_calls().iter().any(|(m, p)| m == names::TAILNET_RELEASE && p["opId"] == "op-2-undo" && p["node"] == HUB));
+    let now = c.targets().into_iter().find(|x| x.id == by_node.id).unwrap();
+    assert!(matches!(now.transport, TargetTransport::Ssh(_)), "still SSH");
+    assert!(stored_secrets(&rig.home.paths().data_dir).is_empty(), "no secret kept for the refused switch");
+
+    // A WSL target of the machine does not count: with alice gone, the switch goes through.
+    c.call(attach::names::TARGETS_REMOVE, json!({ "id": a.id })).unwrap();
+    c.call(attach::names::TARGETS_ADD, json!({ "name": "alice-ubuntu", "transport": { "kind": "tailnet", "node": NODE, "host": "box.tail0.ts.net", "wsl": { "distro": "Ubuntu" } }, "enabled": false })).unwrap();
+    let r = c.call(attach::names::TAILNET_SWITCH, json!({ "opId": "op-3", "id": by_node.id })).expect("switched");
+    assert_eq!(r["switched"], true, "{r}");
     hub.shutdown();
 }

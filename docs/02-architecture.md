@@ -835,8 +835,12 @@ connection is reported as unknown, never sent again.
   feature, `tailnet/release { opId, node }` first, then the target is forgotten. When it is not
   connected (or cannot be told), it is forgotten anyway and the window says the machine still
   lists this hub in its `~/.hird/hubs.json`. When another target of the same machine stays (its
-  host or a WSL distro on it), the machine is not told and the window says why. The hub deletes
-  the machine's secret with its last tailnet target.
+  host or a WSL distro on it), the machine is not told and the window says why. A WSL target is
+  never asked to release (the entry is in the host side's `hubs.json`): removing it last
+  forgets it and says the machine still lists this hub. The hub deletes the machine's secret
+  with its last tailnet target. A machine has at most one host tailnet target (one user per
+  machine over Tailscale, [tailnet-hub-secret](decisions/tailnet-hub-secret.md)); Use Tailscale
+  and Add machine refuse a second.
 
 Removing any target keeps its threads' view state (settled, pinned, muted) in the drafts store
 under the target id, so the same id coming back finds it again.

@@ -43,6 +43,9 @@ pub(crate) enum Ask {
     Enroll(OpId),
     /// `tailnet/release` of a remove.
     Release(OpId),
+    /// `tailnet/release` undoing the enrolment of a switch the hub refused afterwards (the
+    /// machine is already another user's Tailscale target). Its answer changes nothing.
+    Undo,
 }
 
 /// What a task tells the core.
@@ -63,10 +66,16 @@ pub(crate) enum Event {
 #[derive(Debug)]
 enum Kind {
     /// `secret`: generated when `tailnet/enroll` is sent, kept only once the switch happens.
-    Switch { needs: Vec<hird_protocol::TailnetNeed>, line: Option<String>, secret: Option<TailnetSecret> },
+    Switch { needs: Vec<hird_protocol::TailnetNeed>, line: Option<String>, secret: Option<TailnetSecret>, hub: Option<String> },
     /// `secret`: generated for the add session, kept only once the target is added.
     Add { name: TargetName, host: String, secret: TailnetSecret },
     Remove,
+}
+
+/// Why a second user's target of a machine cannot use Tailscale (tailnet-hub-secret: one host
+/// tailnet target per machine).
+fn one_user_per_machine(machine: &str, other: &str) -> String {
+    format!("{machine} is already a Tailscale target as {other}; one user per machine over Tailscale")
 }
 
 /// A fresh secret for one target (docs/decisions/tailnet-hub-secret.md), from the OS CSPRNG.
@@ -196,7 +205,17 @@ impl Core {
         if !allows {
             return Err(unavailable(format!("the HIRD on {} cannot serve over Tailscale yet: update it first", t.def.name.as_str())));
         }
-        self.tailnet_begin(&p.op_id, client, id, Some(p.id.clone()), Kind::Switch { needs: Vec::new(), line: None, secret: None })?;
+        // One user per machine over Tailscale: a machine that already has a host tailnet target
+        // (known here by its name; after enrolment, by its node) is refused before enrolling.
+        let wanted = s.host.trim().trim_end_matches('.').to_ascii_lowercase();
+        let taken = self.settings.targets.iter().find_map(|o| match &o.transport {
+            TargetTransport::Tailnet(n) if n.wsl.is_none() && n.host.trim().trim_end_matches('.').eq_ignore_ascii_case(&wanted) => Some((n.host.clone(), o.name.as_str().to_owned())),
+            _ => None,
+        });
+        if let Some((machine, other)) = taken {
+            return Err(unavailable(one_user_per_machine(&machine, &other)));
+        }
+        self.tailnet_begin(&p.op_id, client, id, Some(p.id.clone()), Kind::Switch { needs: Vec::new(), line: None, secret: None, hub: None })?;
         self.tailnet_hub(&p.op_id);
         Ok(None)
     }
@@ -215,8 +234,9 @@ impl Core {
                     Err(e) => return self.tailnet_finish(&op, Err(e)),
                 };
                 let hub = enroll_hub(hub, &secret);
-                if let Some(Op { kind: Kind::Switch { secret: kept, .. }, .. }) = self.tailnet_ops.ops.get_mut(&op) {
+                if let Some(Op { kind: Kind::Switch { secret: kept, hub: node, .. }, .. }) = self.tailnet_ops.ops.get_mut(&op) {
                     *kept = Some(secret);
+                    *node = Some(hub.node.clone());
                 }
                 self.tailnet_progress(&op, "enroll", format!("Asking {name} to serve this hub over Tailscale…"));
                 let params = TailnetEnrollParams { op_id: op.clone(), hub };
@@ -255,9 +275,26 @@ impl Core {
                         let outcome = entry.map(|target| to_value(&HubTailnetSwitchResult { switched: false, target, needs: r.needs, key: None })).ok_or_else(|| err(ErrorCode::TargetUnknown, "no such target"));
                         self.tailnet_finish(&op, outcome);
                     }
-                    Ok(r) => self.tailnet_switch_now(&op, target, r),
+                    Ok(r) => match self.tailnet_host_target(&r.node, Some(target)) {
+                        None => self.tailnet_switch_now(&op, target, r),
+                        Some(other) => {
+                            // Undo the machine's enrolment over the live connection that made
+                            // it, so this user's listener does not hold the machine's port.
+                            let hub = match self.tailnet_ops.ops.get(&op) {
+                                Some(Op { kind: Kind::Switch { hub, .. }, .. }) => hub.clone(),
+                                _ => None,
+                            };
+                            if let Some(node) = hub {
+                                let params = TailnetReleaseParams { op_id: OpId::new(format!("{}-undo", op.as_str())), node };
+                                let _ = self.send::<TailnetRelease>(target, &params, Pending::Tailnet(Ask::Undo));
+                            }
+                            let machine = if r.host.trim().is_empty() { r.node.clone() } else { r.host.trim().trim_end_matches('.').to_owned() };
+                            self.tailnet_finish(&op, Err(unavailable(format!("{}. Nothing was switched.", one_user_per_machine(&machine, &other)))));
+                        }
+                    },
                 }
             }
+            Ask::Undo => {}
             Ask::Release(op) => {
                 let name = self.targets.get(target).map(|t| t.def.name.as_str().to_owned()).unwrap_or_default();
                 let (released, note) = match outcome.and_then(|wire| self.decode_typed::<TailnetRelease>(target, wire)) {
@@ -419,10 +456,8 @@ impl Core {
         if trimmed.is_empty() || !self.settings.name_is_free(trimmed, None) {
             return Err(hub_err(crate::protocol::codes::NAME_TAKEN, format!("a target named {trimmed:?} already exists, or the name is empty")));
         }
-        if !node.is_empty()
-            && self.settings.targets.iter().any(|t| matches!(&t.transport, TargetTransport::Tailnet(n) if n.node == node && n.wsl.is_none()))
-        {
-            return Err(unavailable("that machine is already a target"));
+        if let Some(other) = self.tailnet_host_target(&node, None).filter(|_| !node.is_empty()) {
+            return Err(unavailable(one_user_per_machine(&host, &other)));
         }
         let ident = Ident::from_params(&SshConnParams { host: host.clone(), port, user });
         if !ident.valid() {
@@ -500,6 +535,14 @@ impl Core {
             self.tailnet_forget(&p.op_id, &p.id, None, Some(note));
             return Ok(None);
         }
+        // The hub's entry lives on the machine's host side (`hubs.json` of the user whose listener
+        // serves it); a WSL distro's `hirdd` has none, so a WSL target is never asked to release.
+        if n.wsl.is_some() {
+            self.tailnet_begin(&p.op_id, client, id, Some(p.id.clone()), Kind::Remove)?;
+            let note = format!("{name} is a WSL distro, so its machine was not told: the machine still lists this hub.");
+            self.tailnet_forget(&p.op_id, &p.id, None, Some(note));
+            return Ok(None);
+        }
         let conn = t.conn.as_ref().filter(|c| c.ready);
         let can_release = conn.and_then(|c| c.session.features()).is_some_and(|f| f.allows(&Capability::TailnetEnroll));
         let connected = conn.is_some();
@@ -526,6 +569,15 @@ impl Core {
     }
 
     // ── the machine's secret ────────────────────────────────────────────────────────────
+
+    /// The name of the host (non-WSL) tailnet target of the machine `node`, other than `except`.
+    pub(super) fn tailnet_host_target(&self, node: &str, except: Option<&TargetId>) -> Option<String> {
+        self.settings
+            .targets
+            .iter()
+            .find(|t| Some(&t.id) != except && matches!(&t.transport, TargetTransport::Tailnet(n) if n.node == node && n.wsl.is_none()))
+            .map(|t| t.name.as_str().to_owned())
+    }
 
     /// Whether a tailnet target of the machine `node` is still configured.
     pub(super) fn tailnet_node_in_use(&self, node: &str) -> bool {
