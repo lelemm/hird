@@ -1,6 +1,8 @@
 //! Dashboard threads in the window (docs/19-dashboards.md): which view a dashboard thread
 //! shows, the dashboard's data as the window last heard it, the theme as CSS variables, and
 //! what to push to the renderer page — at most ten pushes a second.
+// Without the browser host only the view choice and the menu are used.
+#![cfg_attr(not(feature = "preview"), allow(dead_code))]
 use hird_core::ThreadKey;
 use hird_core::dashboards::{self, DashboardChanges, DashboardView};
 use hird_core::state::AppState;
@@ -251,7 +253,7 @@ mod tests {
 
     fn view(k: &ThreadKey, rev: u64, open: i64) -> DashboardView {
         let mut v = DashboardView::loading(k.clone());
-        v.apply_snapshot(serde_json::from_value(json!({ "spec": { "title": "T", "metrics": {}, "layout": [] }, "rev": rev, "published": true,
+        v.apply_snapshot(serde_json::from_value(json!({ "thread": k.thread, "spec": { "title": "T", "metrics": {}, "layout": [] }, "rev": rev, "published": true,
             "values": { "open": { "value": open, "updatedAt": 1, "updatedBy": "t/w" }, "ci": { "value": { "level": "ok" }, "updatedAt": 1, "updatedBy": "t/w" } } })).unwrap());
         v
     }

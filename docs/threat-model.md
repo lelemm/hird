@@ -991,8 +991,11 @@ New MCP tools (`dashboard_*`) let agents write data that the window draws in a C
   no agent can answer. Grants end when the dashboard is unpublished or revoked.
 - **What the renderer can reach.** The renderer is bundled with the window and served from the
   private `hird-dashboard://` scheme in an isolated request context with an unreachable proxy;
-  the resource filter allows only its own files. Its message channel to the window accepts
-  three kinds (`openChat`, `copy`, `size`) and nothing that acts on threads or targets.
+  the resource filter allows only its own files (plus `about:srcdoc` frames and `data:`
+  images). Its channel to the window is console messages with a private prefix, accepted only
+  from the renderer's own script in its main frame; it carries three kinds (`openChat`,
+  `copy` ≤ 256 KiB, `size`) and nothing that acts on threads or targets. The window's pushes
+  are JSON objects re-serialized before they are evaluated in the page.
 - **Agent-written HTML.** The `html` widget runs in a sandboxed `srcdoc` iframe (opaque origin,
   `allow-scripts` only) under `default-src 'none'`: no network, no parent access, no storage
   shared with other widgets. Values reach it only by `postMessage` from the renderer. Text

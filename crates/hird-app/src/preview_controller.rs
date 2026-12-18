@@ -300,6 +300,7 @@ impl Browsers {
 
     /// A Markdown link in a dashboard asks **Open in your browser?** first, like an isolated
     /// HTML tab.
+    #[cfg_attr(not(feature = "preview"), allow(dead_code))]
     pub(crate) fn request_dashboard_link(&mut self, key: &ThreadKey, input: &str) {
         let Ok(url) = Url::parse(input) else { return };
         if self.external_confirmation.is_some() || !matches!(url.scheme(), "http" | "https") || url.host().is_none() {

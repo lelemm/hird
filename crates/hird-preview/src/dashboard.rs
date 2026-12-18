@@ -41,6 +41,52 @@ pub const THEME_VARIABLES: [&str; 14] = [
     "--hird-radius",
 ];
 
+/// The fixture dashboard of `dashboard/test/fixture.json` as a `state` message, with times
+/// made absolute against `now` (Unix ms) and synthetic series, for probes and `--demo`.
+pub fn fixture_state(now: i64, dark: bool) -> serde_json::Value {
+    use serde_json::{Value, json};
+    let mut fixture: Value = serde_json::from_str(include_str!("../dashboard/test/fixture.json"))
+        .expect("fixture.json is valid");
+    let abs = |v: &mut Value| {
+        if let Some(n) = v.as_i64().filter(|n| *n <= 0) {
+            *v = json!(now + n);
+        }
+    };
+    if let Some(values) = fixture["values"].as_object_mut() {
+        for entry in values.values_mut() {
+            abs(&mut entry["updatedAt"]);
+            if let Some(items) = entry["value"].as_array_mut() {
+                for item in items {
+                    if item.get("at").is_some() {
+                        abs(&mut item["at"]);
+                    }
+                }
+            }
+        }
+    }
+    let build: Vec<Value> = (0..=144i64).rev().map(|i| {
+        let x = i as f64;
+        json!({ "t": now - i * 20 * 60_000, "values": {
+            "linux": (410.0 + 60.0 * (x / 9.0).sin() + (i % 7) as f64 * 6.0).round(),
+            "windows": (720.0 + 90.0 * (x / 11.0).cos() + (i % 5) as f64 * 11.0).round() } })
+    }).collect();
+    let deploys: Vec<Value> = (0..=23i64).rev().map(|i| {
+        json!({ "t": now - i * 3_600_000, "v": (3.0 + 2.5 * (i as f64 / 3.0).sin() + (i % 4) as f64).round().max(0.0) })
+    }).collect();
+    fixture["values"]["build_secs"] = json!({ "value": build, "updatedAt": now - 30_000,
+        "updatedBy": { "title": "build-bot", "machine": "windows11-pro" } });
+    fixture["values"]["deploys"] = json!({ "value": deploys, "updatedAt": now - 1_200_000,
+        "updatedBy": { "title": "deployer", "machine": "devbox" } });
+    json!({
+        "kind": "state",
+        "spec": fixture["spec"],
+        "values": fixture["values"],
+        "published": true,
+        "rev": 1,
+        "theme": fixture["theme"][if dark { "dark" } else { "light" }],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,50 +141,4 @@ mod tests {
         }
         found
     }
-}
-
-/// The fixture dashboard of `dashboard/test/fixture.json` as a `state` message, with times
-/// made absolute against `now` (Unix ms) and synthetic series, for probes and `--demo`.
-pub fn fixture_state(now: i64, dark: bool) -> serde_json::Value {
-    use serde_json::{Value, json};
-    let mut fixture: Value = serde_json::from_str(include_str!("../dashboard/test/fixture.json"))
-        .expect("fixture.json is valid");
-    let abs = |v: &mut Value| {
-        if let Some(n) = v.as_i64().filter(|n| *n <= 0) {
-            *v = json!(now + n);
-        }
-    };
-    if let Some(values) = fixture["values"].as_object_mut() {
-        for entry in values.values_mut() {
-            abs(&mut entry["updatedAt"]);
-            if let Some(items) = entry["value"].as_array_mut() {
-                for item in items {
-                    if item.get("at").is_some() {
-                        abs(&mut item["at"]);
-                    }
-                }
-            }
-        }
-    }
-    let build: Vec<Value> = (0..=144i64).rev().map(|i| {
-        let x = i as f64;
-        json!({ "t": now - i * 20 * 60_000, "values": {
-            "linux": (410.0 + 60.0 * (x / 9.0).sin() + (i % 7) as f64 * 6.0).round(),
-            "windows": (720.0 + 90.0 * (x / 11.0).cos() + (i % 5) as f64 * 11.0).round() } })
-    }).collect();
-    let deploys: Vec<Value> = (0..=23i64).rev().map(|i| {
-        json!({ "t": now - i * 3_600_000, "v": (3.0 + 2.5 * (i as f64 / 3.0).sin() + (i % 4) as f64).round().max(0.0) })
-    }).collect();
-    fixture["values"]["build_secs"] = json!({ "value": build, "updatedAt": now - 30_000,
-        "updatedBy": { "title": "build-bot", "machine": "windows11-pro" } });
-    fixture["values"]["deploys"] = json!({ "value": deploys, "updatedAt": now - 1_200_000,
-        "updatedBy": { "title": "deployer", "machine": "devbox" } });
-    json!({
-        "kind": "state",
-        "spec": fixture["spec"],
-        "values": fixture["values"],
-        "published": true,
-        "rev": 1,
-        "theme": fixture["theme"][if dark { "dark" } else { "light" }],
-    })
 }

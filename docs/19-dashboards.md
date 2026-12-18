@@ -72,12 +72,26 @@ The renderer is a page bundled with the window — `index.html`, `dashboard.js`,
 `dashboard.css`, no build step, no third-party code — drawn by an **isolated** CEF off-screen
 browser, the same adapter as the [web preview](11-preview.md):
 
-- It is served only from the private scheme `hird-dashboard://app/`. The request context has
-  the deliberately unreachable proxy of isolated HTML tabs; the resource filter allows the
-  renderer's own files and nothing else (no network, no `file:`).
-- The window pushes `{ spec, values, theme }` and later deltas into the page through the CEF
-  message router; the page sends back only `{ kind: "openChat" }`, `{ kind: "copy", text }`
-  and `{ kind: "size" }`. It cannot call anything else.
+- It is served only from the private scheme `hird-dashboard://app/` (registered as a standard,
+  secure scheme in every process of the browser host). The window hands the host the three
+  files when it opens the view (`OpenDashboard`); they live in
+  `crates/hird-preview/dashboard/`, with a standalone `test/fixture.html` for a plain browser.
+  The request context has the deliberately unreachable proxy of isolated HTML tabs; the
+  resource filter allows the renderer's own files, `about:srcdoc` frames and `data:` images,
+  and nothing else (no network, no `file:`, no downloads). The page's own policy is
+  `default-src 'none'` with its own scripts and styles; it keeps `'unsafe-inline'` only
+  because a `srcdoc` frame inherits it and the `html` widget needs inline script there.
+- The window pushes JSON into `window.hirdDashboard.receive(…)` with the browser's
+  `ExecuteJavaScript` on the page's own main frame: `{ kind: "state", spec, values, rev,
+  published, theme? }`, then `delta { rev, values }` (each changed metric's whole value,
+  `null` removed), `theme`, `published`. The page sends back only `{ kind: "openChat" }`,
+  `{ kind: "copy", text }` (≤ 256 KiB) and `{ kind: "size", height }` — its first `size` also
+  says it has loaded — as console messages with a private prefix that the host accepts only
+  from `dashboard.js` in the page's main frame (the `html` widget's frames log from
+  `about:srcdoc`). It cannot call anything else. This is the voice call's channel rather than
+  CEF's message router: the router would inject `cefQuery` into every renderer of the host,
+  web preview tabs included.
+- Markdown links open outside only after **Open in your browser?**, as in isolated HTML tabs.
 - **Theme.** The window passes the active palette as CSS variables (`--hird-bg`,
   `--hird-surface`, `--hird-fg`, `--hird-muted`, `--hird-accent`, `--hird-border`,
   `--hird-ok`, `--hird-warn`, `--hird-error`, `--hird-info`, `--hird-font`,
