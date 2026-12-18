@@ -198,6 +198,7 @@ impl Core {
         if !self.targets.contains_key(&target) {
             return;
         }
+        self.dashboards_thread_updated(&target, &thread);
         let key = (target.clone(), thread.id.clone());
         let now = Instant::now();
         let is_urgent = urgent(self.index_feed.sent.get(&key).map(|(s, _)| s), &thread);

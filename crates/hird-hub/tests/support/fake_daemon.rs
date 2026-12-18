@@ -76,6 +76,12 @@ struct State {
     /// `0x03` frames written to the hub, over every connection.
     compressed_out: u64,
     features: Option<Vec<hird_protocol::Capability>>,
+    /// `dashboard/*` requests from the hub, in order.
+    dashboard_calls: Vec<(String, Value)>,
+    /// `dashboard/list`'s dashboards.
+    dashboards: Vec<Value>,
+    /// `dashboard/watch` and `dashboard/get` answers, by thread.
+    dashboard_snapshots: BTreeMap<String, Value>,
     threads: BTreeMap<ThreadId, FakeThread>,
     index_changes: u64,
     conns: BTreeMap<u64, Conn>,
@@ -726,6 +732,21 @@ impl FakeDaemon {
     /// Notifications the hub sent this daemon.
     pub fn notes(&self) -> Vec<(String, Value)> {
         self.lock().notes.clone()
+    }
+
+    /// What `dashboard/list` answers (`DashboardSummary` values).
+    pub fn set_dashboards(&self, dashboards: Vec<Value>) {
+        self.lock().dashboards = dashboards;
+    }
+
+    /// What `dashboard/watch` and `dashboard/get` answer for a thread (`DashboardSnapshot`).
+    pub fn set_dashboard_snapshot(&self, thread: &str, snapshot: Value) {
+        self.lock().dashboard_snapshots.insert(thread.into(), snapshot);
+    }
+
+    /// The `dashboard/*` requests the hub sent.
+    pub fn dashboard_calls(&self) -> Vec<(String, Value)> {
+        self.lock().dashboard_calls.clone()
     }
 
     pub fn originate_notification(&self, method: &str, params: Value) {
@@ -1547,6 +1568,19 @@ impl FakeDaemon {
                     }))
                     .unwrap(),
                 )
+            }
+            other if other.starts_with("dashboard/") => {
+                s.dashboard_calls.push((other.to_owned(), params.clone()));
+                let thread = params["thread"].as_str().unwrap_or_default().to_owned();
+                match other {
+                    names::DASHBOARD_LIST => Ok(json!({ "dashboards": s.dashboards })),
+                    names::DASHBOARD_WATCH | names::DASHBOARD_GET => s
+                        .dashboard_snapshots
+                        .get(&thread)
+                        .cloned()
+                        .ok_or_else(|| ErrorObject::new(ErrorCode::ThreadNotFound, "no such dashboard")),
+                    _ => Ok(json!({})),
+                }
             }
             other if other.starts_with("targetBrowser/") => {
                 s.target_browser.push((other.to_owned(), params));
