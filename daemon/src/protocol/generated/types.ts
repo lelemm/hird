@@ -11359,7 +11359,7 @@ export interface TurnInterruptParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type TurnOrigin = "user" | "mesh" | "hird" | "external";
+export type TurnOrigin = "user" | "mesh" | "hird" | "external" | "harness";
 
 /**
  * `turn/queueCancel`: remove a queued message before it is delivered.

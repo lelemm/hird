@@ -1295,7 +1295,7 @@ Live updates arrive as `thread/event` notifications:
 
 | Event | Meaning |
 | --- | --- |
-| `turnStarted` · `turnCompleted` | Turn boundaries. Completion carries status and token usage. |
+| `turnStarted` · `turnCompleted` | Turn boundaries. A start carries its origin: `user`, `mesh`, `hird`, `external` (outside HIRD), or `harness` (the harness started it on its own in HIRD's session, e.g. after a background task finished; worker-self-turn-wake). Completion carries status and token usage. |
 | `itemStarted` · `itemCompleted` | An item appeared, or reached a final state. |
 | `itemDelta` | Text to append to an item's field (`text`, `reasoning`, `output`). |
 | `itemUpdated` | A full replacement snapshot of an item. May carry `throughSeq` ([backpressure](#backpressure)). |
