@@ -17,6 +17,8 @@ use hird_hub::tailnet::{NodeStatus, Tailnet, ThisNode};
 use hird_protocol::attach::{self, ConnectionStatus, TargetEntry, TargetTransport};
 use hird_protocol::methods::names;
 use hird_protocol::Capability;
+use hird_hub::tailnet_secrets::SecretStore;
+use hird_transport::tailnet::TailnetSecret;
 use hird_transport::{BoxFuture, ConnectCtx, Connector};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -42,8 +44,18 @@ impl Tailnet for Fake {
     }
 }
 
-/// `hirdd`'s listener in front of `daemon`, answering without stage 0. Counts connections.
-fn listener(daemon: FakeDaemon) -> (u16, Arc<Mutex<u32>>) {
+/// The secrets the hub keeps for `NODE`, read from its secret store as a listener's `hubs.json`
+/// would hold them after enrolment.
+fn stored_secrets(data: &std::path::Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(data.join("tailnet").join("secrets.json")) else { return Vec::new() };
+    let v: Value = serde_json::from_str(&text).unwrap();
+    v["machines"].as_object().unwrap().get(NODE).map(|e| e["secret"].as_str().unwrap().to_owned()).into_iter().collect()
+}
+
+/// `hirdd`'s listener in front of `daemon`: it proves the secret the hub keeps for `NODE`
+/// (`noSecret` without one), checks the hub's proof, and answers without stage 0. Counts
+/// connections that got through.
+fn listener(daemon: FakeDaemon, data: std::path::PathBuf) -> (u16, Arc<Mutex<u32>>) {
     let count = Arc::new(Mutex::new(0));
     let seen = count.clone();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -54,11 +66,28 @@ fn listener(daemon: FakeDaemon) -> (u16, Arc<Mutex<u32>>) {
             tx.send(l.local_addr().unwrap().port()).unwrap();
             loop {
                 let Ok((s, _)) = l.accept().await else { return };
-                let (daemon, seen) = (daemon.clone(), seen.clone());
+                let (daemon, seen, data) = (daemon.clone(), seen.clone(), data.clone());
                 tokio::spawn(async move {
                     let mut s = BufReader::new(s);
                     let mut line = String::new();
                     s.read_line(&mut line).await.unwrap();
+                    let header: Value = serde_json::from_str(&line).unwrap();
+                    let Some(secret) = stored_secrets(&data).first().and_then(|h| TailnetSecret::from_hex(h)) else {
+                        s.get_mut().write_all(b"{\"error\":{\"code\":\"noSecret\",\"message\":\"none\"}}\n").await.unwrap();
+                        return;
+                    };
+                    let (hub_nonce, nonce) = (header["nonce"].as_str().unwrap().to_owned(), "ab".repeat(32));
+                    let challenge = json!({ "challenge": { "nonce": nonce, "proof": secret.listener_proof(HUB, NODE, &hub_nonce, &nonce) } });
+                    s.get_mut().write_all(format!("{challenge}\n").as_bytes()).await.unwrap();
+                    let mut line = String::new();
+                    if s.read_line(&mut line).await.is_err() || line.is_empty() {
+                        return;
+                    }
+                    let proof: Value = serde_json::from_str(&line).unwrap();
+                    if !secret.verify_hub_proof(proof["proof"].as_str().unwrap_or_default(), HUB, NODE, &hub_nonce, &nonce) {
+                        s.get_mut().write_all(b"{\"error\":{\"code\":\"badProof\",\"message\":\"bad\"}}\n").await.unwrap();
+                        return;
+                    }
                     *seen.lock().unwrap() += 1;
                     s.get_mut().write_all(b"{\"ok\":true,\"os\":\"linux\",\"stage0\":false}\n").await.unwrap();
                     let stream = daemon.connect(&ConnectCtx::default()).await.unwrap();
@@ -93,7 +122,7 @@ impl Rig {
     }
 
     fn start(&mut self) -> support::RunningHub {
-        let (port, dialled) = listener(self.daemon.clone());
+        let (port, dialled) = listener(self.daemon.clone(), self.home.paths().data_dir);
         self.dialled = dialled;
         let mut config = self.home.config();
         config.tailnet = Arc::new(Fake);
@@ -158,7 +187,12 @@ fn use_tailscale_switches_the_same_target_and_shows_needs() {
     let (method, params) = calls.iter().find(|(m, _)| m == names::TAILNET_ENROLL).expect("enroll was sent");
     assert_eq!(method, names::TAILNET_ENROLL);
     assert_eq!(params["opId"], "op-switch-1");
-    assert_eq!(params["hub"], json!({ "node": HUB, "name": "hub.tail0.ts.net" }));
+    assert_eq!((params["hub"]["node"].clone(), params["hub"]["name"].clone()), (json!(HUB), json!("hub.tail0.ts.net")));
+    // A fresh secret was sent, and kept under the same target id, for the machine's node.
+    let sent = params["hub"]["secret"].as_str().expect("the enroll carries the secret").to_owned();
+    assert!(sent.len() == 64 && sent.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{sent}");
+    let store = SecretStore::new(&rig.home.paths().data_dir);
+    assert_eq!(store.get(NODE).unwrap().map(|s| s.to_hex()), Some(sent.clone()));
 
     // Now over Tailscale: one new connection, through the listener.
     wait_until("the tailnet connection", || *rig.dialled.lock().unwrap() == 1 && rig.daemon.connects() == 2);
@@ -171,6 +205,18 @@ fn use_tailscale_switches_the_same_target_and_shows_needs() {
     let e = c.call(attach::names::TAILNET_SWITCH, json!({ "opId": "op-switch-2", "id": before.id })).unwrap_err();
     assert!(e.message.contains("SSH"), "{e:?}");
     hub.shutdown();
+    // Nowhere else on the hub: not settings, cache, journals or logs.
+    let mut stack = vec![rig.home.dir.path().to_owned()];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path != store.path() && let Ok(bytes) = std::fs::read(&path) {
+                assert!(!bytes.windows(sent.len()).any(|w| w == sent.as_bytes()), "{} holds the secret", path.display());
+            }
+        }
+    }
 }
 
 #[test]
@@ -190,6 +236,7 @@ fn a_machine_not_listening_changes_nothing() {
     assert_eq!(now.state.status, ConnectionStatus::Connected, "the SSH connection was not touched");
     assert_eq!(rig.daemon.connects(), 1);
     assert_eq!(*rig.dialled.lock().unwrap(), 0);
+    assert!(stored_secrets(&rig.home.paths().data_dir).is_empty(), "no switch: no secret kept");
     hub.shutdown();
 }
 
@@ -204,6 +251,7 @@ fn an_enroll_the_machine_refuses_changes_nothing_and_says_why() {
     let e = c.call(attach::names::TAILNET_SWITCH, json!({ "opId": "op-1", "id": t.id })).unwrap_err();
     assert!(e.message.contains("systemctl --user failed"), "{e:?}");
     assert!(matches!(c.targets()[0].transport, TargetTransport::Ssh(_)));
+    assert!(stored_secrets(&rig.home.paths().data_dir).is_empty(), "a refused enrol keeps no secret");
 
     // Without the feature, or while not connected, it is not even tried.
     let off = entry(&c.call(attach::names::TARGETS_ADD, json!({ "name": "nowhere", "transport": { "kind": "ssh", "host": "nowhere.lan" }, "enabled": false })).unwrap()["target"]);
@@ -256,7 +304,10 @@ fn removing_a_tailnet_target_releases_it_and_keeps_its_threads_view_state() {
     rig.daemon.set_family_answer(names::TAILNET_RELEASE, Ok(json!({ "remaining": [], "uninstalled": true })));
     let hub = rig.start();
     let c = hub.client();
-    let t = entry(&c.call(attach::names::TARGETS_ADD, json!({ "name": "box", "transport": { "kind": "tailnet", "node": NODE, "host": "box.tail0.ts.net" }, "enabled": true })).unwrap()["target"]);
+    let t = entry(&c.call(attach::names::TARGETS_ADD, json!({ "name": "box", "transport": { "kind": "tailnet", "node": NODE, "host": "box.tail0.ts.net" }, "enabled": false })).unwrap()["target"]);
+    let store = SecretStore::new(&rig.home.paths().data_dir);
+    store.put(NODE, &TailnetSecret::from_bytes([4; 32])).unwrap();
+    c.call(attach::names::TARGETS_ENABLE, json!({ "id": t.id, "enabled": true })).unwrap();
     c.wait_status(&t.id, ConnectionStatus::Connected);
     c.call(hird_hub::protocol::names::VIEW_SET, json!({ "target": t.id, "threadId": "th-1", "pinned": true, "settled": true })).unwrap();
 
@@ -266,6 +317,7 @@ fn removing_a_tailnet_target_releases_it_and_keeps_its_threads_view_state() {
     let (_, params) = rig.daemon.family_calls().into_iter().find(|(m, _)| m == names::TAILNET_RELEASE).expect("release was sent");
     assert_eq!(params, json!({ "opId": "op-rm", "node": HUB }));
     assert!(c.targets().iter().all(|x| x.id != t.id), "forgotten");
+    assert_eq!(store.get(NODE).unwrap(), None, "its secret is deleted with it");
 
     // Defect 4: the thread's settled and pinned state is kept under the target id.
     let views = c.call(hird_hub::protocol::names::VIEW_GET, json!({})).unwrap();
@@ -281,7 +333,10 @@ fn removing_a_tailnet_target_that_is_not_connected_says_the_machine_still_lists_
     let hub = rig.start();
     let c = hub.client();
     let t = entry(&c.call(attach::names::TARGETS_ADD, json!({ "name": "box", "transport": { "kind": "tailnet", "node": NODE, "host": "box.tail0.ts.net" }, "enabled": false })).unwrap()["target"]);
+    let store = SecretStore::new(&rig.home.paths().data_dir);
+    store.put(NODE, &TailnetSecret::from_bytes([6; 32])).unwrap();
     let r = c.call(attach::names::TAILNET_REMOVE, json!({ "opId": "op-rm", "id": t.id })).expect("removed");
+    assert_eq!(store.get(NODE).unwrap(), None, "removed without telling the machine: the secret still goes");
     assert!(r.get("released").is_none());
     assert!(r["note"].as_str().unwrap().contains("still lists this hub"), "{r}");
     assert!(c.targets().is_empty());
@@ -324,5 +379,32 @@ fn machines_lists_this_hubs_node_and_leaves_out_machines_already_targets() {
     assert_eq!(r.hub.unwrap().node, HUB);
     let names: Vec<_> = r.tailnet.machines.iter().map(|m| (m.name.as_str(), m.node.as_str())).collect();
     assert_eq!(names, vec![("spare", "nSpare")], "box is already a target");
+    hub.shutdown();
+}
+
+/// The machine keeps one `hubs.json` entry, and the hub one secret, per machine
+/// (tailnet-hub-secret): its host and a WSL distro on it share them. Removing one of the two
+/// keeps the secret and does not tell the machine to stop; removing the last does both.
+#[test]
+fn targets_of_one_machine_share_its_secret_until_the_last_is_removed() {
+    let mut rig = Rig::new("box");
+    rig.daemon.set_family_answer(names::TAILNET_RELEASE, Ok(json!({ "remaining": [], "uninstalled": true })));
+    let hub = rig.start();
+    let c = hub.client();
+    let store = SecretStore::new(&rig.home.paths().data_dir);
+    store.put(NODE, &TailnetSecret::from_bytes([8; 32])).unwrap();
+    let host = entry(&c.call(attach::names::TARGETS_ADD, json!({ "name": "box", "transport": { "kind": "tailnet", "node": NODE, "host": "box.tail0.ts.net" }, "enabled": true })).unwrap()["target"]);
+    let distro = entry(&c.call(attach::names::TARGETS_ADD, json!({ "name": "box-ubuntu", "transport": { "kind": "tailnet", "node": NODE, "host": "box.tail0.ts.net", "wsl": { "distro": "Ubuntu" } }, "enabled": false })).unwrap()["target"]);
+    c.wait_status(&host.id, ConnectionStatus::Connected);
+
+    let r = c.call(attach::names::TAILNET_REMOVE, json!({ "opId": "op-rm-1", "id": distro.id })).expect("removed");
+    assert!(r.get("released").is_none());
+    assert!(r["note"].as_str().unwrap().contains("box is on the same machine"), "{r}");
+    assert!(rig.daemon.family_calls().iter().all(|(m, _)| m != names::TAILNET_RELEASE), "the machine was not told");
+    assert!(store.get(NODE).unwrap().is_some(), "the host target still proves the machine's secret");
+
+    let r = c.call(attach::names::TAILNET_REMOVE, json!({ "opId": "op-rm-2", "id": host.id })).expect("removed");
+    assert_eq!(r["released"], json!({ "remaining": [], "uninstalled": true }));
+    assert_eq!(store.get(NODE).unwrap(), None, "the last target of the machine takes the secret with it");
     hub.shutdown();
 }

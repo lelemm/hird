@@ -2817,7 +2817,7 @@ impl Core {
             // Its secret is read here, never kept in settings or shown.
             (attach::TargetTransport::Tailnet(n), _) => match &self.cfg.tailnet_targets {
                 Some(defaults) => {
-                    let secret = crate::tailnet_secrets::SecretStore::new(&self.cfg.paths.data_dir).get(id, &n.node).unwrap_or_else(|e| {
+                    let secret = crate::tailnet_secrets::SecretStore::new(&self.cfg.paths.data_dir).get(&n.node).unwrap_or_else(|e| {
                         log(format!("tailnet target {id}: {e}"));
                         None
                     });
@@ -2923,6 +2923,12 @@ impl Core {
     }
 
     fn targets_add(&mut self, p: TargetsAddParams) -> Result<Value, ErrorObject> {
+        self.targets_add_with_secret(p, None)
+    }
+
+    /// [`Self::targets_add`], keeping a tailnet target's secret (for the machine `node`) under
+    /// the new id before the target is saved and started, so its first connector proves it.
+    fn targets_add_with_secret(&mut self, p: TargetsAddParams, secret: Option<(&str, &hird_transport::tailnet::TailnetSecret)>) -> Result<Value, ErrorObject> {
         let name = p.name.as_str().trim();
         if name.is_empty() || !self.settings.name_is_free(name, None) {
             return Err(hub_err(ext::codes::NAME_TAKEN, format!("a target named {name:?} already exists, or the name is empty")));
@@ -2935,10 +2941,23 @@ impl Core {
             default_tier: None,
             extra: serde_json::Map::new(),
         };
+        let secrets = crate::tailnet_secrets::SecretStore::new(&self.cfg.paths.data_dir);
+        let mut previous = None;
+        if let Some((node, secret)) = secret {
+            let err = |e: String| hub_err(ext::codes::TAILNET_UNAVAILABLE, format!("the hub could not keep the machine's secret: {e}"));
+            previous = Some(secrets.get(node).map_err(err)?);
+            secrets.put(node, secret).map_err(err)?;
+        }
         self.settings.targets.push(def.clone());
         if let Err(e) = self.save_settings() {
             self.settings.targets.pop();
+            if let (Some((node, _)), Some(before)) = (secret, previous) {
+                let _ = secrets.restore(node, before.as_ref());
+            }
             return Err(e);
+        }
+        if let Some((node, _)) = secret {
+            self.tailnet_secret_renewed(node, &def.id);
         }
         let id = def.id.clone();
         let initial = if def.enabled { state(ConnectionStatus::Connecting, None) } else { state(ConnectionStatus::Disabled, None) };
@@ -3041,8 +3060,12 @@ impl Core {
             self.settings.targets.insert(index, removed);
             return Err(e);
         }
-        // Its tailnet secret goes with it (tailnet-hub-secret): it is never moved or reused.
-        if let Err(e) = crate::tailnet_secrets::SecretStore::new(&self.cfg.paths.data_dir).remove(&p.id) {
+        // The machine's tailnet secret goes with its last target (tailnet-hub-secret): it is never
+        // moved or reused. Another target of the same machine (its host or a WSL distro) keeps it.
+        if let attach::TargetTransport::Tailnet(t) = &removed.transport
+            && !self.tailnet_node_in_use(&t.node)
+            && let Err(e) = crate::tailnet_secrets::SecretStore::new(&self.cfg.paths.data_dir).remove(&t.node)
+        {
             log(format!("tailnet: cannot forget the secret of a removed target: {e}"));
         }
         self.stop_target(&p.id, state(ConnectionStatus::Disabled, None));

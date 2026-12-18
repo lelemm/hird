@@ -215,9 +215,10 @@ A change that breaks one is a finding unless the same change adds a decision tha
   proves first. This shuts out another local user who holds port 47381 on the target while
   `hirdd listen` is down, and another account or container on the hub's PC. The secret is
   `0600` on both ends and never crosses the network after enrolment. A target or entry without
-  a secret does not connect, and nothing falls back to the login-only check. Removing a target
-  deletes its secret on the hub (`hub/targets/remove`), so a move never carries it and a target
-  that comes back must be enrolled again. The proofs are not bound to the TCP connection: see the
+  a secret does not connect, and nothing falls back to the login-only check. There is one secret
+  per hub and machine, shared by the machine's targets; removing the machine's last target
+  deletes it on the hub (`hub/targets/remove`, `hub/tailnet/remove`), so a move never carries it
+  and a machine that comes back must be enrolled again. The proofs are not bound to the TCP connection: see the
   accepted relay risk below.
 - **The listener's user service (`tailnet/enroll`, `daemon/src/tailnet/service.ts`).** Enrol
   and release are op-id requests on a connection the hub already has. They install nothing
@@ -259,8 +260,10 @@ A change that breaks one is a finding unless the same change adds a decision tha
     therefore do on the machine what any SSH target's connection can, for the length of the
     session. **Nothing of it is persisted on the hub**: no key is generated, no line is written
     to `authorized_keys`, no SSH record is made; only the confirmed host key goes into HIRD's
-    own `known_hosts`, as for SSH Setup. On the machine, `tailnet/enroll` writes this hub's node
-    id into `~/.hird/hubs.json` and installs the user service, as the decision says.
+    own `known_hosts`, as for SSH Setup, and, only once the target is added, its tailnet secret in
+    `<data>/tailnet/secrets.json`. On the machine, `tailnet/enroll` writes this hub's node id and
+    the secret into `~/.hird/hubs.json` and installs the user service, as the decision says.
+    `tailnet/enroll` and `hub/tailnet/add` are secret methods (never compressed).
   - **The switch** runs `tailnet/enroll` over the target's existing connection, then Revoke of
     HIRD's own key (only that line) once that connection is closed. If Revoke fails, the record
     and the key stay and the user is shown the line, as with Revoke.
@@ -327,8 +330,9 @@ No new listener, connection to a target or arbitrary probe destination is expose
   file an agent reads, a tool's output) shares the compressed context with whatever else flows in
   that direction, and the encrypted transport (SSH, WireGuard) still shows lengths. Messages that
   may carry a secret therefore never enter the context: a message frame naming
-  `request/respond`, `inbox/respond`, `desktop/entraSignIn`, `hub/ssh/signIn` or
-  `providerInstance/signInCode` is always written plain
+  `request/respond`, `inbox/respond`, `desktop/entraSignIn`, `hub/ssh/signIn`,
+  `hub/desktop/answer`, `hub/tailnet/add`, `tailnet/enroll` or `providerInstance/signInCode` is
+  always written plain
   (`hird_protocol::compress::SECRET_METHODS`, mirrored in `daemon/src/protocol/compression.ts`),
   and so is every fragment of an oversized JSON message (data stream `0`), whose method a
   fragment cannot show. Replies omit the method name, so the daemon marks Entra reply

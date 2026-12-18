@@ -8076,11 +8076,32 @@ export type Support = "supported" | "unsupported" | "unknown";
 export type SyncToken = string;
 
 /**
- * `tailnet/enroll` params: add this hub to `hubs.json`, then install and start `hirdd listen`
- * as a user service (or make sure it runs). Idempotent for the same hub.
+ * The hub in `tailnet/enroll`: as `hubs.json` records it, with the secret the hub generated
+ * for this target (docs/decisions/tailnet-hub-secret.md).
+ */
+export interface TailnetEnrollHub {
+  /**
+   * The hub's display name.
+   */
+  name: string;
+  /**
+   * The hub's Tailscale stable node id (`Self.ID` in `tailscale status --json`).
+   */
+  node: string;
+  /**
+   * 32 bytes from the hub's OS CSPRNG, 64 lowercase hex digits. Kept in `hubs.json` and
+   * proved on every tailnet connection; never logged, shown or recorded in the operation log.
+   */
+  secret: string;
+}
+
+/**
+ * `tailnet/enroll` params: add this hub to `hubs.json` with its secret (replacing the entry of
+ * the same node), then install and start `hirdd listen` as a user service (or make sure it
+ * runs). Idempotent for the same hub. A secret method: its frames are never compressed.
  */
 export interface TailnetEnrollParams {
-  hub: TailnetHub;
+  hub: TailnetEnrollHub;
   opId: OpId;
 }
 
@@ -8102,20 +8123,6 @@ export interface TailnetEnrollResult {
   needs?: TailnetNeed[];
   /**
    * This machine's Tailscale stable node id, for the target's `tailnet` transport.
-   */
-  node: string;
-}
-
-/**
- * A hub as `~/.hird/hubs.json` records it.
- */
-export interface TailnetHub {
-  /**
-   * The hub's display name.
-   */
-  name: string;
-  /**
-   * The hub's Tailscale stable node id (`Self.ID` in `tailscale status --json`).
    */
   node: string;
 }

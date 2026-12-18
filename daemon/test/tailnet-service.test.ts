@@ -13,8 +13,8 @@ import {
 } from "../src/tailnet/service.js";
 import { TestClient, startDaemon, tmpHome } from "./helpers.js";
 
-const HUB = { node: "nHUB1CNTRL", name: "hub-pc" };
-const HUB2 = { node: "nHUB2CNTRL", name: "laptop" };
+const HUB = { node: "nHUB1CNTRL", name: "hub-pc", secret: "a1".repeat(32) };
+const HUB2 = { node: "nHUB2CNTRL", name: "laptop", secret: "b2".repeat(32) };
 const ok = (stdout = ""): RunResult => ({ code: 0, stdout, stderr: "" });
 const fail = (stderr = "failed", code = 1): RunResult => ({ code, stdout: "", stderr });
 
@@ -180,12 +180,34 @@ test("Linux enrol: hubs.json, launcher, unit, daemon-reload, enable --now; liste
   ]);
   // Idempotent: the same hub again (renamed) changes its name, writes no file, reloads nothing.
   f.calls.length = 0;
-  const again = await svc.enroll({ node: HUB.node, name: "hub-pc renamed" });
+  const again = await svc.enroll({ ...HUB, name: "hub-pc renamed" });
   assert.equal(again.listening, true);
-  assert.deepEqual(readHubs(f.deps.home), [{ node: HUB.node, name: "hub-pc renamed" }]);
+  assert.deepEqual(readHubs(f.deps.home), [{ ...HUB, name: "hub-pc renamed" }]);
   assert.ok(!f.calls.map(cmd).includes("systemctl --user daemon-reload"));
   await svc.enroll(HUB2);
   assert.deepEqual(readHubs(f.deps.home)?.map(h => h.node), [HUB.node, HUB2.node]);
+});
+
+test("the hub's secret: stored with its entry, replaced by a re-enrol, removed by release, never logged or returned", { skip: process.platform === "win32" }, async () => {
+  const logs: string[] = [];
+  const f = fake({ log: (line: string) => { logs.push(line); } });
+  bound(f.deps.home);
+  const svc = new TailnetService(f.deps);
+  const r = await svc.enroll(HUB);
+  assert.ok(!JSON.stringify(r).includes(HUB.secret), "the result carries no secret");
+  await svc.enroll(HUB2);
+  assert.deepEqual(readHubs(f.deps.home), [HUB, HUB2]);
+  const fresh = "c3".repeat(32);
+  await svc.enroll({ ...HUB, secret: fresh });
+  assert.deepEqual(readHubs(f.deps.home), [{ ...HUB, secret: fresh }, HUB2], "re-enrolling the same hub replaces its secret only");
+  assert.equal(fs.statSync(path.join(f.deps.home, "hubs.json")).mode & 0o777, 0o600);
+  await svc.release(HUB.node);
+  assert.deepEqual(readHubs(f.deps.home), [HUB2]);
+  assert.ok(!fs.readFileSync(path.join(f.deps.home, "hubs.json"), "utf8").includes(fresh), "the released hub's secret is gone");
+  for (const bad of [undefined, "", "AB".repeat(32), "a1".repeat(31), "zz".repeat(32), 42]) {
+    assert.throws(() => svc.enroll({ ...HUB, secret: bad as never }), /hub.secret/, String(bad));
+  }
+  assert.ok(!logs.some(l => l.includes(HUB.secret) || l.includes(fresh) || l.includes(HUB2.secret)), "never logged");
 });
 
 test("Linux enrol: not listening without listen.json, or with a dead pid", { skip: process.platform === "win32" }, async () => {
@@ -343,7 +365,7 @@ function listenerOn(home: string, over: Partial<ConstructorParameters<typeof Tai
   return new TailnetListener({
     home,
     tailscale: async (args) => args[0] === "status"
-      ? ok(JSON.stringify({ BackendState: "Running", Self: { UserID: 1, TailscaleIPs: ["127.0.0.1"] }, User: { "1": { LoginName: "me@github" } } }))
+      ? ok(JSON.stringify({ BackendState: "Running", Self: { ID: "nSELF", UserID: 1, TailscaleIPs: ["127.0.0.1"] }, User: { "1": { LoginName: "me@github" } } }))
       : fail(),
     spawn: () => { throw new Error("no spawn"); },
     platform: "linux",
@@ -427,4 +449,22 @@ test("the daemon announces tailnetEnroll and records enrol under its op id", { s
   assert.equal(f.calls.length, calls, "a repeated op id is answered from the log, not acted on again");
   assert.deepEqual(await c2.request("tailnet/release", { opId: "op_release_1", node: "nOTHER" }), { remaining: ["hub-pc"], uninstalled: false });
   await c2.close();
+  // The operation log records the op id and its result, never the secret; nor does any other
+  // file of the daemon's home but hubs.json.
+  const holders: string[] = [];
+  let opLog = false;
+  const walk = (dir: string): void => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile()) {
+        if (e.name === "ops.jsonl" && fs.readFileSync(p, "utf8").includes("op_enroll_1")) opLog = true;
+        if (fs.readFileSync(p).includes(HUB.secret)) holders.push(path.relative(home, p));
+      }
+    }
+  };
+  walk(home);
+  assert.ok(opLog, "the enrol is in the operation log");
+  assert.ok(holders.some(h => h.endsWith("ops.jsonl")) === false, `the operation log holds the secret: ${holders.join(", ")}`);
+  assert.deepEqual(holders.filter(h => !h.endsWith("hubs.json")), [], "only hubs.json holds it");
 });

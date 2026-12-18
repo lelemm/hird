@@ -87,6 +87,7 @@ test("compression: many messages share one stream and round-trip in order", asyn
 test("compression: plain and compressed frames interleave; secrets and large frames stay plain", async () => {
   const secret = encodeMessageFrame(JSON.stringify({ id: 3, method: "request/respond", params: { answer: "hunter2" } }));
   assert.ok(staysPlain(secret));
+  assert.ok(staysPlain(encodeMessageFrame(JSON.stringify({ id: 4, method: "tailnet/enroll", params: { hub: { secret: "00" } } }))), "the tailnet secret");
   assert.ok(staysPlain(encodeMessageFrame('{"id":1,"method":"desktop/entraSignIn"}')));
   assert.ok(staysPlain(encodeMessageFrame('{"id":1,"result":{"aadNonce":"private","accessToken":"private"}}')));
   assert.ok(!staysPlain(encodeMessageFrame(event(1))));

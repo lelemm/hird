@@ -466,5 +466,6 @@ fn adding_a_tailnet_machine_signs_in_once_and_installs_no_key() {
     assert_eq!(r.hird_keys(), 0, "no key was generated");
     assert!(r.record().is_none(), "nothing was recorded as HIRD's SSH key");
     assert!(r.c.targets().is_empty(), "no target without an enrolled machine");
+    assert!(!hird_hub::tailnet_secrets::SecretStore::new(&r.home.paths().data_dir).path().exists(), "no enrolment: no tailnet secret kept");
     r.nowhere_on_disk(PASSWORD);
 }

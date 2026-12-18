@@ -17,13 +17,34 @@ pub struct TailnetHub {
     pub name: String,
 }
 
-/// `tailnet/enroll` params: add this hub to `hubs.json`, then install and start `hirdd listen`
-/// as a user service (or make sure it runs). Idempotent for the same hub.
+/// The hub in `tailnet/enroll`: as `hubs.json` records it, with the secret the hub generated
+/// for this target (docs/decisions/tailnet-hub-secret.md).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TailnetEnrollHub {
+    /// The hub's Tailscale stable node id (`Self.ID` in `tailscale status --json`).
+    pub node: String,
+    /// The hub's display name.
+    pub name: String,
+    /// 32 bytes from the hub's OS CSPRNG, 64 lowercase hex digits. Kept in `hubs.json` and
+    /// proved on every tailnet connection; never logged, shown or recorded in the operation log.
+    pub secret: String,
+}
+
+impl std::fmt::Debug for TailnetEnrollHub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TailnetEnrollHub").field("node", &self.node).field("name", &self.name).field("secret", &"…").finish()
+    }
+}
+
+/// `tailnet/enroll` params: add this hub to `hubs.json` with its secret (replacing the entry of
+/// the same node), then install and start `hirdd listen` as a user service (or make sure it
+/// runs). Idempotent for the same hub. A secret method: its frames are never compressed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TailnetEnrollParams {
     pub op_id: OpId,
-    pub hub: TailnetHub,
+    pub hub: TailnetEnrollHub,
 }
 
 /// What still stands between the target and being reachable over the tailnet. HIRD shows it

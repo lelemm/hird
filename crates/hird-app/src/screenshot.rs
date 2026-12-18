@@ -1389,7 +1389,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
                 build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false,
                 file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: true,
                 target_browser: false, target_browser_suggest: false, worktree_base: true, schedules: false,
-                schedule_forge_events: false, remote_desktop: false, project_clone: true, projects_folder: true,
+                schedule_forge_events: false, remote_desktop: false, project_clone: true, projects_folder: true, tailnet_enroll: false,
                 terminal_unavailable_reason: None,
             });
             d.projects_folder = true;

@@ -762,8 +762,9 @@ The hub builds the connector itself (`hird_transport::tailnet::TailnetConnector`
 2. **Dial.** It connects to each of the machine's Tailscale addresses in turn on port 47381
    (20 s each), with the same TCP keepalive as an attach over Tailscale. The listener asks
    `tailscale whois` who is connecting before reading a byte. Before it dials, the hub reads
-   the target's secret from `<data>/tailnet/secrets.json` (`0600` in `0700`, keyed by target
-   id beside the node id it was made for, read when the target's connector is built) and its
+   the machine's secret from `<data>/tailnet/secrets.json` (`0600` in `0700`, keyed by the
+   machine's node id and shared by every target of that machine, read when the target's
+   connector is built) and its
    own stable node id (`Self.ID`). A target with no secret for its node is not dialled: *HIRD
    has no secret for this machine; use Use Tailscale or Add machine again.*
 3. **Header.** One line of JSON, at most 16 KiB:
@@ -802,11 +803,13 @@ connection is reported as unknown, never sent again.
 - **Use Tailscale** (`hub/tailnet/switch`) on an SSH target that is connected and whose
   `hirdd` has the `tailnetEnroll` feature, when Tailscale tells the hub its own node
   (`Self.ID`):
-  1. `tailnet/enroll { opId, hub: { node, name } }` on the live SSH connection. If the machine
-     answers `listening: false`, or refuses, nothing changes and the reason (its `needs`, or
-     the error) is shown.
-  2. The target's transport becomes `{ kind: "tailnet", node, host }` under the **same id**, so
-     its threads and their view state stay. The SSH connection is closed.
+  1. `tailnet/enroll { opId, hub: { node, name, secret } }` on the live SSH connection, with a
+     fresh secret from the OS CSPRNG ([tailnet-hub-secret](decisions/tailnet-hub-secret.md)).
+     If the machine answers `listening: false`, or refuses, nothing changes, no secret is kept,
+     and the reason (its `needs`, or the error) is shown.
+  2. The hub keeps the secret in `<data>/tailnet/secrets.json` under the machine's node,
+     replacing an earlier one; the machine's other running tailnet targets reconnect with it. The target's transport becomes `{ kind: "tailnet", node, host }` under the
+     **same id**, so its threads and their view state stay. The SSH connection is closed.
   3. If HIRD installed its key on that server, Revoke runs now, while there is no live
      connection to the server (invariant 1). If another target still reaches that server over
      SSH, the key is kept and the window says so. If Revoke cannot remove it (or SSH is not
@@ -823,14 +826,17 @@ connection is reported as unknown, never sent again.
   user's own `ssh` setup (`BatchMode`, never prompting), or, after the server refused that
   (`ssh_sign_in_needed`), with the password or key file the user then gives, used once through
   the askpass helper and wiped. That session runs stage 0 and `hirdd connect`, then `initialize`
-  and `tailnet/enroll`, and closes. HIRD generates no key, writes nothing to `authorized_keys`
-  and records no SSH key, so there is nothing to revoke. Only if the machine says `listening`
-  does the hub add a `tailnet` target (`hub/targets/add`) and connect. A machine with no SSH
+  and `tailnet/enroll` (with a fresh secret), and closes. HIRD generates no SSH key, writes
+  nothing to `authorized_keys` and records no SSH key, so there is nothing to revoke. Only if the
+  machine says `listening` does the hub add a `tailnet` target (`hub/targets/add`), keep the
+  machine's secret before the target first connects, and connect. A machine with no SSH
   server must join from the machine itself ([tailnet-transport](decisions/tailnet-transport.md#joining-from-the-machine-owner-2026-12-17)).
 - **Remove** (`hub/tailnet/remove`) of a `tailnet` target: when it is connected and has the
   feature, `tailnet/release { opId, node }` first, then the target is forgotten. When it is not
   connected (or cannot be told), it is forgotten anyway and the window says the machine still
-  lists this hub in its `~/.hird/hubs.json`.
+  lists this hub in its `~/.hird/hubs.json`. When another target of the same machine stays (its
+  host or a WSL distro on it), the machine is not told and the window says why. The hub deletes
+  the machine's secret with its last tailnet target.
 
 Removing any target keeps its threads' view state (settled, pinned, muted) in the drafts store
 under the target id, so the same id coming back finds it again.
@@ -1025,7 +1031,7 @@ listens nowhere and looks again every 30 s. Each connection then goes through th
 hub asks a target to serve it over Tailscale with `tailnet/enroll`
 ([protocol](03-protocol.md#tailnet-enrolment)). `hirdd` checks Tailscale (`tailscale status
 --json`, with the WSL rule above: inside WSL only the distro's own node), adds the hub to
-`hubs.json` (the same node only renames it), then installs and starts `hirdd listen` as a
+`hubs.json` with its secret (the same node replaces its name and secret), then installs and starts `hirdd listen` as a
 service **of this user, never root**:
 
 - **Linux** (and a WSL distro with its own node): a systemd user unit,

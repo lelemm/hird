@@ -26,7 +26,8 @@ use hird_protocol::attach::{
 };
 use hird_protocol::methods::{TailnetEnroll, TailnetRelease};
 use hird_protocol::rpc::{ErrorCode, ErrorObject, RpcId};
-use hird_protocol::{Capability, OpId, TailnetEnrollParams, TailnetEnrollResult, TailnetHub, TailnetReleaseParams, TargetId, TargetName};
+use hird_protocol::{Capability, OpId, TailnetEnrollHub, TailnetEnrollParams, TailnetEnrollResult, TailnetHub, TailnetReleaseParams, TargetId, TargetName};
+use hird_transport::tailnet::TailnetSecret;
 use zeroize::Zeroizing;
 
 use super::{ClientKey, Core, CoreEvent, Pending, err, hub_err, parse, state, to_value};
@@ -61,9 +62,21 @@ pub(crate) enum Event {
 
 #[derive(Debug)]
 enum Kind {
-    Switch { needs: Vec<hird_protocol::TailnetNeed>, line: Option<String> },
-    Add { name: TargetName, host: String },
+    /// `secret`: generated when `tailnet/enroll` is sent, kept only once the switch happens.
+    Switch { needs: Vec<hird_protocol::TailnetNeed>, line: Option<String>, secret: Option<TailnetSecret> },
+    /// `secret`: generated for the add session, kept only once the target is added.
+    Add { name: TargetName, host: String, secret: TailnetSecret },
     Remove,
+}
+
+/// A fresh secret for one target (docs/decisions/tailnet-hub-secret.md), from the OS CSPRNG.
+fn new_secret() -> Result<TailnetSecret, ErrorObject> {
+    TailnetSecret::generate().map_err(|e| unavailable(format!("the hub could not make the machine's secret: {e}")))
+}
+
+/// The hub as `tailnet/enroll` sends it: with the target's secret.
+pub(crate) fn enroll_hub(hub: TailnetHub, secret: &TailnetSecret) -> TailnetEnrollHub {
+    TailnetEnrollHub { node: hub.node, name: hub.name, secret: secret.to_hex() }
 }
 
 /// One operation under way.
@@ -183,7 +196,7 @@ impl Core {
         if !allows {
             return Err(unavailable(format!("the HIRD on {} cannot serve over Tailscale yet: update it first", t.def.name.as_str())));
         }
-        self.tailnet_begin(&p.op_id, client, id, Some(p.id.clone()), Kind::Switch { needs: Vec::new(), line: None })?;
+        self.tailnet_begin(&p.op_id, client, id, Some(p.id.clone()), Kind::Switch { needs: Vec::new(), line: None, secret: None })?;
         self.tailnet_hub(&p.op_id);
         Ok(None)
     }
@@ -197,6 +210,14 @@ impl Core {
         match (&o.kind, hub) {
             (Kind::Switch { .. }, Err(e)) => self.tailnet_finish(&op, Err(unavailable(format!("this hub's own machine is not known to Tailscale: {e}")))),
             (Kind::Switch { .. }, Ok(hub)) => {
+                let secret = match new_secret() {
+                    Ok(secret) => secret,
+                    Err(e) => return self.tailnet_finish(&op, Err(e)),
+                };
+                let hub = enroll_hub(hub, &secret);
+                if let Some(Op { kind: Kind::Switch { secret: kept, .. }, .. }) = self.tailnet_ops.ops.get_mut(&op) {
+                    *kept = Some(secret);
+                }
                 self.tailnet_progress(&op, "enroll", format!("Asking {name} to serve this hub over Tailscale…"));
                 let params = TailnetEnrollParams { op_id: op.clone(), hub };
                 if !self.send::<TailnetEnroll>(&target, &params, Pending::Tailnet(Ask::Enroll(op.clone()))) {
@@ -292,21 +313,39 @@ impl Core {
                 reason: "SSH is not available in this hub.".into(),
             }),
         };
+        // The secret the machine now holds, kept under the target's id before the switch: the
+        // new connector proves it from its first attempt.
+        let secret = match self.tailnet_ops.ops.get_mut(op) {
+            Some(Op { kind: Kind::Switch { secret, .. }, .. }) => secret.take(),
+            _ => None,
+        };
+        let Some(secret) = secret else {
+            return self.tailnet_finish(op, Err(unavailable("the machine's secret was lost; nothing was switched")));
+        };
+        let secrets = crate::tailnet_secrets::SecretStore::new(&self.cfg.paths.data_dir);
+        let previous = match secrets.get(&r.node).and_then(|before| secrets.put(&r.node, &secret).map(|()| before)) {
+            Ok(before) => before,
+            Err(e) => {
+                return self.tailnet_finish(op, Err(hub_err(codes::TAILNET_UNAVAILABLE, format!("{} served over Tailscale, but the hub could not keep its secret ({e}); nothing was switched", ssh.host))));
+            }
+        };
         // The new route, under the same id: threads and view state stay.
         let transport = TargetTransport::Tailnet(TailnetTransport { node: r.node.clone(), host, wsl: None });
         self.settings.targets[index].transport = transport;
         if let Err(e) = self.save_settings() {
             self.settings.targets[index] = before;
+            let _ = secrets.restore(&r.node, previous.as_ref());
             return self.tailnet_finish(op, Err(hub_err(codes::TAILNET_UNAVAILABLE, format!("{} served over Tailscale, but the hub could not save the change: {}", ssh.host, e.message))));
         }
         let def = self.settings.targets[index].clone();
         if let Some(t) = self.targets.get_mut(target) {
             t.def = def;
         }
+        self.tailnet_secret_renewed(&r.node, target);
         // Closing the SSH connection releases the server for Revoke (invariant 1).
         self.stop_target(target, state(ConnectionStatus::Connecting, Some("switching to Tailscale".into())));
         self.targets_changed();
-        if let Some(Op { kind: Kind::Switch { needs, line }, .. }) = self.tailnet_ops.ops.get_mut(op) {
+        if let Some(Op { kind: Kind::Switch { needs, line, .. }, .. }) = self.tailnet_ops.ops.get_mut(op) {
             *needs = r.needs;
             if let Plan::Revoke { line: l, .. } = &plan {
                 *line = Some(l.clone());
@@ -394,7 +433,9 @@ impl Core {
         let token = d.gate.setup(&ident).ok_or_else(|| {
             hub_err(codes::TARGET_CONNECTED, format!("{} is connected (or being set up): the add session runs only while it has no live connection", ident.label()))
         })?;
-        self.tailnet_begin(&op_id, client, id, None, Kind::Add { name: TargetName::new(trimmed), host })?;
+        let secret = new_secret()?;
+        let enroll_secret = secret.clone();
+        self.tailnet_begin(&op_id, client, id, None, Kind::Add { name: TargetName::new(trimmed), host, secret })?;
         let client_info = crate::ssh::add::Client { build: self.cfg.build.clone(), host: self.cfg.host_name.clone(), id: self.settings.client_id.clone() };
         let hub = self.cfg.tailnet.hub_node();
         let tx = self.tx.clone();
@@ -406,7 +447,7 @@ impl Core {
                     step: "signIn",
                     text: format!("Signing in to {} and setting HIRD up there…", ident.label()),
                 }));
-                crate::ssh::add::enroll(&d, &ident, credential, client_info, op_id.clone(), hub).await
+                crate::ssh::add::enroll(&d, &ident, credential, client_info, op_id.clone(), enroll_hub(hub, &enroll_secret)).await
             }
             .await;
             drop(token);
@@ -416,8 +457,8 @@ impl Core {
     }
 
     fn tailnet_on_added(&mut self, op: &OpId, outcome: Result<TailnetEnrollResult, Fail>) {
-        let Some(Op { kind: Kind::Add { name, host }, .. }) = self.tailnet_ops.ops.get(op) else { return };
-        let (name, host) = (name.clone(), host.clone());
+        let Some(Op { kind: Kind::Add { name, host, secret }, .. }) = self.tailnet_ops.ops.get(op) else { return };
+        let (name, host, secret) = (name.clone(), host.clone(), secret.clone());
         let r = match outcome {
             Err(f) => return self.tailnet_finish(op, Err(hub_err(f.code, f.message))),
             Ok(r) => r,
@@ -429,9 +470,9 @@ impl Core {
         }
         let host = if r.host.trim().is_empty() { host } else { r.host.trim().trim_end_matches('.').to_owned() };
         self.tailnet_progress(op, "add", format!("Adding {} and connecting over Tailscale…", name.as_str()));
-        let transport = TargetTransport::Tailnet(TailnetTransport { node: r.node, host, wsl: None });
+        let transport = TargetTransport::Tailnet(TailnetTransport { node: r.node.clone(), host, wsl: None });
         let outcome = self
-            .targets_add(TargetsAddParams { name, transport, enabled: true })
+            .targets_add_with_secret(TargetsAddParams { name, transport, enabled: true }, Some((&r.node, &secret)))
             .and_then(|v| serde_json::from_value::<TargetResult>(v).map_err(|e| err(ErrorCode::InternalError, e.to_string())))
             .map(|t| to_value(&HubTailnetAddResult { target: t.target, needs: r.needs }));
         self.tailnet_finish(op, outcome);
@@ -441,10 +482,24 @@ impl Core {
 
     fn tailnet_remove(&mut self, client: ClientKey, id: &RpcId, p: &HubTailnetRemoveParams) -> Result<Option<Value>, ErrorObject> {
         let t = self.targets.get(&p.id).ok_or_else(|| err(ErrorCode::TargetUnknown, "no such target"))?;
-        if !matches!(t.def.transport, TargetTransport::Tailnet(_)) {
+        let TargetTransport::Tailnet(n) = &t.def.transport else {
             return Err(unavailable("this target is not reached over Tailscale: remove it with hub/targets/remove"));
-        }
+        };
         let name = t.def.name.as_str().to_owned();
+        // The machine keeps one entry (and one secret) per hub for all its targets: while another
+        // target of it stays, the machine is not told to stop serving this hub.
+        let sibling = self
+            .settings
+            .targets
+            .iter()
+            .find(|o| o.id != p.id && matches!(&o.transport, TargetTransport::Tailnet(m) if m.node == n.node))
+            .map(|o| o.name.as_str().to_owned());
+        if let Some(sibling) = sibling {
+            self.tailnet_begin(&p.op_id, client, id, Some(p.id.clone()), Kind::Remove)?;
+            let note = format!("{sibling} is on the same machine and still uses it, so the machine keeps serving this hub.");
+            self.tailnet_forget(&p.op_id, &p.id, None, Some(note));
+            return Ok(None);
+        }
         let conn = t.conn.as_ref().filter(|c| c.ready);
         let can_release = conn.and_then(|c| c.session.features()).is_some_and(|f| f.allows(&Capability::TailnetEnroll));
         let connected = conn.is_some();
@@ -468,6 +523,28 @@ impl Core {
         }
         let outcome = self.targets_remove(&TargetsRemoveParams { id: target.clone() }).map(|_| to_value(&HubTailnetRemoveResult { released, note }));
         self.tailnet_finish(op, outcome);
+    }
+
+    // ── the machine's secret ────────────────────────────────────────────────────────────
+
+    /// Whether a tailnet target of the machine `node` is still configured.
+    pub(super) fn tailnet_node_in_use(&self, node: &str) -> bool {
+        self.settings.targets.iter().any(|t| matches!(&t.transport, TargetTransport::Tailnet(n) if n.node == node))
+    }
+
+    /// The machine `node` was enrolled again with a new secret (`hubs.json` keeps one per hub):
+    /// its other running tailnet targets reconnect, so their connectors prove the new one.
+    pub(super) fn tailnet_secret_renewed(&mut self, node: &str, except: &TargetId) {
+        let others: Vec<TargetId> = self
+            .targets
+            .iter()
+            .filter(|(id, t)| *id != except && t.supervisor.is_some() && matches!(&t.def.transport, TargetTransport::Tailnet(n) if n.node == node))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in others {
+            self.stop_target(&id, state(ConnectionStatus::Connecting, Some("the machine's Tailscale secret was renewed".into())));
+            self.start_target(&id);
+        }
     }
 
     // ── events ──────────────────────────────────────────────────────────────────────────

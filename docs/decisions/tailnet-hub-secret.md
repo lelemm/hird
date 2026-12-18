@@ -27,7 +27,13 @@ trusted machine.
 - **On the target.** The secret is stored in that hub's entry in `~/.hird/hubs.json` (`0600` in
   `0700`). Re-enrolling the same hub replaces it.
 - **On the hub.** It is stored in `<data>/tailnet/secrets.json` (`0600` in `0700`), keyed by
-  target id, beside the target's node id. It is never in settings, the target list, the attach
+  the machine's stable node id: **one secret per hub and machine**, as the listener keeps one
+  `hubs.json` entry per hub. Every target of one machine (its host and the WSL distros reached
+  through it) proves the same secret. Re-enrolling the machine from any of its targets replaces
+  it on both ends, and the machine's other running targets reconnect with the new one. The
+  secret is deleted when the machine's last tailnet target is removed (`hub/targets/remove` or
+  `hub/tailnet/remove`); while another target of the machine stays, `hub/tailnet/remove` does
+  not send `tailnet/release` and says so. It is never in settings, the target list, the attach
   protocol, the cache, logs, journals, diagnostics or the operation log. The operation log
   records that an enrolment happened, never its params.
 - **A move.** Until the move wizard exists, a hub move carries `secrets.json` as it carries
@@ -68,5 +74,5 @@ as an accepted risk in the threat model.
 
 The secret is HIRD-generated: not a password and not one of the user's keys. It follows the
 rules for HIRD's own SSH keys. It is user-only wherever it is written. It is never shown or
-copied except by an interim move. It is deleted when the target is removed (`tailnet/release`
-removes the target's copy).
+copied except by an interim move. The hub deletes its copy when the machine's last tailnet
+target is removed, and `tailnet/release` removes the machine's copy with the hub's entry.

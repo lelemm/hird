@@ -16,7 +16,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use hird_protocol::methods::{Method, TailnetEnroll};
 use hird_protocol::session::{ClientSession, SessionEvent};
-use hird_protocol::{Capability, ClientInfo, OpId, TailnetEnrollParams, TailnetEnrollResult, TailnetHub};
+use hird_protocol::{Capability, ClientInfo, OpId, TailnetEnrollHub, TailnetEnrollParams, TailnetEnrollResult};
 use hird_transport::{ConnectCtx, Connector, SshConfig, SshConnector, SshSignIn};
 
 use super::askpass::Askpass;
@@ -49,7 +49,7 @@ pub(crate) struct Client {
 /// Signs in once, runs stage 0 and `hirdd connect`, asks it to serve `hub` over Tailscale,
 /// and closes. `credential` empty: Tailscale SSH or the user's own `ssh` setup, never
 /// prompting; refused then → [`codes::SSH_SIGN_IN_NEEDED`].
-pub(crate) async fn enroll(d: &SshDefaults, id: &Ident, credential: Credential, client: Client, op: OpId, hub: TailnetHub) -> Result<TailnetEnrollResult, Fail> {
+pub(crate) async fn enroll(d: &SshDefaults, id: &Ident, credential: Credential, client: Client, op: OpId, hub: TailnetEnrollHub) -> Result<TailnetEnrollResult, Fail> {
     let mut config = SshConfig::new(d.target(id), d.bundle.clone());
     config.shell.clone_from(&d.shell);
     config.env.clone_from(&d.env);
@@ -107,7 +107,7 @@ pub(crate) async fn enroll(d: &SshDefaults, id: &Ident, credential: Credential, 
 
 /// `initialize`, then `tailnet/enroll`, over the stream; the stream (and the `ssh` child) is
 /// dropped on return.
-async fn talk(stream: hird_transport::Stream, client: Client, op: OpId, hub: TailnetHub) -> Result<TailnetEnrollResult, Fail> {
+async fn talk(stream: hird_transport::Stream, client: Client, op: OpId, hub: TailnetEnrollHub) -> Result<TailnetEnrollResult, Fail> {
     let hird_transport::Stream { mut reader, mut writer, child } = stream;
     let _child = child;
     let info = ClientInfo { name: "hird".into(), version: client.build, host: Some(client.host), id: client.id };

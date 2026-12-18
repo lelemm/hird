@@ -20,13 +20,13 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { TailnetEnrollResult, TailnetHub, TailnetNeed, TailnetReleaseResult } from "../protocol/generated/types.js";
+import type { TailnetEnrollHub, TailnetEnrollResult, TailnetNeed, TailnetReleaseResult } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
 import { run as runProgram, type RunResult } from "../util/exec.js";
 import { buildNumber, buildToRun, bundlePath, installedBuilds } from "./builds.js";
 import {
   clearListenState, hubsPath, pidAlive, readHubs, readListenState, runningInWsl,
-  tailscaleRunner, writeHubs, type HubEntry, type TailnetListener, type TailscaleRunner,
+  tailscaleRunner, writeHubs, SECRET_HEX, type HubEntry, type TailnetListener, type TailscaleRunner,
 } from "./listener.js";
 
 export const UNIT_NAME = "hird-listen.service";
@@ -297,13 +297,19 @@ export class TailnetService {
     return next;
   }
 
-  enroll(hub: TailnetHub): Promise<TailnetEnrollResult> {
+  /** `hub.secret` (64 lowercase hex, docs/decisions/tailnet-hub-secret.md) goes into the hub's
+   *  `hubs.json` entry, replacing an earlier one; it is never logged or returned. */
+  enroll(hub: TailnetEnrollHub): Promise<TailnetEnrollResult> {
     const node = hub?.node;
     if (typeof node !== "string" || !node || node.length > 256 || /[\x00-\x1f\x7f]/.test(node)) {
       throw new RpcError("invalid_params", "hub.node must be a Tailscale node id");
     }
     const rawName = typeof hub.name === "string" ? hub.name.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 256) : "";
-    const entry: HubEntry = { node, name: rawName || node };
+    const secret = hub.secret;
+    if (typeof secret !== "string" || !SECRET_HEX.test(secret)) {
+      throw new RpcError("invalid_params", "hub.secret must be 64 lowercase hex digits");
+    }
+    const entry: HubEntry = { node, name: rawName || node, secret };
     return this.serial(() => this.doEnroll(entry));
   }
 
