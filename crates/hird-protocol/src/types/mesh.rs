@@ -544,6 +544,14 @@ open_union! {
         CloneChunk(super::CloneChunkQuery) = "cloneChunk",
         /// Where a clone there stands; or cancel it (`meshClone`).
         CloneStatus(super::CloneStatusQuery) = "cloneStatus",
+        /// `dashboard_list` across every target (answered by the hub, docs/19-dashboards.md).
+        DashboardList(super::DashboardListQuery) = "dashboardList",
+        /// `dashboard_get` there.
+        DashboardGet(super::DashboardGetQuery) = "dashboardGet",
+        /// `dashboard_update` there.
+        DashboardUpdate(super::DashboardUpdateQuery) = "dashboardUpdate",
+        /// `dashboard_request_access` there.
+        DashboardRequestAccess(super::DashboardRequestAccessQuery) = "dashboardRequestAccess",
     }
 }
 

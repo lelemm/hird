@@ -126,6 +126,9 @@ open_enum! {
         Schedules = "schedules",
         /// As a daemon feature: `hirdd` runs schedules on forge events (`ScheduleWhen::Forge`).
         ScheduleForgeEvents = "scheduleForgeEvents",
+        /// As a daemon feature: `hirdd` keeps dashboards (`dashboard/*`, the `dashboard_*`
+        /// mesh tools and the dashboard mesh queries, docs/19-dashboards.md).
+        Dashboards = "dashboards",
         ThreadFamilyRetention = "threadFamilyRetention",
         /// The participant can close and reconcile native family Delete operations.
         ThreadFamilyDelete = "threadFamilyDelete",

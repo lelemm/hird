@@ -2380,6 +2380,7 @@ impl Client {
                         permission_mode: None,
                         turn_active: None,
                         running_commands: None,
+                        surface: None,
                     };
                     self.state.upsert_summary(&target, summary);
                 }

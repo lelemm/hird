@@ -500,6 +500,10 @@ pub struct ThreadSummary {
     /// Live shell processes belonging to this thread, independent of its turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running_commands: Option<Vec<RunningCommand>>,
+    /// The thread's main view; absent: the chat. `dashboard`: a dashboard thread
+    /// (docs/19-dashboards.md). Set once, at `thread/start`, and kept by a fork.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<super::ThreadSurface>,
 }
 
 /// The model / effort / mode the harness reports it is **actually** using.
@@ -739,6 +743,10 @@ pub struct ThreadStartParams {
     /// contacts form when the agent first messages them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peers: Option<Vec<Address>>,
+    /// The thread's main view (**New ▸ Dashboard**: `dashboard`, under the target's
+    /// `dashboards` feature). Absent: the chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<super::ThreadSurface>,
     /// The first message.
     pub input: Vec<InputPart>,
 }

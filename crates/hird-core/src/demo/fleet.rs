@@ -393,6 +393,7 @@ impl Fleet {
             permission_mode: None,
             turn_active: None,
             running_commands: None,
+            surface: None,
         };
         let effective = self.effective_for(key, instance, model_id);
         self.threads.insert(
