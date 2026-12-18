@@ -34,6 +34,9 @@ struct SshWireRecord {
     comment: Option<String>,
     #[serde(default)]
     at_ms: i64,
+    /// The tailnet target this server's machine became while HIRD's key stayed there.
+    #[serde(default)]
+    tailnet: Option<hird_protocol::TargetId>,
 }
 
 /// `(host, port, user)` with the defaults filled in, as the hub compares servers.
@@ -80,10 +83,24 @@ impl Client {
         let zone = self.ssh_zone;
         let date = |ms: i64| crate::time::date_in(ms.div_euclid(1000), zone);
         let mut mapped = Vec::new();
+        let mut servers = std::collections::BTreeMap::new();
         for t in &self.state.targets {
-            let TargetTransport::Ssh(s) = &t.entry.transport else { continue };
-            let me = server(&s.host, s.port, s.user.as_deref());
-            let found = wire.iter().find(|w| server(&w.host, w.port, w.user.as_deref()) == me);
+            let found = match &t.entry.transport {
+                TargetTransport::Ssh(s) => {
+                    let me = server(&s.host, s.port, s.user.as_deref());
+                    wire.iter().find(|w| server(&w.host, w.port, w.user.as_deref()) == me)
+                }
+                // A switched machine that still has HIRD's key: shown (and revoked) on its
+                // tailnet target.
+                TargetTransport::Tailnet(_) => {
+                    let found = wire.iter().find(|w| w.record.tailnet.as_ref() == Some(&t.entry.id));
+                    if let Some(w) = found {
+                        servers.insert(t.entry.id.clone(), server(&w.host, w.port, w.user.as_deref()));
+                    }
+                    found
+                }
+                _ => continue,
+            };
             let record = found.map_or(SetupRecord::NotSetUp, |w| {
                 let r = &w.record;
                 let key = || InstalledKey { line: r.line.clone().unwrap_or_default(), comment: r.comment.clone().unwrap_or_default() };
@@ -98,6 +115,7 @@ impl Client {
             });
             mapped.push((t.entry.id.clone(), record));
         }
+        self.state.ssh_record_servers = servers;
         for (id, record) in mapped {
             if record == SetupRecord::NotSetUp {
                 self.state.ssh_records.remove(&id);
@@ -149,6 +167,23 @@ mod tests {
             })
             .unwrap_or_else(|| panic!("{method} was not sent"));
         wire.borrow_mut().inbox.push_back(Message::Response { id, result });
+    }
+
+    #[test]
+    fn a_kept_key_of_a_switched_server_shows_on_its_tailnet_target_and_revokes_that_server() {
+        let wire = Rc::new(RefCell::new(Wire::default()));
+        let mut c = Client::new(Box::new(Mock(wire.clone())), "b", ClientId::new("w"));
+        let box_t = json!({ "id": "t1", "name": "box", "transport": { "kind": "tailnet", "node": "nBox", "host": "box.tail0.ts.net" }, "enabled": true, "state": { "status": "connected" } });
+        answer(&wire, "hub/hello", json!({ "build": "b", "targets": [box_t] }));
+        c.pump();
+        answer(&wire, hub_names::SSH_RECORDS, json!({ "records": [
+            { "host": "box.lan", "port": 22, "user": "dev", "record": { "kind": "installedByHird", "line": "ssh-ed25519 AAAA hird:h:1", "comment": "hird:h:1", "atMs": 1, "tailnet": "t1" } }
+        ] }));
+        c.pump();
+        let t1 = hird_protocol::TargetId::new("t1");
+        assert!(matches!(c.state.ssh_records.get(&t1), Some(SetupRecord::InstalledByHird { .. })));
+        let conn = c.state.revoke_conn(&t1).expect("the server the record names");
+        assert_eq!((conn.name.as_str(), conn.host.as_str(), conn.port, conn.user.as_str()), ("box", "box.lan", 22, "dev"));
     }
 
     #[test]

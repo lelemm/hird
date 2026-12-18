@@ -43,6 +43,7 @@ import { HubHost, type HubHostOptions } from "./hub-host.js";
 import { ResourceCoordinator } from "./resource-coordinator.js";
 import { Schedules, type ScheduleClock } from "./schedules.js";
 import { TailnetService, defaultServiceDeps, type ServiceDeps } from "../tailnet/service.js";
+import { defaultSshKeyDeps, removeSshKey, type SshKeyDeps } from "../tailnet/ssh-key.js";
 import { METHODS } from "../protocol/generated/constants.js";
 import { RpcError } from "../protocol/rpc.js";
 
@@ -100,6 +101,8 @@ export interface DaemonConfig {
   hubHost?: HubHostOptions;
   /** tailnet/enroll and tailnet/release: tests inject the runners and a temporary home. */
   tailnet?: Partial<ServiceDeps>;
+  /** sshKey/remove: tests point it at a temporary `authorized_keys`. */
+  sshKeys?: Partial<SshKeyDeps>;
   /** Schedules (P627): tests inject the clock. */
   schedules?: { clock?: ScheduleClock };
 }
@@ -454,6 +457,12 @@ export class Daemon implements FrozenCoreHost {
       this.extraMethods.set(METHODS.TAILNET_RELEASE, (client, p) => {
         gate(client);
         return this.core.ops.run(METHODS.TAILNET_RELEASE, p.opId, () => tailnet.release(p.node));
+      });
+      // HIRD's own SSH key, removed over the live connection once a switch to Tailscale answers.
+      const sshKeys: SshKeyDeps = { ...defaultSshKeyDeps(config.home), ...config.sshKeys };
+      this.extraMethods.set(METHODS.SSH_KEY_REMOVE, (client, p) => {
+        if (!client.view.features.allows("sshKeyRemove")) throw new RpcError("capability_missing", "sshKey/remove was not negotiated");
+        return this.core.ops.run(METHODS.SSH_KEY_REMOVE, p.opId, async () => removeSshKey(sshKeys, typeof p.key === "string" ? p.key : "", typeof p.id === "string" ? p.id : ""));
       });
       // A service definition left pointing at a removed runtime or build is mended; a running
       // listener is never restarted.

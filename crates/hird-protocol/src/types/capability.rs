@@ -28,6 +28,10 @@ open_enum! {
         /// This target's `hirdd` answers `tailnet/enroll` and `tailnet/release`
         /// (docs/decisions/tailnet-transport.md).
         TailnetEnroll = "tailnetEnroll",
+        /// This target's `hirdd` answers `sshKey/remove`: it removes the SSH key HIRD installed
+        /// for it from the user's own `authorized_keys`, over the live connection
+        /// (docs/02-architecture.md#getting-a-machine-onto-tailscale).
+        SshKeyRemove = "sshKeyRemove",
         /// This target supports interactive PTY sessions.
         Terminal = "terminal",
         /// `hirdd` answers `desktop/endpoints` and `desktop/probe`: where the graphical desktop of this machine (the

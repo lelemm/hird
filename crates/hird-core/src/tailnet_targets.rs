@@ -54,6 +54,14 @@ impl TailnetTargets {
         }
     }
 
+    /// Tailnet operations the hub's stop cut short, as it listed them (until dismissed).
+    pub fn interrupted(&self) -> &[hird_protocol::attach::HubTailnetInterrupted] {
+        match &self.machines {
+            Some(Ok(r)) => &r.interrupted,
+            _ => &[],
+        }
+    }
+
     /// A switch, remove or add is waiting for the hub.
     pub fn busy(&self) -> bool {
         self.op.as_ref().is_some_and(TailnetOp::running) || self.add.as_ref().is_some_and(AddMachine::working)
@@ -92,8 +100,9 @@ impl TailnetOp {
 /// How a **Use Tailscale** or **Remove** ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TailnetOutcome {
-    /// The target now uses its `tailnet` transport.
-    Switched { needs: Vec<TailnetNeed>, key: Option<HubTailnetKey> },
+    /// The target now uses its `tailnet` transport. `connected`: it answered over Tailscale
+    /// before the hub replied (`Some(false)`: not yet; absent from older hubs).
+    Switched { needs: Vec<TailnetNeed>, key: Option<HubTailnetKey>, connected: Option<bool> },
     /// The machine's `hirdd` is not listening yet: nothing changed, `needs` says why.
     NotSwitched { needs: Vec<TailnetNeed> },
     /// The target is gone; `note` is what the hub could not do.

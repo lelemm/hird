@@ -37,8 +37,8 @@ A new transport kind, `tailnet`:
 
 - **`hirdd` is resident.** `hirdd serve` already outlives the connection. It now also starts at
   login, by a user-level service. On Linux, a systemd user unit, with linger so it runs without
-  a session; when enabling linger needs root, HIRD shows the command (`sudo loginctl
-  enable-linger <user>`) and changes nothing itself. On macOS, a LaunchAgent. On Windows, a
+  a session; when linger is off, HIRD shows the command (`sudo loginctl enable-linger <user>`)
+  and changes nothing itself, even where it could (owner, 2026-12-18). On macOS, a LaunchAgent. On Windows, a
   per-user logon task, as the hub's own start at login.
 - **It listens on the tailnet only.** It binds exactly the addresses Tailscale reports for the
   machine, never a wildcard, on port 47381 (owner, 2026-12-17; beside the hub's 47380). As the
@@ -170,11 +170,17 @@ place of `ssh … hird hub-bridge`. This is the second phase; the target transpo
 
 While the old SSH connection is still up, the hub installs the service and authorises itself
 (`tailnet/enroll`, with the target's new secret: [tailnet-hub-secret](tailnet-hub-secret.md)).
-It then switches the target to `tailnet` and closes the SSH connection. Only then does Revoke of
-HIRD's own key run, in its own short SSH session, so no SSH session is ever open beside the
-tailnet connection (invariant 1). The built order is enrol → switch → close → Revoke. Each step is
-an explicit user action, shown with what it will do. The target id,
-threads and view state stay the same.
+It switches only a machine of the hub's own Tailscale login, and only one host user per machine,
+checked by node. Otherwise it undoes the enrolment over the same connection. It then switches the
+target to `tailnet`, closes the SSH connection and connects over Tailscale. HIRD's own key goes
+only once the target answers there, removed by its `hirdd` over that connection
+(`sshKey/remove`), so no SSH session is ever open beside the tailnet connection (invariant 1) and a
+target that does not answer keeps its way back over SSH. The built order is enrol → check →
+switch → close → connect → remove the key (owner, 2026-12-18, from the review of the migration
+wizard). A `hirdd` without `sshKeyRemove` keeps the earlier order: enrol → switch → close →
+Revoke in its own short SSH session → connect. Each step is an explicit user action, shown with
+what it will do, and recorded so that one the hub's stop cut short is shown afterwards. The
+target id, threads and view state stay the same.
 
 ## Defects found on 2026-12-17, fixed in this work
 

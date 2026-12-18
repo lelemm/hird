@@ -15,7 +15,7 @@ use hird_core::settings::targets_page::{
     self as model, ActionId, ActionStyle, ActionView, Confirmation, DistroControl, Field, FieldId,
     Flow, Row, RowKind, Section, SectionId, Status, Step, Tone,
 };
-use hird_core::ssh_setup::{Credential, Phase, Revoke, RevokePhase, SignInMethod, SshConn};
+use hird_core::ssh_setup::{Credential, Phase, Revoke, RevokePhase, SignInMethod};
 use hird_protocol::TargetId;
 use hird_protocol::attach::{SshTransport, TargetTransport, WslTransport};
 
@@ -1644,6 +1644,7 @@ fn apply_tailnet_flow(ui: &Ui, app: &mut HirdApp, flow: &Flow, action: &ActionVi
             }
         }
         A::TryAgain => app.client.tailnet_add_try_again(),
+        A::DismissInterrupted => app.client.tailnet_dismiss_interrupted(),
         A::Close | A::Done => {
             if app.client.state.tailnet.op.is_some() {
                 app.client.tailnet_close_op();
@@ -1693,8 +1694,7 @@ fn apply_tailnet_flow(ui: &Ui, app: &mut HirdApp, flow: &Flow, action: &ActionVi
 
 fn start_revoke(app: &mut HirdApp, target: Option<&TargetId>) {
     let input = if let Some(id) = target {
-        if let Some(t) = app.client.state.target(id)
-            && let TargetTransport::Ssh(s) = &t.entry.transport
+        if let Some(conn) = app.client.state.revoke_conn(id)
             && let Some(key) = app
                 .client
                 .state
@@ -1702,16 +1702,7 @@ fn start_revoke(app: &mut HirdApp, target: Option<&TargetId>) {
                 .get(id)
                 .and_then(|r| r.installed())
         {
-            Some((
-                id.clone(),
-                SshConn {
-                    name: t.entry.name.to_string(),
-                    host: s.host.clone(),
-                    port: s.port.unwrap_or(22),
-                    user: s.user.clone().unwrap_or_default(),
-                },
-                key.clone(),
-            ))
+            Some((id.clone(), conn, key.clone()))
         } else {
             None
         }
@@ -1813,6 +1804,7 @@ fn confirmation(ui: &Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hird_core::ssh_setup::SshConn;
     use crate::app::tests::demo_app;
     use egui::{Context, Event, Key, Modifiers, PointerButton};
     use std::{cell::RefCell, rc::Rc};
@@ -2340,6 +2332,7 @@ mod tests {
     fn hub_on_tailnet() -> hird_protocol::attach::HubTailnetMachinesResult {
         use hird_protocol::attach::{HubTailnetMachine, HubTailnetMachines, HubTailnetMachinesResult};
         HubTailnetMachinesResult {
+            interrupted: Vec::new(),
             hub: Some(hird_protocol::TailnetHub { node: "nHub".into(), name: "hub".into() }),
             tailnet: HubTailnetMachines {
                 machines: vec![HubTailnetMachine { name: "spare".into(), host: "spare.tail0.ts.net".into(), os: "linux".into(), tailscale_ssh: true, node: "nSpare".into() }],

@@ -449,7 +449,7 @@ export class ServerConnection implements ConnectionView {
     if (terminal && !terminal.unavailableReason) capabilities.push("terminal");
     capabilities.push("budgetTimeLimit", "transcription", "voiceCall", "voiceCallLanguage", "voiceCallPresence");
     if (this.host.hubHostSupported?.()) capabilities.push("hubHost", "hubHostRoutes");
-    if (this.host.tailnetEnrollSupported?.()) capabilities.push("tailnetEnroll");
+    if (this.host.tailnetEnrollSupported?.()) capabilities.push("tailnetEnroll", "sshKeyRemove");
     if (this.host.textSearchSupported?.()) capabilities.push("textSearch");
     if (this.host.channelsSupported?.()) capabilities.push("channels", "dialogFiles");
     if (threadFamilyRetention) capabilities.push("threadFamilyRetention");

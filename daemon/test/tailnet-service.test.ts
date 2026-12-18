@@ -241,16 +241,16 @@ test("Linux enrol: not listening without listen.json, or with a dead pid", { ski
   assert.equal((await svc.enroll(HUB)).listening, false);
 });
 
-test("linger: on → nothing; off → enabled without a password; refused → a linger need with the sudo command", { skip: process.platform === "win32" }, async () => {
+test("linger: on → nothing; off → a linger need with the sudo command, never turned on by HIRD", { skip: process.platform === "win32" }, async () => {
   const off = { "loginctl show-user me -p Linger": ok("Linger=no\n") };
-  const turnedOn = fake({}, off);
-  bound(turnedOn.deps.home);
-  assert.deepEqual((await new TailnetService(turnedOn.deps).enroll(HUB)).needs, []);
-  assert.ok(turnedOn.calls.map(cmd).includes("loginctl --no-ask-password enable-linger me"));
+  const on = fake();
+  bound(on.deps.home);
+  assert.deepEqual((await new TailnetService(on.deps).enroll(HUB)).needs, []);
 
-  const refused = fake({}, { ...off, "loginctl --no-ask-password enable-linger me": fail("Access denied") });
+  const refused = fake({}, off);
   bound(refused.deps.home);
   const r = await new TailnetService(refused.deps).enroll(HUB);
+  assert.ok(!refused.calls.map(cmd).some((c) => c.includes("enable-linger")), "HIRD never runs enable-linger");
   assert.equal(r.listening, true, "linger is a warning: the hub still switches");
   assert.equal(r.needs?.length, 1);
   assert.equal(r.needs?.[0]?.kind, "linger");

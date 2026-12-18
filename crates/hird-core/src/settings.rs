@@ -1114,6 +1114,7 @@ mod tests {
 
     fn hub_on_tailnet(known: bool) -> hird_protocol::attach::HubTailnetMachinesResult {
         hird_protocol::attach::HubTailnetMachinesResult {
+            interrupted: Vec::new(),
             hub: known.then(|| hird_protocol::TailnetHub { node: "nHub".into(), name: "hub".into() }),
             tailnet: hird_protocol::attach::HubTailnetMachines {
                 machines: Vec::new(),

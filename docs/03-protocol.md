@@ -312,6 +312,12 @@ short SSH session that adds a machine.
   warnings. When Tailscale is not installed, not running or not signed in, nothing is written:
   the result has empty `node` and `host`, `listening: false` and one `tailscale` need. How the
   service is installed on each system: [02-architecture](02-architecture.md#tailnet).
+- `sshKey/remove { opId, key, id }` (feature `sshKeyRemove`) removes the SSH key HIRD installed
+  for this user: every line of `~/.ssh/authorized_keys` holding exactly `key` (the public key's
+  base64 blob), and HIRD's record `~/.hird/ssh/<id>`. It returns `{ removed }` (`false`: the line
+  was already gone). It refuses (`policy_denied`) when that record is missing or names another
+  key, so it never removes a key HIRD did not install. The hub sends it over the target's
+  Tailscale connection once a switch connected ([02](02-architecture.md#getting-a-machine-onto-tailscale)).
 - `tailnet/release { opId, node }` removes that hub, and its secret, from `hubs.json`. It returns
   `{ remaining, uninstalled }`. The service is stopped and uninstalled only when no hub is left
   (then `hubs.json` is removed too); the listener stops shortly after the answer, which may
@@ -323,14 +329,19 @@ The window drives these through the hub, never directly (attach protocol, `hub/h
 - `hub/tailnet/machines {}` → `{ hub?: { node, name }, tailnet: { machines[{ name, host, os,
   tailscaleSsh, node }], unavailable? } }`: the hub's own node, and the machines of its login no
   target uses yet.
-- `hub/tailnet/switch { opId, id }` → `{ switched, target, needs, key? }`: **Use Tailscale** on a
-  connected SSH target. `key` is `none`, `revoked`, `kept { reason }` or
-  `removeByHand { line, reason }`.
+- `hub/tailnet/switch { opId, id }` → `{ switched, target, needs, key?, connected? }`: **Use
+  Tailscale** on a connected SSH target. `key` is `none`, `revoked`, `kept { reason }` or
+  `removeByHand { line, reason }`. `connected` says whether the target answered over Tailscale
+  before the hub replied (it waits at most a minute); it is absent when not switched.
 - `hub/tailnet/add { opId, name, node, host, port?, user?, fingerprint, password?, keyFile?,
   passphrase? }` → `{ target, needs }`: **Add machine…** through one short SSH session. Error
   `ssh_sign_in_needed`: sign in with a password or key file and call it again (a new `opId`).
 - `hub/tailnet/remove { opId, id }` → `{ released?, note? }`.
-- `hub/tailnet/progress { opId, step, text }`, hub → windows, as each step begins.
+- `hub/tailnet/progress { opId, step, text }`, hub → windows, as each step begins (`enroll`,
+  `check`, `revoke`, `verify`, `key`, `signIn`, `add`, `release`, `remove`).
+- `hub/tailnet/machines` also returns `interrupted[{ opId, target?, text, atMs }]`: operations
+  the hub's stop cut short, with what may have happened. `hub/tailnet/dismiss { opId }` → `{}`
+  forgets one. Nothing of them is sent again.
 
 Errors: `tailnet_unavailable` (not connected, not an SSH target, the hub's node unknown),
 `tailnet_not_enrolled` (the machine's HIRD refused or is too old), and the `hub/ssh/*` codes for
