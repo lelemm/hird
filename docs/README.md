@@ -33,6 +33,7 @@ Reference:
 - [Plan Mode](plan/plan-mode.md) — native planning, revision history and Diff review.
 - [Ephemeral BTW](plan/btw.md) — proposed side-chat behavior and adapter isolation gates.
 - [Screens](design/screens.md) — every screen, its mockups, and the design review.
+- [Move to Tailscale](design/ssh-to-tailnet-wizard.md) — proposal: a wizard that moves SSH targets to the tailnet transport.
 - [Harness surfaces](research/harness-surfaces.md) — what Codex and Claude Code actually expose,
   verified against installed versions.
 - [Browser on the target spike](research/browser-on-target-spike.md) — what Chrome and Edge's
