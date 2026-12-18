@@ -21,6 +21,7 @@ mod retention;
 mod retention_views;
 mod ssh;
 mod tailnet_log;
+mod tailnet_plan;
 mod tailnet_targets;
 mod telemetry;
 mod stream;
@@ -842,6 +843,7 @@ pub(crate) struct Core {
     /// SSH setup state: host keys to confirm, open install sessions.
     ssh: ssh::SshState,
     tailnet_ops: tailnet_targets::TailnetOps,
+    tailnet_plans: tailnet_plan::Plans,
     /// Hand-overs asked of older daemons, per target ([`Handover`]).
     handovers: HashMap<TargetId, Handover>,
     /// Rate limits of every account on every target (D161).
@@ -1020,6 +1022,7 @@ impl Core {
             starts: HashMap::new(),
             ssh: ssh::SshState::default(),
             tailnet_ops,
+            tailnet_plans: tailnet_plan::Plans::default(),
             handovers: HashMap::new(),
             limits: limits::LimitsState::new(loaded.rate_limits),
             exit: None,
@@ -1870,7 +1873,7 @@ impl Core {
                 None
             }
             attach::names::TRANSFER_START => self.transfer_start(client, id, params),
-            attach::names::TAILNET_MACHINES | attach::names::TAILNET_SWITCH | attach::names::TAILNET_ADD | attach::names::TAILNET_REMOVE | attach::names::TAILNET_DISMISS => {
+            attach::names::TAILNET_MACHINES | attach::names::TAILNET_SWITCH | attach::names::TAILNET_ADD | attach::names::TAILNET_REMOVE | attach::names::TAILNET_DISMISS | attach::names::TAILNET_PLAN => {
                 self.tailnet_request(client, id, method, params)
             }
             attach::names::TRANSFER_CONFIRM => Some(self.transfer_confirm(params)),
@@ -2527,6 +2530,7 @@ impl Core {
             finish_notice: Some(true),
             tailnet_machines: Some(true),
             tailnet_targets: Some(true),
+            tailnet_migrate: Some(true),
             latest_family_retention: self.retention.latest_report().cloned(),
             compression: hello.compression.as_deref().and_then(hird_protocol::compress::choose).map(|a| a.name().to_owned()),
         }))

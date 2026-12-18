@@ -32,6 +32,9 @@ open_enum! {
         /// for it from the user's own `authorized_keys`, over the live connection
         /// (docs/02-architecture.md#getting-a-machine-onto-tailscale).
         SshKeyRemove = "sshKeyRemove",
+        /// This target's `hirdd` answers `tailnet/probe`: a read-only check of what moving it to
+        /// Tailscale would need (docs/design/ssh-to-tailnet-wizard.md).
+        TailnetProbe = "tailnetProbe",
         /// This target supports interactive PTY sessions.
         Terminal = "terminal",
         /// `hirdd` answers `desktop/endpoints` and `desktop/probe`: where the graphical desktop of this machine (the

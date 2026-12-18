@@ -1051,7 +1051,7 @@ impl FakeDaemon {
                     ))
                 })
             }
-            names::TAILNET_ENROLL | names::TAILNET_RELEASE | names::SSH_KEY_REMOVE => {
+            names::TAILNET_ENROLL | names::TAILNET_RELEASE | names::SSH_KEY_REMOVE | names::TAILNET_PROBE => {
                 // Answered as set with `set_family_answer`; recorded in `family_calls`.
                 s.family_calls.push((method.into(), params));
                 s.family_answers.get(method).cloned().unwrap_or_else(|| {

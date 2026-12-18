@@ -28,7 +28,7 @@ const ID = /^[A-Za-z0-9._-]+$/;
 const KEY = /^[A-Za-z0-9+/]+={0,3}$/;
 
 /** Whether one `authorized_keys` line holds exactly this key as one of its fields. */
-function holds(line: string, key: string): boolean {
+export function holdsKey(line: string, key: string): boolean {
   return line.split(/\s+/).includes(key);
 }
 
@@ -42,7 +42,7 @@ export function removeSshKey(deps: SshKeyDeps, key: string, id: string): SshKeyR
   } catch {
     throw new RpcError("policy_denied", "HIRD has no record of installing this key here, so it does not remove it");
   }
-  if (!recorded.split(/\r?\n/).some((l) => holds(l, key))) {
+  if (!recorded.split(/\r?\n/).some((l) => holdsKey(l, key))) {
     throw new RpcError("policy_denied", "HIRD's record here is for another key, so it does not remove this one");
   }
   const ak = deps.authorizedKeys;
@@ -54,7 +54,7 @@ export function removeSshKey(deps: SshKeyDeps, key: string, id: string): SshKeyR
     text = "";
   }
   const lines = text.split("\n");
-  const kept = lines.filter((l) => !holds(l.replace(/\r$/, ""), key));
+  const kept = lines.filter((l) => !holdsKey(l.replace(/\r$/, ""), key));
   const removed = kept.length !== lines.length;
   if (removed) {
     const next = kept.join("\n");
@@ -72,7 +72,7 @@ export function removeSshKey(deps: SshKeyDeps, key: string, id: string): SshKeyR
         throw new RpcError("internal_error", `cannot rewrite ${ak}: ${(e as Error).message}`);
       }
     }
-    if (fs.readFileSync(ak, "utf8").split("\n").some((l) => holds(l.replace(/\r$/, ""), key))) {
+    if (fs.readFileSync(ak, "utf8").split("\n").some((l) => holdsKey(l.replace(/\r$/, ""), key))) {
       throw new RpcError("internal_error", `the line is still in ${ak}`);
     }
   }

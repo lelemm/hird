@@ -318,6 +318,22 @@ short SSH session that adds a machine.
   was already gone). It refuses (`policy_denied`) when that record is missing or names another
   key, so it never removes a key HIRD did not install. The hub sends it over the target's
   Tailscale connection once a switch connected ([02](02-architecture.md#getting-a-machine-onto-tailscale)).
+- `tailnet/probe { key?: { key } }` (feature `tailnetProbe`, sent with `tailnetEnroll`) is the
+  read-only check of **Move to Tailscale**. It writes nothing, installs and starts nothing, and
+  never changes linger. It returns `{ os, hostname, user, tailscale: { state, node?, host?,
+  login?, userId?, tagged, detail? }, service: { kind, linger?, detail? }, port: { state,
+  holder? }, listening, hubs[{ node, name }], wsl?: { distro, networkingMode?, pcName?, interop,
+  tailscaledAtBoot? }, key? }`. `tailscale.state` is `missing`, `stopped`, `needsLogin` or
+  `running`; inside WSL only the distro's own CLI and `tailscaled` socket count (never
+  `tailscale.exe`). `service.kind` is `systemd` (a user manager answers; `linger` is `on`, `off`
+  or `unknown` from `loginctl show-user`), `launchd`, `windows` or `none`. `port.state` comes
+  from a test bind of 47381 on `Self.TailscaleIPs`, closed at once: `free`, `ours` (HIRD's
+  listener runs), `other` (with the program when `ss -p` says), `windows` (WSL mirrored
+  networking, held where no Linux socket shows it) or `notChecked` (no addresses). `hubs` never
+  carries a secret. `wsl.pcName` is `hostname.exe` through interop, else the distro's host name;
+  `networkingMode` is `wslinfo --networking-mode`; `tailscaledAtBoot` is `systemctl is-enabled
+  tailscaled`. `key` (`present`, `absent`, `unknown`) answers whether the asked key blob is in
+  `~/.ssh/authorized_keys`. Not state-changing, no `opId`.
 - `tailnet/release { opId, node }` removes that hub, and its secret, from `hubs.json`. It returns
   `{ remaining, uninstalled }`. The service is stopped and uninstalled only when no hub is left
   (then `hubs.json` is removed too); the listener stops shortly after the answer, which may
@@ -342,11 +358,26 @@ The window drives these through the hub, never directly (attach protocol, `hub/h
 - `hub/tailnet/machines` also returns `interrupted[{ opId, target?, text, atMs }]`: operations
   the hub's stop cut short, with what may have happened. `hub/tailnet/dismiss { opId }` → `{}`
   forgets one. Nothing of them is sent again.
+- `hub/tailnet/plan { choices?[{ machine, side }] }` → `{ hub?, login?, unavailable?,
+  machines[] }` (`hub/hello` `tailnetMigrate`): the read-only check of **Move to Tailscale**
+  ([design](design/ssh-to-tailnet-wizard.md#step-1--check)). The hub sends `tailnet/probe` to
+  every connected SSH target whose `hirdd` has `tailnetEnroll` and `tailnetProbe`, over its live
+  connection and in parallel, waits at most 20 seconds, and changes nothing anywhere. Each
+  machine is `{ key, name, os?, node?, host?, side?, sides[], rows[] }`: `key` is `node:<id>`,
+  `pc:<name>` (a PC with WSL distros) or `host:<ssh host>`; `side` (`{ kind: "windows" }` or
+  `{ kind: "distro", distro }`) is the one node of a PC, and `sides` lists the choice when Windows
+  and a distro are both signed in to the hub's login (Windows first, the default; `choices`
+  picks another). Each row is `{ id, name, kind, state, fixes[{ text, command?, link?, action?
+  }], warnings[], through?, user? }` with `kind` `host`, `distroThroughPc`, `distroOwnNode`,
+  `windowsThroughDistro` or `unknown`, `state` `ready`, `needsFix`, `cannotMove`, `offline`,
+  `through` or `chooseOne`, and `action` `updateDaemon`, `checkAgain` or `connect`. `unavailable`
+  (with `tailscale up`) replaces the machines when the hub's own Tailscale cannot say its node.
 
 Errors: `tailnet_unavailable` (not connected, not an SSH target, the hub's node unknown),
 `tailnet_not_enrolled` (the machine's HIRD refused or is too old), and the `hub/ssh/*` codes for
 the add session. `DaemonSummary.tailnetEnroll` tells the window which targets can be offered
-**Use Tailscale**.
+**Use Tailscale**. A `hirdd` without `tailnetProbe` is listed by the plan as *Update HIRD on
+‹name› first*.
 
 ### Terminal
 

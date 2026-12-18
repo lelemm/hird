@@ -873,6 +873,34 @@ connection is reported as unknown, never sent again.
   machine over Tailscale, [tailnet-hub-secret](decisions/tailnet-hub-secret.md)); Use Tailscale
   and Add machine refuse a second.
 
+- **Move to Tailscale: the check** (`hub/tailnet/plan`, `hub/hello` `tailnetMigrate`;
+  [design](design/ssh-to-tailnet-wizard.md#step-1--check)). Read only: nothing is written on the
+  hub or on any target. The hub sends `tailnet/probe` to every connected SSH target whose
+  `hirdd` has `tailnetEnroll` and `tailnetProbe`, each over its own live connection (invariant 1),
+  all at once, and reads its own login's machines (`tailscale status --json`). It waits at most
+  20 seconds; a target that has not answered is shown as such, and nothing is sent again.
+  `tailnet/probe` reads the machine's own Tailscale (in WSL only the distro's own), the service
+  manager and linger, `hubs.json` (no secrets), WSL facts (distro, networking mode, the PC's
+  name from interop `hostname.exe`) and whether 47381 can be bound (a test bind, closed at once).
+  The hub then:
+  1. groups the targets by machine: by the node the probe names, by the PC's name for WSL
+     distros and Windows, else by the SSH host (a host that names a machine of the login goes to
+     that node);
+  2. on a PC with WSL distros, picks the **one node** that serves this hub: only a side signed in
+     to the hub's login, untagged, that the hub sees online counts. Windows alone or a distro
+     alone is the node; both: Windows, unless the window chose the distro (`choices`); neither:
+     every target of the PC *Cannot move*;
+  3. judges every row: Tailscale missing, stopped or signed out, the hub not seeing the peer,
+     linger off, port 47381 held → *Needs a fix* with the command (HIRD runs none); another
+     login, a tagged node, no systemd user manager → *Cannot move*; not connected → *Offline*;
+     an older `hirdd` → *Update HIRD first*; a distro behind its PC's Windows node, or Windows
+     behind a distro's node → *Through ‹side›* once that side can move; two host users of one
+     node → *Choose one*, or *Cannot move* when the node already has a host tailnet target.
+     Windows sign-in, macOS and another hub in `hubs.json` are warnings.
+
+  The move itself (`hub/tailnet/migrate`), **Back to SSH** and the reroute of WSL distros are
+  not built yet.
+
 Removing any target keeps its threads' view state (settled, pinned, muted) in the drafts store
 under the target id, so the same id coming back finds it again.
 

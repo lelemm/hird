@@ -479,6 +479,10 @@ pub mod names {
     /// Window → hub: forget a tailnet operation the hub's stop interrupted, once the user has
     /// read it ([`super::HubTailnetDismissParams`]).
     pub const TAILNET_DISMISS: &str = "hub/tailnet/dismiss";
+    /// Window → hub: the read-only check of **Move to Tailscale**: every SSH target probed over
+    /// its live connection, grouped by machine
+    /// ([`super::HubTailnetPlanParams`] → [`super::HubTailnetPlanResult`]).
+    pub const TAILNET_PLAN: &str = "hub/tailnet/plan";
     /// Window → hub: list targets.
     pub const TARGETS_LIST: &str = "hub/targets/list";
     /// Window → hub: add a target.
@@ -1307,6 +1311,10 @@ pub struct HelloResult {
     /// Absent from an older hub: none of them is offered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailnet_targets: Option<bool>,
+    /// The hub answers `hub/tailnet/plan` (**Move to Tailscale**). Absent from an older hub:
+    /// only **Use Tailscale…** is offered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet_migrate: Option<bool>,
     /// Latest journaled family operation, including a result that settled while no window was attached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_family_retention: Option<HubThreadFamilyUpdate>,

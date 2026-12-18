@@ -213,6 +213,10 @@ pub struct OwnNode {
     pub dns_name: Option<String>,
     /// Its Tailscale addresses.
     pub addresses: Vec<IpAddr>,
+    /// `OS` as Tailscale says it, lower case (`linux`, `windows`, `macos`); empty when not said.
+    pub os: String,
+    /// Tailscale says it is online (this host always is).
+    pub online: bool,
 }
 
 impl OwnNodes {
@@ -254,9 +258,11 @@ pub fn parse_own_nodes(status: &Value) -> Result<OwnNodes, String> {
             .and_then(Value::as_array)
             .map(|ips| ips.iter().filter_map(Value::as_str).filter_map(|ip| ip.parse().ok()).collect())
             .unwrap_or_default();
-        Some(OwnNode { node, name, dns_name, addresses })
+        let os = p.get("OS").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
+        let online = p.get("Online").and_then(Value::as_bool).unwrap_or(false);
+        Some(OwnNode { node, name, dns_name, addresses, os, online })
     };
-    let mut nodes: Vec<OwnNode> = status.get("Self").and_then(node_of).into_iter().collect();
+    let mut nodes: Vec<OwnNode> = status.get("Self").and_then(node_of).map(|n| OwnNode { online: true, ..n }).into_iter().collect();
     nodes.extend(
         status
             .get("Peer")
