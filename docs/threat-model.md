@@ -458,7 +458,8 @@ inspection executes catalog files, and neither alters a loaded revision.
   other thread.
 - `post_update` (and the `gist` of `ask_user_questions`) only sets the caller's own thread's
   gist, and only for a thread with no parent: a worker's is refused (`hirdd` reads its
-  `spawnedBy`, which the agent cannot set), and the gist on a worker's question is dropped: bounded plain text (600 bytes for `what`, 400 for each other field, at most four
+  `spawnedBy`, which the agent cannot set), and the gist on a worker's question is dropped. A
+  gist is bounded plain text (600 bytes for `what`, 400 for each other field, at most four
   questions), no unknown fields, stamped by `hirdd`. It is shown as text, never as markup or a
   link target, and never answers or creates a request; an agent can mislead only about itself,
   as its own transcript already could.
