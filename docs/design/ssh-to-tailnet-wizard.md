@@ -201,19 +201,21 @@ HIRD (a Windows target of this hub) lists that distro.
   `ID`, and the peer list shows the distro as a Linux node of its own).
 - **Row:** *‹distro-node› · Linux in WSL · its own Tailscale*. The machine's group is headed
   by this node, and Windows, when it is a target, is listed behind it (see below).
-- **How it moves:** as kind 1, inside the distro: `tailnet/enroll`, with the listener started
-  and kept alive from Windows (*Waking the distro*, below) instead of a systemd user unit, this hub's entry and secret in the distro user's `~/.hird/hubs.json`,
+- **How it moves:** as kind 1, inside the distro: `tailnet/enroll`, the listener as a systemd
+  user unit in the distro, this hub's entry and secret in the distro user's `~/.hird/hubs.json`,
   and `secrets.json` under the **distro's** node. Transport `{ kind: tailnet, node: <distro> }`
   with no `wsl` field. It is a host target, so one user per distro-node.
 - **Typical blocks:**
-  - **The distro stops when idle**, and nothing starts it at Windows sign-in
+  - **A stopped distro is a machine that is off** (owner, 2026-12-18). WSL stops an idle
+    distro and nothing starts it at Windows sign-in
     ([15](../15-hub-transfer.md#what-keeps-a-distro-running-verified-2026-11-28-wsl-2630-systemdtrue)).
-    The move answers this with a keep-alive started from Windows (*Waking the distro*, below).
-    Linger and a systemd user unit are then not needed.
-  - the distro's `tailscaled` does not start when the distro boots (`systemctl is-enabled
-    tailscaled` is not `enabled`, or no `systemd=true` in `wsl.conf`). Then the node does not come
-    back after a restart. *Needs a fix*, with `sudo systemctl enable tailscaled`;
-  - interop off in the distro (the keep-alive entry is written through it);
+    HIRD does nothing special about it: while the distro is stopped its node is offline on the
+    tailnet, and its targets are *Offline*, as for any machine that is off.
+  - no `systemd=true` in `wsl.conf` (no user manager for the listener's unit): *Needs a fix*;
+  - linger off: *Needs a fix*, as on any Linux machine;
+  - the distro's `tailscaled` not enabled at boot (`systemctl is-enabled tailscaled`): the node
+    does not come back when the distro starts. *Needs a fix*, with `sudo systemctl enable
+    tailscaled`;
   - under mirrored networking, 47381 already held by the Windows listener (the test bind fails):
     *Port 47381 is in use by Windows on this PC.*
 
@@ -282,42 +284,18 @@ has its parts:
   distro's node. It is *Ready* when the distro has its own node of the hub's login, interop is on
   (`/proc/sys/fs/binfmt_misc/WSLInterop`), and the Windows HIRD is installed with a
   `local-daemon` the distro can run. Otherwise it *Needs a fix*: *Turn on interop in ‹distro›*
-  or *Install HIRD on Windows on ‹PC›*. Under it, one note: *Reachable while ‹distro› runs. HIRD
-  starts ‹distro› when you sign in to Windows and keeps it running.*
-- **Order in the run:** the distro first (enrol and the keep-alive entry, below), then the
+  or *Install HIRD on Windows on ‹PC›*.
+- **Order in the run:** the distro first (enrolled and verified), then the
   Windows target is rerouted to `{ node: D, windows: {} }` and verified, as any move. If the
   distro does not move, Windows stays on SSH and says why.
 
-**Waking the distro, and keeping it up.** When the distro is stopped, its `tailscaled` is
-stopped too. The node is offline on the tailnet, and nothing on the tailnet can wake it. Only
-something on Windows can start it. So the wake-up and the keep-alive come from Windows:
-
-- **Who wakes it: a sign-in entry on Windows.** At enrolment, the distro's `hirdd` writes one
-  per-user start-at-sign-in entry on Windows through interop (the `HKCU\…\Run` key, no admin,
-  as the Windows listener's own entry): `wsl.exe -d <distro> -u <user> --exec
-  ~/.hird/bin/hirdd listen --keep-alive`. At Windows sign-in it boots the distro. The distro's
-  systemd starts `tailscaled`, and the listener runs inside it.
-- **Keep-alive: that same `wsl.exe` process.** A distro stays up while a Windows-side client
-  runs in it. The long-lived `wsl.exe` running the listener is that client, so the distro (and
-  its node, and the Windows target behind it) stays up while the user is signed in to Windows.
-  HIRD does not change `instanceIdleTimeout` or `.wslconfig`, which would affect every distro.
-  `--keep-alive` restarts the listener inside the distro if it exits, so the `wsl.exe` does not
-  end with it.
-- **Cost, said on the row:** *Keeps ‹distro› running while you are signed in to Windows.* The
-  WSL VM's memory stays in use for as long as that is true.
-- **What the rows show while the distro is stopped** (the node offline on the tailnet): the
-  distro's row reads *Offline · ‹distro› is not running on ‹PC›. It starts when you sign in to
-  Windows.* The Windows target behind it reads *Offline · reached through ‹distro›, which is not
-  running.* Turns on Windows keep running in its detached `hirdd serve`, and are replayed when
-  the distro is back. No SSH fallback.
-- **Release and Back to SSH** remove the sign-in entry when no hub is left in the distro's
-  `hubs.json`, as `tailnet/release` uninstalls the service today.
-- **Trust boundary:** the entry is a new start-at-sign-in item on Windows written from WSL. The
-  threat model lists it with the listener's other service entries.
+**While the distro is stopped** (its node offline on the tailnet), the distro's targets and the
+Windows target behind it are simply *Offline*, as any machine that is off. Turns on Windows keep
+running in its detached `hirdd serve` and are replayed when the distro is back. There is no SSH
+fallback, and nothing in HIRD starts or keeps the distro running.
 
 - **Why Windows as the node is still better when both can be:** with the distro as the node,
-  the whole machine is reachable only while the keep-alive holds the distro (and its VM memory)
-  up. With Windows as the node, `wsl.exe` starts a distro only when the hub connects to it, and
+  the whole machine (Windows too) is reachable only while the distro happens to run. With Windows as the node, `wsl.exe` starts a distro only when the hub connects to it, and
   Windows needs nothing running in WSL. That is why rule 2 prefers Windows (open question 13).
 
 
@@ -735,7 +713,7 @@ docs.
 | 7 | **Same-login and node-based one-user checks before enrolling**, in the single switch too (closes gaps 2 and 4 above even without the wizard). | hub | S |
 | 8 | **`previousSsh` on the target** and **`hub/tailnet/revert { opId, id }`** (release over tailnet, switch back, connect over SSH or ask for Setup), plus **Forget SSH route**. Settings schema change, migrated on load. | hub settings, core | M |
 | 9 | **`hub/tailnet/reroute { opId, id, pc }`**: a WSL distro reached over SSH (its own sshd, or a `via` route) becomes `tailnet` with `wsl: { distro, user }` through its PC's node. No enrolment (the PC's `hubs.json` and secret cover it). The probe's `wsl.pcName` matches it to the PC, confirmed by the PC's HIRD listing the distro. Also the kind 2/3 choice for a distro with both. | hub | S–M |
-| 9b | **Node per machine:** decide the node side (rules above), **Change node…**, and the reverse bridge `{"target":"windows"}` in the distro listener with transport field `windows: {}`, and the Windows sign-in keep-alive entry for an own-node distro (`hirdd listen --keep-alive` under `wsl.exe`), written and removed through interop (threat model: a new child the listener may run and a new start-at-sign-in entry). First version (owner, 2026-12-18). | daemon listener and service, hub, protocol | M–L |
+| 9b | **Node per machine:** decide the node side (rules above), **Change node…**, and the reverse bridge `{"target":"windows"}` in the distro listener with transport field `windows: {}` (threat model: a new child the listener may run). First version (owner, 2026-12-18). A stopped distro is just offline. | daemon listener, hub, protocol | M |
 | 10 | **Send hold during the switch** (queue state-changing sends to that target for the switch window), as Update now does, and the running-turn count per target for Review. | hub | S |
 | 11 | **Wizard in the view controller** (`hird-core`/`hird-app`): state machine over plan, migrate and migration notifications; never blocks the UI thread, all calls async, repaint only on notifications. | `crates/hird-core` | L |
 | 12 | **egui pages** (five steps, the card, Back to SSH, Remove key on rows). | egui renderer | M |
@@ -800,5 +778,5 @@ runs while no connection to that target exists.
     machine.
 14. **Windows behind the distro's node (`{"target":"windows"}` through interop): build it in
     the first version?** *Decided (owner, 2026-12-18): yes, in the first version.*
-    It comes with the Windows sign-in entry that wakes and keeps the distro running (*Waking the
-    distro*). That entry is the one thing in it the owner has not looked at yet.
+    A stopped distro is treated as a machine that is off: its targets, and Windows behind it,
+    are *Offline*. HIRD neither wakes nor keeps it running.
