@@ -1820,6 +1820,27 @@ test("fake call_user returns while ringing and delivers the outcome later withou
   }
 });
 
+test("a worker's post_update is refused and its question's gist dropped: the root consolidates (updates-gist)", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const parent = await idleThread(d, c);
+    const spawned = await call(d, parent, "spawn_thread", { text: "/fake say worker", detached: true });
+    assert.equal(spawned.isError, false, spawned.text);
+    const worker = await childOf(d, parent);
+    await untilIdle(d, worker);
+    const refused = await call(d, worker, "post_update", { what: "Ran the tests" });
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /report to your parent/);
+    assert.equal(d.core.summaryOf(d.core.thread(worker)!).gist, undefined, "a worker has no gist");
+    // The parent, with no parent of its own, posts the consolidated gist.
+    const posted = await call(d, parent, "post_update", { what: "Tests pass on every target" });
+    assert.equal(posted.isError, false, posted.text);
+    assert.equal(d.core.summaryOf(d.core.thread(parent)!).gist?.what, "Tests pass on every target");
+  } finally {
+    await done();
+  }
+});
+
 test("post_update keeps the agent's gist on the summary until the next turn (updates-gist)", async () => {
   const { d, c, done } = await setup();
   try {

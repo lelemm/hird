@@ -2127,13 +2127,13 @@ fn setup_scene(app: &mut HirdApp, id: &str) {
     // Updates (updates-gist): the envelope's dialog on its first card.
     if matches!(id, "updates-dialog" | "updates-dialog-gist") {
         app.open(&threads::fix(), None);
-        for key in [threads::users(), threads::notes(), threads::billing()] {
+        for key in [threads::orchestrator(), threads::notes(), threads::ci()] {
             app.client.state.view.entry(key).or_default().unseen = true;
         }
         // The first card is the thread waiting for the user; `-gist` starts on an unread one
         // with the agent's gist.
         app.ui.updates = Some(if id == "updates-dialog-gist" {
-            crate::updates_ui::Session::starting_at(threads::billing())
+            crate::updates_ui::Session::starting_at(threads::orchestrator())
         } else {
             crate::updates_ui::Session::default()
         });

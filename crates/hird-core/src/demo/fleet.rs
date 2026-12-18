@@ -941,21 +941,21 @@ impl Fleet {
             f.set(&key, |s| s.state = ThreadState::Done);
         }
         f.set(&k(CI), |s| s.state = ThreadState::Waiting);
-        // The agents' gists of their last turn, for the Updates screen (updates-gist).
+        // The agents' gists of their last turn, for the Updates screen (updates-gist). Only
+        // agents with no parent post one: the orchestrator's consolidates its workers' work.
         let gist = |f: &Fleet, ago: i64, what: &str, why: Option<&str>, who: Option<&str>, when: Option<&str>, place: Option<&str>, questions: &[&str]| hird_protocol::ThreadGist {
             what: what.into(), why: why.map(Into::into), who: who.map(Into::into), when: when.map(Into::into),
             r#where: place.map(Into::into), questions: (!questions.is_empty()).then(|| questions.iter().map(|q| (*q).to_owned()).collect()),
             at: f.ts(ago),
         };
-        let users = gist(&f, -12 * 60, "Moved the users endpoints to the new session store; all 214 tests pass.",
-            Some("The old store drops sessions on restart."), Some("Asked by the orchestrator"), None, Some("auth/users · 3 files"), &[]);
-        let billing = gist(&f, -9 * 60, "Billing now reads plans from the shared catalog. Invoices for annual plans still need a decision.",
-            Some("Prices were duplicated in two places."), Some("You decide; finance owns the plan list"), Some("Before Friday's release"), Some("auth/billing"),
+        let orch = gist(&f, -9 * 60, "Users and billing moved to the new session store and the shared plan catalog; all tests pass. Search is still rebuilding its index.",
+            Some("The old store drops sessions on restart, and prices were duplicated in two places."), Some("You decide on annual plans; finance owns the plan list"),
+            Some("Before Friday's release"), Some("auth/users · auth/billing"),
             &["Should annual plans be prorated when a seat is removed?"]);
         let notes = gist(&f, -30 * 60, "Drafted the release notes for 0.9.", None, None, None, Some("docs/releases/0.9.md"), &[]);
         let ci = gist(&f, -3 * 60, "Waiting for the search worker before re-running the flaky integration job.",
             None, Some("Waits on Search worker"), Some("About 10 minutes"), Some("CI · main"), &[]);
-        for (key, g) in [(k(USERS), users), (k(BILLING), billing), (k(NOTES), notes), (k(CI), ci)] {
+        for (key, g) in [(k(ORCH), orch), (k(NOTES), notes), (k(CI), ci)] {
             f.set(&key, |s| s.gist = Some(g));
         }
         f.time_item(&k(BILLING), "b2", -9 * 60 - 40, -9 * 60 - 31);

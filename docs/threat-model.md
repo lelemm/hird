@@ -457,7 +457,8 @@ inspection executes catalog files, and neither alters a loaded revision.
   the caller's project; it reads no file and changes neither the working directory nor any
   other thread.
 - `post_update` (and the `gist` of `ask_user_questions`) only sets the caller's own thread's
-  gist: bounded plain text (600 bytes for `what`, 400 for each other field, at most four
+  gist, and only for a thread with no parent: a worker's is refused (`hirdd` reads its
+  `spawnedBy`, which the agent cannot set), and the gist on a worker's question is dropped: bounded plain text (600 bytes for `what`, 400 for each other field, at most four
   questions), no unknown fields, stamped by `hirdd`. It is shown as text, never as markup or a
   link target, and never answers or creates a request; an agent can mislead only about itself,
   as its own transcript already could.

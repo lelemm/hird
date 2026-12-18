@@ -46,6 +46,11 @@ fn build(app: &HirdApp, attention: &AttentionMap, from_attention: bool) -> Value
         let summary = state.summary(&key)?;
         let display = hird_core::attention::display(state, attention, &key);
         let pending = requests.remove(&key).unwrap_or_default();
+        // A worker has no card of its own: its parent posts one consolidated gist for the task.
+        // Only a worker waiting for the user is listed (questions always reach the user).
+        if summary.spawned_by.is_some() && pending.is_empty() {
+            return None;
+        }
         let updated = hird_core::time::secs(&summary.updated_at).unwrap_or(0);
         let provider = state.provider_of(&key);
         let logo = provider.and_then(|p| crate::logos::for_kind(p.kind.as_str()));
@@ -114,8 +119,11 @@ fn desktop_updates_list_threads_waiting_for_the_user_first_without_a_feed() {
 fn updates_lists_unread_threads_with_their_gist_and_marks_one_read() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
+    let orch = hird_core::demo::threads::orchestrator();
     let users = hird_core::demo::threads::users();
     let notes = hird_core::demo::threads::notes();
+    // The window shows the orchestrator at first, and a shown thread is never unread.
+    app.open(&hird_core::demo::threads::fix(), None);
     let snapshot = |app: &HirdApp| view(app, &AttentionMap::compute(&app.client.state));
     let ids = |v: &Value| v["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     for key in hird_core::sidebar::all_unseen_keys(&app.client.state) {
@@ -123,21 +131,23 @@ fn updates_lists_unread_threads_with_their_gist_and_marks_one_read() {
     }
     assert!(snapshot(&app)["items"].as_array().unwrap().is_empty(), "nothing unread, no request feed");
 
-    for key in [&users, &notes] {
+    for key in [&orch, &users, &notes] {
         app.client.state.view.entry(key.clone()).or_default().unseen = true;
     }
     let v = snapshot(&app);
-    assert_eq!(ids(&v), vec![users.address().0.clone(), notes.address().0.clone()], "the most recent first");
+    // users-service is the orchestrator's worker: no card of its own, the orchestrator's gist
+    // consolidates its work.
+    assert_eq!(ids(&v), vec![orch.address().0, notes.address().0], "the most recent first, no worker");
     let first = &v["items"][0];
-    assert!(first["gist"]["what"].as_str().unwrap().starts_with("Moved the users endpoints"));
-    assert_eq!(first["gist"]["where"], "auth/users · 3 files");
-    assert!(first["gist"]["when"].is_null(), "a W that means nothing here is absent");
+    assert!(first["gist"]["what"].as_str().unwrap().starts_with("Users and billing moved"));
+    assert_eq!(first["gist"]["where"], "auth/users · auth/billing");
     assert!(first["gist"]["at"].is_i64());
-    assert_eq!(first["unseen"], true);
+    assert_eq!(v["items"][1]["unseen"], true, "a finished unread thread is marked unread");
+    assert!(v["items"][1]["gist"]["why"].is_null(), "a W that means nothing here is absent");
 
     // Mark as read clears that thread only; Keep unread is the phone's own (it just moves on).
-    crate::view_controller::dispatch(&mut app, &ctx, &mut None, "threadUpdates.markRead", &json!({ "threadId": users.address().0 })).unwrap();
-    assert!(!app.client.state.is_unseen(&users));
+    crate::view_controller::dispatch(&mut app, &ctx, &mut None, "threadUpdates.markRead", &json!({ "threadId": orch.address().0 })).unwrap();
+    assert!(!app.client.state.is_unseen(&orch));
     assert!(app.client.state.is_unseen(&notes));
-    assert_eq!(ids(&snapshot(&app)), vec![notes.address().0.clone()]);
+    assert_eq!(ids(&snapshot(&app)), vec![notes.address().0]);
 }

@@ -105,7 +105,8 @@ pub enum Scene {
     BrowserPermission,
     /// cross-machine-projects: an agent's spawn needs a project cloned onto another machine.
     CloneOntoMachine,
-    /// Updates (updates-gist): finished workers with their agents' gists, unread.
+    /// Updates (updates-gist): agents with no parent and their gists, unread (the orchestrator's
+    /// consolidates its workers').
     Updates,
 }
 
@@ -134,8 +135,8 @@ impl Scene {
         Scene::Updates,
     ];
 
-    /// The threads [`Scene::Updates`] leaves unread: finished workers whose agents left a gist.
-    pub fn updates_unread() -> Vec<ThreadKey> { vec![k(USERS), k(BILLING), k(NOTES), k(CI)] }
+    /// The threads [`Scene::Updates`] leaves unread: agents with no parent that left a gist.
+    pub fn updates_unread() -> Vec<ThreadKey> { vec![k(ORCH), k(NOTES), k(CI)] }
 
     /// Menu label.
     pub fn label(self) -> &'static str {
@@ -160,7 +161,7 @@ impl Scene {
             Scene::CloneOntoMachine => "A worker's project is cloned onto a machine that lacks it",
             Scene::SidePanes => "Side panes: files, diffs, a terminal, images (users-service)",
             Scene::ManyAgents => "An orchestrator with 30 agents, most of them finished",
-            Scene::Updates => "Updates: finished agents and their gists, unread",
+            Scene::Updates => "Updates: agents' gists, the orchestrator's for its workers, unread",
         }
     }
 }
