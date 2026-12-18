@@ -219,13 +219,38 @@ sentence.
   (invariant 8): agents on the owner's target keep updating; agents on other targets need the
   hub to reach it.
 - Daemon methods (host → daemon): `dashboard/list`, `dashboard/get { thread, values? }`,
-  `dashboard/update { thread, caller, updates, operationId }`, `dashboard/access/answer`;
-  notification `dashboard/changed { thread, rev, published }`. Cross-target tool calls go
-  through the hub like other mesh queries; the hub stamps the caller.
-- Hub (attach protocol): `hub/dashboard/watch { thread }` → snapshot `{ spec, values, rev,
-  published, access }`, then `hub/dashboard/delta { thread, rev, values }` (changed metrics
-  only) and `hub/dashboard/spec { thread, rev, spec }`; `hub/dashboard/unwatch`. The window
-  watches only the dashboard it shows.
+  `dashboard/watch { thread }` → snapshot, `dashboard/unwatch`, `dashboard/activity`,
+  `dashboard/update { thread, caller, updates, operationId }`, `dashboard/access/answer`,
+  `dashboard/settled { thread, settled }`; notification `dashboard/changed { thread, rev,
+  published, summary?, spec?, values?, access? }` (the summary on every change; what changed
+  only for a watched dashboard). Cross-target tool calls go through the hub like other mesh
+  queries; the hub stamps the caller.
+- Hub (attach protocol): `hub/dashboard/watch { target, thread }` → snapshot `{ spec, values,
+  rev, published, access }`, then `hub/dashboard/delta { target, thread, rev, published,
+  values, reset, access? }` (changed metrics only; sent when values, access or `published`
+  changed) and `hub/dashboard/spec { target, thread, rev, spec }`; `hub/dashboard/unwatch`.
+  The window watches only the dashboard it shows: a new watch replaces its old one, and a
+  window that detaches stops watching. The hub sends `dashboard/watch` to the owner's target
+  for each window watch and `dashboard/unwatch` when the last watcher leaves; a target
+  offline or without the feature is answered with an error that says so. When the target
+  reconnects the hub watches again and pushes the fresh snapshot to each watcher (`spec`, then
+  a delta with `reset: true` and every value). A change of a dashboard nobody watches only
+  updates the hub's index (invariant 7).
+- The hub's index: `target → thread → summary`, filled by `dashboard/list` when a target with
+  the feature connects, kept by `dashboard/changed`, dropped when the target disconnects.
+  `dashboard_list` (`dashboardList`) is answered from it without asking any target: published
+  dashboards only; with `all` every project, with `project` the projects of that name
+  (case-folded), else the caller's own project (nothing when it has none). Same project: the
+  same known repository identity, or the same registration on the same target; `write` is
+  "same project as the caller". Targets offline or without the feature are named in
+  `unreachable`. `dashboardGet`, `dashboardUpdate` and `dashboardRequestAccess` are routed to
+  the owner's target (refused with `capability_missing` there if it lacks the feature); only
+  `dashboardGet` has a deadline — the two state-changing ones are never re-sent (invariant 10).
+- **Settled** is a hub-owned view flag `hirdd` never sees otherwise: the hub sends
+  `dashboard/settled` for a dashboard's owner thread when the flag changes (any cause: the
+  user, `settle_thread`, a reopening user message, auto settle) and, for every dashboard of a
+  target (and every thread whose `surface` is `dashboard`), once when it connects. Each value
+  is sent once per connection; `hirdd` keeps the last one while the hub is away.
 - The `initialize` result advertises `dashboards` in `features`; the dialect folds an older
   daemon into a missing feature, and nothing about dashboards is shown for that target.
 
