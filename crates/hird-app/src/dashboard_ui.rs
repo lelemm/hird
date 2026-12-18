@@ -82,7 +82,11 @@ pub(crate) fn area(ui: &mut Ui, app: &mut HirdApp, map: &AttentionMap, key: &Thr
     ui.painter().rect_filled(room, 0.0, p.bg);
     let mut top = room.top();
     // Needs-you items show as a bar over the dashboard; pressing it switches to Chat.
-    if let Some(attention) = map.of(key) {
+    let requests = dashboard::access_requests(&app.client.state, key);
+    // An access request has its own bar with Allow and Deny below; the generic bar would repeat it.
+    let only_access = matches!(map.of(key), Some(hird_core::attention::Attention::Request(hird_core::hints::RequestKindWord::DashboardAccess)))
+        && !requests.is_empty();
+    if let Some(attention) = map.of(key).filter(|_| !only_access) {
         let bar = Rect::from_min_size(pos2(room.left(), top), vec2(room.width(), row::ONE + space::S * 2.));
         let label = format!("Needs you: {} — open the chat to answer", attention.word());
         if needs_bar(ui, &p, bar, &label, "thread.dashboard.needs").clicked() {
@@ -90,7 +94,7 @@ pub(crate) fn area(ui: &mut Ui, app: &mut HirdApp, map: &AttentionMap, key: &Thr
         }
         top = bar.bottom();
     }
-    for (i, (request, body)) in dashboard::access_requests(&app.client.state, key).iter().enumerate() {
+    for (i, (request, body)) in requests.iter().enumerate() {
         let bar = Rect::from_min_size(pos2(room.left(), top), vec2(room.width(), row::ONE + space::S * 2.));
         access_bar(ui, &p, bar, key, request, body, i, actions);
         top = bar.bottom();
@@ -166,18 +170,19 @@ fn lists(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, panel: Panel, room: Re
             }
             Panel::Access => {
                 for (i, g) in access.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(&g.label).font(ux::font(text::UI)).color(p.text));
-                        if let Some(project) = &g.project {
-                            ui.label(caption(format!("project {project}")));
+                    // Revoke first, at the right; the rest truncates into what is left.
+                    let row = vec2(ui.available_width(), row::ONE + space::S);
+                    ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let b = ux::button(ui, &p, &ux::ButtonText { variant: ButtonVariant::Danger, label: "Revoke", hint: None }, true);
+                        ux_side::record_visible(ui, format!("thread.dashboard.access.{i}.revoke"), ux::Painted::same(b.rect));
+                        if b.clicked() {
+                            actions.push(Action::DashboardRevoke(g.caller.clone()));
                         }
-                        ui.label(caption(format!("allowed {} ago", hird_core::time::duration((now - g.granted_at / 1000).max(0)))));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let b = ux::button(ui, &p, &ux::ButtonText { variant: ButtonVariant::Danger, label: "Revoke", hint: None }, true);
-                            ux_side::record_visible(ui, format!("thread.dashboard.access.{i}.revoke"), ux::Painted::same(b.rect));
-                            if b.clicked() {
-                                actions.push(Action::DashboardRevoke(g.caller.clone()));
-                            }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let project = g.project.as_ref().map_or_else(String::new, |p| format!(" · project {p}"));
+                            let when = hird_core::time::duration((now - g.granted_at / 1000).max(0));
+                            ui.add(egui::Label::new(egui::RichText::new(&g.label).font(ux::font(text::UI)).color(p.text)).truncate().selectable(false));
+                            ui.label(caption(format!("{project} · allowed {when} ago")));
                         });
                     });
                 }

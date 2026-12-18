@@ -110,7 +110,8 @@
     }
     if (!best) return "";
     const name = best.updatedByLabel || who(best.updatedBy);
-    return name ? `${name}, ${ago(best.updatedAt)}` : ago(best.updatedAt);
+    // The time first: a long writer name truncates, the time stays readable.
+    return name ? `${ago(best.updatedAt)} · ${name}` : ago(best.updatedAt);
   }
   function isStale(ids) {
     for (const id of ids) {
@@ -184,6 +185,7 @@
   }
   function timeLabel(t, span) {
     const d = new Date(t);
+    if (span < 15 * 60000) return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     if (span < 86400000) return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
     if (span < 7 * 86400000) return d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " " +
       d.toLocaleTimeString(undefined, { hour: "numeric" });
@@ -344,8 +346,11 @@
       const i = Math.round((k / (xticks - 1)) * (pts.length - 1));
       if (used.has(i)) continue;
       used.add(i);
+      const text = timeLabel(pts[i].t, span || 1);
+      if (used.has(text)) continue;
+      used.add(text);
       const lbl = svg("text", { x: x(i), y: H - 4, "text-anchor": k === 0 ? "start" : k === xticks - 1 ? "end" : "middle" });
-      lbl.textContent = timeLabel(pts[i].t, span || 1);
+      lbl.textContent = text;
       s.append(lbl);
     }
     if (kind === "bar") {
