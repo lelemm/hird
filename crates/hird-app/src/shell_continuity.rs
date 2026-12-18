@@ -2960,10 +2960,51 @@ fn shell_jump_paints_transcript_on_both_sides_of_the_button() {
     }
 }
 
+/// No thread waits for the user: the demo's requests and needs-you states are cleared, so the
+/// envelope depends on the unread marks alone.
+fn no_one_waits(app: &mut HirdApp) {
+    let waiting: Vec<_> = hird_core::attention::AttentionMap::compute(&app.client.state).own.into_keys().collect();
+    for key in &waiting {
+        app.client.state.hints.remove(key);
+        if let Some(r) = app.client.state.threads.get_mut(key)
+            && r.summary.state == hird_protocol::ThreadState::NeedsAttention
+        {
+            r.summary.state = hird_protocol::ThreadState::Idle;
+        }
+    }
+    assert!(hird_core::attention::AttentionMap::compute(&app.client.state).own.is_empty(), "nothing waits for the user");
+}
+
+/// The envelope shows only while Updates has a card: an unread thread with no parent, or a
+/// thread waiting for the user. An unread worker alone (its parent consolidates) shows nothing.
+#[test]
+fn shell_envelope_shows_only_while_updates_has_a_card() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    for key in hird_core::sidebar::all_unseen_keys(&app.client.state) {
+        app.client.state.view.entry(key).or_default().unseen = false;
+    }
+    // Threads wait for the user in the demo: Updates has their cards.
+    settle(&ctx, &mut app);
+    assert!(anchors::snapshot(&ctx).contains_key("sidebar.bar.markRead"), "shown while a thread waits, nothing unread");
+    no_one_waits(&mut app);
+    settle(&ctx, &mut app);
+    assert!(!anchors::snapshot(&ctx).contains_key("sidebar.bar.markRead"), "hidden with nothing unread and nothing waiting");
+    // An unread worker alone: still nothing to show.
+    app.client.state.view.entry(threads::users()).or_default().unseen = true;
+    settle(&ctx, &mut app);
+    assert!(!anchors::snapshot(&ctx).contains_key("sidebar.bar.markRead"), "an idle worker has no card");
+    // An unread thread with no parent brings it back.
+    app.client.state.view.entry(threads::notes()).or_default().unseen = true;
+    settle(&ctx, &mut app);
+    assert!(anchors::snapshot(&ctx).contains_key("sidebar.bar.markRead"), "back with an unread thread");
+}
+
 #[test]
 fn shell_mark_all_read_top_bar_and_header_context_menu() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);
+    no_one_waits(&mut app);
     let fix = threads::fix();
     let notes = threads::notes();
     let worker = threads::users();

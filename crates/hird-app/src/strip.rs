@@ -90,9 +90,10 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now
     // Desktops has no cell of its own: the strip keeps its height on short windows, and the
     // drawer's switch and Go to Desktops in the Commander reach it.
     y += CELL;
-    let unread = if app.startup_stale() { 0 } else { hird_core::sidebar::unseen_count(&app.client.state) };
-    if unread > 0 {
-        crate::sidebar::mark_all_read_button(ui, app, cell(y), unread, "strip.markRead", actions);
+    // The envelope, while Updates has a card (an unread thread, or one waiting for the user).
+    let updates = if app.startup_stale() { 0 } else { hird_core::sidebar::updates_count(&app.client.state, map) };
+    if updates > 0 {
+        crate::sidebar::mark_all_read_button(ui, app, cell(y), updates, "strip.markRead", actions);
         y += CELL;
     }
     crate::nav::button(ui, app, cell(y), false, actions);

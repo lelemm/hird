@@ -578,13 +578,14 @@ fn top_bar(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, b
     let size = ux_side::quiet_size(ui, "New");
     let new = Rect::from_min_size(pos2(collapse.left() - size.x, cy - size.y / 2.0), size);
     new_menu(ui, app, new, actions);
-    let unread = if app.startup_stale() { 0 } else { hird_core::sidebar::unseen_count(&app.client.state) };
+    // The envelope shows while Updates has a card (an unread thread, or one waiting for the user).
+    let updates = if app.startup_stale() { 0 } else { hird_core::sidebar::updates_count(&app.client.state, map) };
     // The envelope sits left of New only while it leaves room for the `⋯` (or back) at `x`;
     // in a narrower bar it moves into the `⋯` menu instead of overlapping it.
     let mark_rect = Rect::from_min_size(pos2(new.left() - row::ICON_HIT, cy - row::ICON_HIT / 2.0), egui::Vec2::splat(row::ICON_HIT));
-    let mark_inline = unread > 0 && x + row::ICON_HIT + space::S <= mark_rect.left();
+    let mark_inline = updates > 0 && x + row::ICON_HIT + space::S <= mark_rect.left();
     let right_edge = if mark_inline {
-        mark_all_read_button(ui, app, mark_rect, unread, "sidebar.bar.markRead", actions);
+        mark_all_read_button(ui, app, mark_rect, updates, "sidebar.bar.markRead", actions);
         mark_rect.left()
     } else {
         new.left()
@@ -599,16 +600,17 @@ fn top_bar(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, b
             needs_button(ui, app, r, needs, "sidebar.bar.needs", actions);
         }
     } else {
-        let folded_unread = if mark_inline { 0 } else { unread };
-        overflow(ui, app, ux_side::icon_hit(x, cy), needs, folded_unread, actions);
+        let folded = if mark_inline { 0 } else { updates };
+        overflow(ui, app, ux_side::icon_hit(x, cy), needs, folded, actions);
     }
 }
 
 /// The envelope beside New in the top bar and strip: it opens Updates (updates-gist), whose
-/// **Mark all as read** clears every mark. `unread` is only the count for the tooltip.
-pub(crate) fn mark_all_read_button(ui: &mut egui::Ui, app: &HirdApp, rect: Rect, unread: usize, anchor: &str, actions: &mut Vec<Action>) {
+/// **Mark all as read** clears every mark. Drawn only while Updates has a card; `count` is
+/// only for the tooltip.
+pub(crate) fn mark_all_read_button(ui: &mut egui::Ui, app: &HirdApp, rect: Rect, count: usize, anchor: &str, actions: &mut Vec<Action>) {
     let p = app.p;
-    let tip = hird_core::sidebar::updates_tooltip(unread);
+    let tip = hird_core::sidebar::updates_tooltip(count);
     let resp = ui.interact(rect, egui::Id::unique(anchor), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
     let painted = ux_side::icon_action(ui.painter(), &p, rect, ux_side::state(&resp, anchor), icon::MAIL_READ);
@@ -697,7 +699,7 @@ pub(crate) fn needs_button(ui: &mut egui::Ui, app: &HirdApp, rect: Rect, n: usiz
 
 /// The bar's `⋯` when back, forward and needs-you do not fit: one menu listing them with
 /// their keys.
-fn overflow(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, needs: usize, unread: usize, actions: &mut Vec<Action>) {
+fn overflow(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, needs: usize, updates: usize, actions: &mut Vec<Action>) {
     let p = app.p;
     let resp = ui.interact(rect, egui::Id::unique("sidebar-overflow"), Sense::click()).on_hover_text("Back, forward and threads that need you");
     let popup_id = egui::Popup::default_response_id(&resp);
@@ -712,7 +714,7 @@ fn overflow(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, needs: usize, unre
             .trailing(app.ui.bindings.label(entry.command)).id(entry.id) }))
         .collect();
     // In a bar too narrow for the envelope, Updates is listed here.
-    if unread > 0 {
+    if updates > 0 {
         entries.push(Entry::Item(MenuRow::new(hird_core::sidebar::UPDATES).id("nav.updates")));
     }
     entries.push(Entry::Scope("sidebar.overflow".into()));
@@ -720,7 +722,7 @@ fn overflow(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, needs: usize, unre
         Some(0) => actions.push(Action::Nav(-1)),
         Some(1) => actions.push(Action::Nav(1)),
         Some(2) => actions.push(Action::NeedsNext),
-        Some(3) if unread > 0 => actions.push(Action::OpenUpdates),
+        Some(3) if updates > 0 => actions.push(Action::OpenUpdates),
         _ => {}
     });
 }
