@@ -3029,6 +3029,10 @@ impl Core {
             self.settings.targets.insert(index, removed);
             return Err(e);
         }
+        // Its tailnet secret goes with it (tailnet-hub-secret): it is never moved or reused.
+        if let Err(e) = crate::tailnet_secrets::SecretStore::new(&self.cfg.paths.data_dir).remove(&p.id) {
+            log(format!("tailnet: cannot forget the secret of a removed target: {e}"));
+        }
         self.stop_target(&p.id, state(ConnectionStatus::Disabled, None));
         self.preview_removed(&p.id);
         self.targets.remove(&p.id);

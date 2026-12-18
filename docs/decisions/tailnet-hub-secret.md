@@ -59,6 +59,11 @@ HMAC-SHA256 keyed with the raw 32-byte secret, hex output. Every comparison is c
 The secret never crosses the network after enrolment. Each proof covers both nonces and both
 node ids, so a proof from one connection, direction or pair of machines is useless in another.
 
+**Accepted (review of #164).** The proofs are not bound to the TCP connection. An attacker with
+a local account on the hub's PC and another on the target holding the listener's address could
+relay them between the real hub and listener. Closing this needs channel binding. It is recorded
+as an accepted risk in the threat model.
+
 ## Invariant 12
 
 The secret is HIRD-generated: not a password and not one of the user's keys. It follows the

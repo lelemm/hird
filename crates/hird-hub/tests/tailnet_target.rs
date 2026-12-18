@@ -157,6 +157,11 @@ fn a_tailnet_target_is_dialled_where_tailscale_says_and_waits_while_offline() {
     assert_eq!(headers.lock().unwrap()[1]["target"], json!({ "wsl": { "distro": "Ubuntu", "user": null } }));
     c.wait_status(&entry.id, ConnectionStatus::Connected);
 
+    // Removing the target forgets its secret: it is not carried by a move or reused.
+    assert!(SecretStore::new(&home.paths().data_dir).get(&entry.id, NODE).unwrap().is_some());
+    c.call(attach::names::TARGETS_REMOVE, json!({ "id": entry.id })).expect("remove");
+    assert!(SecretStore::new(&home.paths().data_dir).get(&entry.id, NODE).unwrap().is_none(), "the secret is gone");
+
     hub.shutdown();
     // The secret is in the secret store only: no other file of the hub holds it.
     let hex = secret().to_hex();

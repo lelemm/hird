@@ -215,7 +215,10 @@ A change that breaks one is a finding unless the same change adds a decision tha
   proves first. This shuts out another local user who holds port 47381 on the target while
   `hirdd listen` is down, and another account or container on the hub's PC. The secret is
   `0600` on both ends and never crosses the network after enrolment. A target or entry without
-  a secret does not connect, and nothing falls back to the login-only check.
+  a secret does not connect, and nothing falls back to the login-only check. Removing a target
+  deletes its secret on the hub (`hub/targets/remove`), so a move never carries it and a target
+  that comes back must be enrolled again. The proofs are not bound to the TCP connection: see the
+  accepted relay risk below.
 - **The hub's side of a tailnet target** (`hird_transport::tailnet`). The hub dials only the
   addresses its own Tailscale reports for the target's stable node id, and never a machine
   Tailscale says is offline; `host` is never dialled. It sends no credential: it proves the
@@ -939,6 +942,13 @@ whom HIRD asks.
 
 ## Accepted risks (not findings)
 
+- **Relaying the tailnet proofs** ([tailnet-hub-secret](decisions/tailnet-hub-secret.md)). An
+  attacker needs two footholds at once: a local account on the hub's PC, and another local
+  account on the target that holds one of the listener's Tailscale addresses on 47381. With both,
+  it can relay the challenge and the proofs between the real hub and the real listener, because
+  they are not bound to the TCP connection. Closing this needs channel binding: a key exchange
+  under the proof, or TLS with an exporter. Both footholds are local accounts on the user's own
+  trusted machines, so this is accepted.
 - Agents run with the user's privileges, can read anything the user can, and can reach the
   network. Prompt injection through files, web pages or messages can make an agent misbehave
   within the mode the user chose. HIRD's controls are the approval modes, visibility and stop.
