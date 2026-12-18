@@ -27,6 +27,7 @@ fn fixture(root: &Path) -> (Core, DesktopRef, mpsc::UnboundedReceiver<CoreEvent>
         relay: crate::relay::RelayQueue::open(&paths.relay_file()).unwrap(),
         retention: None,
         project_icons: crate::project_icons::Store::open(&root.join("icons.db")).unwrap(),
+        project_listings: Default::default(),
     };
     let (tx, rx) = mpsc::unbounded_channel();
     let worker = crate::worker::Worker::start(stores, tx.clone()).unwrap();

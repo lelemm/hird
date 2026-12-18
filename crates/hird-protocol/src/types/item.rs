@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{
     Address, ForkKind, InputPart, ItemId, MeshMessage, MessageId, ModelId, OpId, Receipt, RequestBody, RequestId,
-    RequestResolution, RequestState, TargetPath, ThreadId, ThreadState, Timestamp, TurnId, UploadId,
+    RequestResolution, RequestState, TargetId, TargetPath, ThreadId, ThreadState, Timestamp, TurnId, UploadId,
 };
 use crate::macros::{open_enum, open_union};
 
@@ -602,6 +602,56 @@ pub struct MeshSpawnItem {
     pub threads: Vec<SpawnedThread>,
 }
 
+open_enum! {
+    /// Where a clone for a worker stands, as its caller's transcript shows it.
+    pub enum MeshClonePhase fallback Other {
+        /// Waiting for the user's answer to the permission prompt.
+        Asking = "asking",
+        /// Cloning on the destination (or registering a checkout already there).
+        Cloning = "cloning",
+        /// Sending the repository from this machine as a bundle.
+        Sending = "sending",
+        /// The project is there; the worker is being started.
+        Starting = "starting",
+        /// The worker started.
+        Done = "done",
+        /// It did not happen; `text` says why.
+        Failed = "failed",
+        /// The user cancelled it.
+        Cancelled = "cancelled",
+        /// It cannot be told how far it got; `text` says what to look at. Never retried.
+        Uncertain = "uncertain",
+    }
+}
+
+/// `meshClone`: a project being cloned onto another machine so a worker can start there
+/// (cross-machine-projects). Updated in place as it goes; **Cancel** is `mesh/cloneCancel`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshCloneItem {
+    /// The clone (its job id on the caller's target).
+    pub clone_id: String,
+    /// The project's name.
+    pub project: String,
+    /// The machine it goes to.
+    pub target: TargetId,
+    /// That machine's name.
+    pub target_name: String,
+    /// Where it stands.
+    pub phase: MeshClonePhase,
+    /// One line to show as-is ("Sending HIRD to gpu-box: 12 MB of 40 MB").
+    pub text: String,
+    /// Bundle bytes sent, while sending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<u64>,
+    /// The bundle's size, while sending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    /// It can still be cancelled.
+    #[serde(default)]
+    pub cancellable: bool,
+}
+
 /// One thread a `wait` is watching.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -655,6 +705,8 @@ open_union! {
         MeshSpawn(MeshSpawnItem) = "meshSpawn",
         /// A wait on other agents.
         MeshWait(MeshWaitItem) = "meshWait",
+        /// A project being cloned onto another machine for a worker (cross-machine-projects).
+        MeshClone(MeshCloneItem) = "meshClone",
     }
 }
 

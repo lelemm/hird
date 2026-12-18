@@ -34,7 +34,11 @@ import type { ThreadRuntime } from "../session/thread.js";
 import { Limiter } from "../util/exec.js";
 import { nowIso } from "../util/fsx.js";
 import { AzureAdapter } from "./azure.js";
-import { cloneRepository } from "./clone.js";
+import { cloneRepository, type CloneDeps } from "./clone.js";
+import { MeshClones } from "./mesh-clone.js";
+import { ProjectsFolder } from "./projects-folder.js";
+import { iconRepoIdentity } from "../session/project-icon-identity.js";
+import { gitRunner } from "../session/git.js";
 import { parseRemote, slugOf, webUrlOf, type ParsedRemote } from "./detect.js";
 import { GithubAdapter, parseAuthHosts } from "./github.js";
 import { RemoteStore } from "./remotes.js";
@@ -101,6 +105,10 @@ export interface ThreadForge {
 
 export class Forge {
   readonly remotes: RemoteStore;
+  /** The target's projects folder (cross-machine-projects). */
+  readonly projectsFolder: ProjectsFolder;
+  /** Clones for workers of other machines (cross-machine-projects). */
+  readonly meshClones: MeshClones;
   private readonly cli: CliRunner;
   private readonly http: HttpClient;
   private readonly now: () => number;
@@ -123,6 +131,36 @@ export class Forge {
     this.http = opts.http ?? fetchHttp;
     this.now = opts.now ?? Date.now;
     this.unsubscribe = core.gitChanged.on((root) => this.onGitChanged(root));
+    this.projectsFolder = new ProjectsFolder(opts.home, core.ops, (m, p) => core.broadcast(m, p));
+    const git = gitRunner(opts.env);
+    this.meshClones = new MeshClones({
+      ...this.cloneDeps(),
+      home: opts.home,
+      projectsFolder: this.projectsFolder,
+      registered: (identity) => {
+        const found = core.projects.list().filter((p) => {
+          const i = p.iconRepoIdentity;
+          return i?.state === "known" && i.origin === identity.origin && i.relativeFolder === identity.relativeFolder && fs.existsSync(p.folder);
+        }).map((p) => p.folder);
+        const main = found.filter((f) => !f.split(/[\\/]+/).includes(".wt"));
+        return (main.length ? main : found)[0] ?? null;
+      },
+      identityOf: (folder) => iconRepoIdentity(git, folder),
+      register: async (folder, name) => { await core.createProjectAt(folder, name); },
+    });
+  }
+
+  private cloneDeps(): CloneDeps {
+    return {
+      cli: this.cli,
+      http: this.http,
+      remotes: this.remotes,
+      env: this.opts.env,
+      githubHosts: () => this.githubHosts(),
+      targetName: this.opts.targetName,
+      log: this.opts.log,
+      ...(this.opts.cloneTimeoutMs ? { timeoutMs: this.opts.cloneTimeoutMs } : {}),
+    };
   }
 
   private get minAsk(): number {
@@ -146,6 +184,7 @@ export class Forge {
       return this.get(threadIdOf(p), p.number);
     });
     m.set("project/clone", (_c, p) => this.clone(p));
+    for (const [k, v] of this.projectsFolder.methods()) m.set(k, v);
     return m;
   }
 
@@ -162,16 +201,7 @@ export class Forge {
       const resolved = projectFolder(p.parent);
       if ("error" in resolved) throw new NotActed(new RpcError("invalid_params", resolved.error));
       const parent = resolved.folder;
-      const done = await cloneRepository({ url: p.url, parent, folderName: p.folderName }, {
-        cli: this.cli,
-        http: this.http,
-        remotes: this.remotes,
-        env: this.opts.env,
-        githubHosts: () => this.githubHosts(),
-        targetName: this.opts.targetName,
-        log: this.opts.log,
-        ...(this.opts.cloneTimeoutMs ? { timeoutMs: this.opts.cloneTimeoutMs } : {}),
-      });
+      const done = await cloneRepository({ url: p.url, parent, folderName: p.folderName }, this.cloneDeps());
       try {
         return await this.core.createProjectAt(done.folder, p.name);
       } catch (e) {

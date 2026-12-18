@@ -30,6 +30,12 @@ pub struct Project {
     pub folder_missing: Option<bool>,
     /// Creation time.
     pub created_at: Timestamp,
+    /// When `project/rename` last changed the name on this target (cross-machine-projects).
+    /// The hub uses it so that, of two registrations of one project renamed while apart, the
+    /// later rename wins. Absent until the project is renamed, and from an older `hirdd`
+    /// (the hub then uses the time it saw the new name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_at: Option<Timestamp>,
     /// Whether `hirdd` discovers conversations HIRD did not start in this project (P428).
     /// Always sent by a `hirdd` that has `project/setDiscovery`; absent from an older one,
     /// which then offers no way to change it.
@@ -299,4 +305,29 @@ pub struct WorktreeCreateParams {
 pub struct WorktreeCreateResult {
     /// The new checkout.
     pub worktree: WorktreeInfo,
+}
+
+/// The target's **projects folder** (cross-machine-projects): where HIRD clones a project that
+/// is not on this machine yet (`<projects folder>/<repository name>`), and what Create
+/// project's **Clone into** starts from. Stored on the target; empty until the user sets it.
+/// `target/projectsFolder` reads it; `target/setProjectsFolder` changes it; both answer this,
+/// and `target/projectsFolderChanged` carries it to every window when it changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectsFolderResult {
+    /// The folder, absolute on the target. Absent: not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<TargetPath>,
+}
+
+/// `target/setProjectsFolder` (`projectsFolder`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetProjectsFolderParams {
+    /// Operation id.
+    pub op_id: OpId,
+    /// The folder: an existing folder on the target (`~` and `~/…` allowed). Absent or empty
+    /// clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }

@@ -171,9 +171,13 @@ internal fun transcriptActionPayload(row: JsonObject, threadId: String, a: Actio
         if (sel.isEmpty() && other == null && qid !in state.selected && qid !in state.other) continue
         answers[qid] = mapOf("selected" to sel, "other" to other)
     }
-    val values = linkedMapOf<String, Long>()
+    val values = linkedMapOf<String, Any>()
     for (f in row["fields"].objects) {
         val fid = f["id"].text ?: continue
+        when (f["type"].text) {
+            "text" -> { values[fid] = state.fields[fid] ?: f["value"].scalar ?: ""; continue }
+            "toggle" -> { values[fid] = (state.fields[fid] ?: f["value"].scalar) == "true"; continue }
+        }
         var v = (state.fields[fid] ?: f["value"].scalar ?: "").toLongOrNull() ?: continue
         f["min"].scalar?.toLongOrNull()?.let { v = maxOf(v, it) }
         f["max"].scalar?.toLongOrNull()?.let { v = minOf(v, it) }

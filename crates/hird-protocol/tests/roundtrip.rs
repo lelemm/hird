@@ -220,7 +220,9 @@ fn normalise(value: &Value) -> Value {
                         && ((key.as_str() == "methods" && map.contains_key("reach")) || (key.as_str() == "dnsNames" && map.contains_key("sha256")));
                     // An explicit `false` of a tool-call flag is its omitted default (D185 fields).
                     let default_tool_flag = v.as_bool() == Some(false)
-                        && matches!(key.as_str(), "quiet" | "outputRedundant" | "incidental");
+                        && matches!(key.as_str(), "quiet" | "outputRedundant" | "incidental"
+                            // cross-machine-projects: the mesh permission's clone flags.
+                            | "offerClone" | "allowClone" | "askFolder");
                     !v.is_null()
                         && key.as_str() != "zzIgnoredField"
                         && !empty_tool_images

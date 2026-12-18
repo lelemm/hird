@@ -64,3 +64,21 @@ test("ambiguous server paths cannot collapse distinct repository identities", ()
   ]) assert.equal(iconOrigin(url), null, url);
   assert.equal(iconOrigin("ssh://alice@git.example.com/a/repo"), "ssh://alice@git.example.com/a/repo");
 });
+
+test("the legacy key sent to an older hirdd matches the key it derives itself (cross-machine-projects)", async () => {
+  const { normaliseRemote } = await import("../src/session/fsinfo.js");
+  for (const url of [
+    "git@github.com:Org/Repo.git",
+    "https://github.com/Org/Repo",
+    "https://github.com/Org/Repo.git",
+    "https://user:token@github.com/Org/Repo/",
+    "ssh://git@github.com/Org/Repo.git",
+    "https://git.example/Repo.git",
+    "ssh://alice@git.example:2222/team/Repo.git",
+    "https://dev.azure.com/org/proj/_git/repo",
+  ]) {
+    const id = iconOrigin(url);
+    assert.ok(id, url);
+    assert.equal(normaliseRemote(id), normaliseRemote(url), url);
+  }
+});

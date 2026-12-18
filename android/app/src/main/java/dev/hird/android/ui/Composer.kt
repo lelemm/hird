@@ -159,8 +159,8 @@ internal fun foldedControls(composer: JsonObject): List<ActionItem> {
 }
 
 /**
- * The new thread's empty state (P608): "Create a thread for ‹project› in the worktree
- * ‹worktree›" with the two selectors inline (their menus as sheets), the machine and folder
+ * The new thread's empty state (P608): "Create a thread for ‹project› on ‹machine› in the
+ * worktree ‹worktree›" (cross-machine-projects) with the three selectors inline (their menus as sheets), the machine and folder
  * under it. The worktree menu ends with New worktree… when the target can create one (P609).
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -172,6 +172,7 @@ fun DraftSentence(composer: JsonObject, send: (String, Any?) -> Unit, modifier: 
     val sentence = composer["sentence"]
     val act: (ActionItem) -> Unit = { a -> if (a.enabled) send("composer.action", mapOf("key" to key, "id" to a.id)) }
     val project = ActionItem.of(composer["project"]) ?: return
+    val machine = ActionItem.of(composer["machine"])
     val worktree = ActionItem.of(composer["worktree"])
     var open by remember { mutableStateOf<ActionItem?>(null) }
     val words = type.ui.copy(fontSize = 16.sp)
@@ -186,6 +187,10 @@ fun DraftSentence(composer: JsonObject, send: (String, Any?) -> Unit, modifier: 
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             T(sentence["lead"].str, words, c.muted)
             selector(project)
+            if (machine != null) {
+                T(sentence["on"].str, words, c.muted)
+                selector(machine)
+            }
             if (worktree != null) {
                 T(sentence["join"].str, words, c.muted)
                 selector(worktree)

@@ -429,6 +429,7 @@ export class ServerConnection implements ConnectionView {
     const threadFamilyDelete = threadFamilyRetention && Array.isArray(p.clientFeatures) && p.clientFeatures.includes("threadFamilyDelete");
     this.dialect.setThreadFamilyRetention(threadFamilyRetention, threadFamilyDelete);
     this.dialect.projectIconRead = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("projectIconRead");
+    this.dialect.meshProjects = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("meshProjects");
     this.dialect.requestDismiss = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("requestDismiss");
     this.dialect.threadWake = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("threadWake");
     if (Array.isArray(p.clientFeatures) && p.clientFeatures.includes("indexPatches")) {
@@ -442,7 +443,7 @@ export class ServerConnection implements ConnectionView {
     }
     this.clientInfo = client;
     const terminal = this.host.terminalSupport?.();
-    const capabilities: Capability[] = ["portForward", "fileView", "fileBytes", "projectChangeFolder", "projectClone", "projectIconGenerate", "projectIconRead", "worktrees", "worktreeBase", "remoteDesktop", "projectDefaultTier", "targetBrowser", "targetBrowserSuggest", "targetBrowserLossless"];
+    const capabilities: Capability[] = ["portForward", "fileView", "fileBytes", "projectChangeFolder", "projectClone", "projectsFolder", "meshClone", "projectIconGenerate", "projectIconRead", "worktrees", "worktreeBase", "remoteDesktop", "projectDefaultTier", "targetBrowser", "targetBrowserSuggest", "targetBrowserLossless"];
     if (this.host.entraSignInSupported?.()) capabilities.push("entraSignIn");
     if (terminal && !terminal.unavailableReason) capabilities.push("terminal");
     capabilities.push("budgetTimeLimit", "transcription", "voiceCall", "voiceCallLanguage", "voiceCallPresence");

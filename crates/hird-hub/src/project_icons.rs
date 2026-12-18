@@ -11,6 +11,10 @@ use sha2::{Digest, Sha256};
 use hird_protocol::attach::project_icons::*;
 use hird_protocol::{OpId, Project, ProjectIconRepoIdentity, TargetId};
 
+#[path = "project_names.rs"]
+mod names;
+pub(crate) use names::{NameNotice, NameRename};
+
 const MIB: usize = 1024 * 1024;
 const INPUT: usize = 8 * MIB;
 const STORE: usize = 256 * MIB;
@@ -46,6 +50,8 @@ pub(crate) struct Store {
     seq: u64,
     directory: std::path::PathBuf,
     mutation_receipt: Option<String>,
+    /// Name notices handed to the core and not yet shown or given back (project_names).
+    notice_claims: BTreeSet<i64>,
 }
 
 impl Store {
@@ -78,7 +84,7 @@ impl Store {
         crate::paths::ensure_private_dir(&directory).map_err(err)?;
         // All candidate leases belong to one running hub only.
         for e in std::fs::read_dir(&directory).map_err(err)? { let e=e.map_err(err)?; if e.file_type().map_err(err)?.is_file() { std::fs::remove_file(e.path()).map_err(err)?; } }
-        let mut this = Self { conn, data, candidates:BTreeMap::new(),seq,directory,mutation_receipt:None };
+        let mut this = Self { conn, data, candidates:BTreeMap::new(),seq,directory,mutation_receipt:None,notice_claims:BTreeSet::new() };
         let mut next = this.data.clone();
         for op in &mut next.operations {
             if matches!(op.state.as_str(), "accepted" | "starting" | "generating" | "running" | "preparing" | "ready") {
@@ -91,6 +97,7 @@ impl Store {
         }
         this.commit(next, &[])?;
         this.prune_receipts()?;
+        this.open_names()?;
         Ok(this)
     }
     fn revision(&mut self) -> String { self.seq += 1; format!("r{}",self.seq) }
@@ -171,6 +178,11 @@ impl Store {
     }
 
     pub(crate) fn reconcile(&mut self,target:&TargetId,projects:&[Project])->Result<(),String> {
+        let before:Vec<ProjectIconBinding>=self.data.bindings.iter().filter(|b|&b.registration.target==target).cloned().collect();
+        self.reconcile_icons(target,projects)?;
+        self.names_after_reconcile(target,&before)
+    }
+    fn reconcile_icons(&mut self,target:&TargetId,projects:&[Project])->Result<(),String> {
         let mut next=self.data.clone();
         let mut touched=BTreeSet::new();
         next.bindings.retain(|b| {
@@ -528,7 +540,7 @@ mod tests {
     fn project(id:&str, origin:Option<&str>)->Project {
         Project{id:ProjectId::new(id),name:id.into(),folder:TargetPath::new("/demo"),repo:None,cross_target_key:None,
             icon_repo_identity:Some(origin.map(|o|ProjectIconRepoIdentity::Known{origin:o.into(),relative_folder:".".into()}).unwrap_or(ProjectIconRepoIdentity::Absent)),
-            created_at:Timestamp::new("2026-12-05T00:00:00Z"),discovery:None,folder_missing:Some(false),default_tier:None}
+            created_at:Timestamp::new("2026-12-05T00:00:00Z"),renamed_at:None,discovery:None,folder_missing:Some(false),default_tier:None}
     }
     fn expected(s:&Store,target:&TargetId,id:&str)->ProjectIconExpectation {
         let b=s.data.bindings.iter().find(|b|&b.registration.target==target && b.registration.project_id.as_str()==id).unwrap();

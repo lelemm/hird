@@ -79,6 +79,16 @@ pub mod names {
     /// Hub → window notification: view preferences changed ([`ViewChangedParams`]), so every
     /// window agrees.
     pub const VIEW_CHANGED: &str = "hub/view/changed";
+    /// Window → hub: the user's thread tags, one list for every target and project
+    /// ([`TagsResult`]). A thread names its tags in its view preferences (`tags`).
+    pub const TAGS_GET: &str = "hub/tags/get";
+    /// Window → hub: add a tag or change one ([`TagPutParams`] → [`TagPutResult`]).
+    pub const TAGS_PUT: &str = "hub/tags/put";
+    /// Window → hub: delete a tag ([`TagDeleteParams`] → `{}`); every thread loses it, and the
+    /// changed threads arrive as `hub/view/changed`.
+    pub const TAGS_DELETE: &str = "hub/tags/delete";
+    /// Hub → window notification: the tag list changed ([`TagsResult`]), so every window agrees.
+    pub const TAGS_CHANGED: &str = "hub/tags/changed";
     /// Hub → window notification `{ target }`: a target's discovery caps in the cache changed.
     pub const DISCOVERY_CHANGED: &str = "hub/discovery/changed";
     /// Window → hub `{ id }`: a target's projects, from the cache (`{ projects }`).
@@ -647,18 +657,105 @@ pub struct ThreadView {
     /// ends with nothing it started still running. On until the user turns it off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_notice: Option<hird_protocol::attach::FinishNotice>,
+    /// The ids of the user's tags on this thread ([`ThreadTag`]), in the order they were put on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 impl ThreadView {
     /// Whether the entry says anything (an empty one is removed).
     pub fn is_empty(&self) -> bool {
-        !self.pinned && !self.muted && !self.dismissed && !self.unseen && !self.kept_as_thread && !self.settled && self.muted_until.is_none() && self.finish_notice.is_none()
+        !self.pinned && !self.muted && !self.dismissed && !self.unseen && !self.kept_as_thread && !self.settled && self.muted_until.is_none() && self.finish_notice.is_none() && self.tags.is_empty()
     }
 
-    /// Kept by the user: the target's discovery caps must not cut it (`thread/keep`).
+    /// Kept by the user: the target's discovery caps must not cut it (`thread/keep`). A tagged
+    /// thread is one the user filed, so it is kept too.
     pub fn keeps(&self) -> bool {
-        self.pinned || self.muted || self.kept_as_thread || self.settled
+        self.pinned || self.muted || self.kept_as_thread || self.settled || !self.tags.is_empty()
     }
+}
+
+/// The longest tag name, in characters.
+pub const TAG_NAME_MAX: usize = 40;
+/// The longest tag description, in characters.
+pub const TAG_DESCRIPTION_MAX: usize = 500;
+/// The most tags the hub keeps.
+pub const TAGS_MAX: usize = 200;
+
+/// One of the user's thread tags: a single list for the whole hub — not per target, project or
+/// machine. User data, kept in the durable store beside the view preferences.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadTag {
+    /// A stable id the window makes up when it creates the tag; renaming keeps it.
+    pub id: String,
+    /// The name the user gave it (unique, ignoring case).
+    pub name: String,
+    /// Its colour, `#rrggbb`.
+    pub color: String,
+    /// What the tag is for (may be empty).
+    #[serde(default)]
+    pub description: String,
+}
+
+impl ThreadTag {
+    /// The tag as it should be stored, or why it cannot be: the name and description trimmed,
+    /// the colour in lower case.
+    pub fn normalized(mut self) -> Result<Self, String> {
+        self.id = self.id.trim().to_owned();
+        self.name = self.name.trim().to_owned();
+        self.description = self.description.trim().to_owned();
+        self.color = self.color.trim().to_ascii_lowercase();
+        if self.id.is_empty() || self.id.len() > 64 || !self.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err("A tag needs an id of letters, digits, '-' and '_'.".into());
+        }
+        if self.name.is_empty() {
+            return Err("A tag needs a name.".into());
+        }
+        if self.name.chars().count() > TAG_NAME_MAX {
+            return Err(format!("A tag name has at most {TAG_NAME_MAX} characters."));
+        }
+        if self.description.chars().count() > TAG_DESCRIPTION_MAX {
+            return Err(format!("A tag description has at most {TAG_DESCRIPTION_MAX} characters."));
+        }
+        let hex = self.color.strip_prefix('#').unwrap_or("");
+        if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("A tag colour is written #rrggbb.".into());
+        }
+        Ok(self)
+    }
+}
+
+/// `hub/tags/get` result, and `hub/tags/changed` params: every tag, in the user's order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagsResult {
+    /// The tags.
+    pub tags: Vec<ThreadTag>,
+}
+
+/// `hub/tags/put` params: a new tag (an id the hub does not know) or a change to one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagPutParams {
+    /// The tag as it should be.
+    pub tag: ThreadTag,
+}
+
+/// `hub/tags/put` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagPutResult {
+    /// The tag as stored.
+    pub tag: ThreadTag,
+}
+
+/// `hub/tags/delete` params.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagDeleteParams {
+    /// The tag.
+    pub id: String,
 }
 
 /// `hub/view/get` result (also the `hub/view/setMany` result: the entries changed).
@@ -725,6 +822,10 @@ pub struct ViewSetParams {
     /// Turn "Tell me when it finishes" on (`notify`, `call`) or off (`null`) (P629).
     #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
     pub finish_notice: Option<Option<hird_protocol::attach::FinishNotice>>,
+    /// The thread's tags, all of them (replaces the list; `[]` removes every tag). Ids the hub
+    /// does not know are dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
 }
 
 /// `hub/view/set` result.

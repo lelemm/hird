@@ -60,6 +60,7 @@ pub(super) fn view(app: &HirdApp) -> Value {
     for group in page.sections {
         let note_gap = group.note_gap();
         let mut rows = Vec::new();
+        let names: Vec<_> = group.rows.iter().filter_map(|r| Some((r.target.clone()?, r.name.clone()))).collect();
         for row in group.rows {
             let base = format!("settings.row.{}", row.id);
             let values = json!({ "target": row.target });
@@ -71,6 +72,9 @@ pub(super) fn view(app: &HirdApp) -> Value {
                     ActionId::SetUp => "ssh.setupExisting",
                     ActionId::Revoke => "ssh.revoke",
                     ActionId::Remove => "target.remove",
+                    ActionId::Defaults => "target.defaults",
+                    // Edited on the desktop for now; the row's caption names it here too.
+                    ActionId::ProjectsFolder => continue,
                     _ => unreachable!("unexpected target row action"),
                 };
                 actions.push(args(target_action(id, &format!("{base}.action.{}", control.id.as_str()), &control),
@@ -103,6 +107,11 @@ pub(super) fn view(app: &HirdApp) -> Value {
             "targetHeader": (!group.actions.is_empty()).then_some(shared::TARGET_HEADER),
             "actions": group.actions.iter().map(|item| section_action(group.id, item)).collect::<Vec<_>>(),
         })));
+        if let Some(plate) = &app.ui.set.target_defaults
+            && let Some((_, name)) = names.iter().find(|(t, _)| *t == plate.target)
+        {
+            sections.push(defaults(app, plate, name));
+        }
         if group.id == SectionId::Ssh && let Some(flow) = &page.ssh_flow {
             let mut panel = ssh_flow(app, flow);
             panel["focusReturn"] = json!(ssh_focus_return);
@@ -295,4 +304,30 @@ pub(super) fn confirm_ready_revoke(app: &mut HirdApp) -> Result<(), String> {
         .and_then(|item| item.confirm.as_deref()).ok_or("HIRD installed no key on this server.")?;
     crate::settings::targets::begin_confirmation(app, confirm.clone(), None);
     Ok(())
+}
+
+/// **Defaults…** (target-default-tier) as a panel under its section: the radio list, then Save
+/// (with Android's own confirmation when it saves Full access, asked once) and Cancel.
+pub(super) fn defaults(app: &HirdApp, plate: &hird_core::target_defaults::Plate, name: &str) -> Value {
+    use hird_core::target_defaults as td;
+    let base = "settings.flow.targetDefaults";
+    let options = td::options().into_iter().map(|o| with(action(o.key, o.label, true),
+        json!({ "detail": o.detail, "anchor": format!("{base}.{}", o.key) }))).collect();
+    let mut tier = choice("tier", td::FIELD, Some(plate.key), "targetDefaults.set", options);
+    tier["type"] = json!("radio");
+    let blocked = plate.save_blocked(&app.client.state);
+    let mut save = submit(primary(with(action("targetDefaults.save", td::SAVE, blocked.is_none()),
+        json!({ "anchor": format!("{base}.action.save"), "detail": blocked }))), false);
+    if plate.needs_confirmation() {
+        save["confirm"] = json!({ "title": td::confirm_title(name), "text": td::confirm_body(name), "ok": td::CONFIRM_FULL_ACCESS });
+        // The confirmation's button in the danger colour; never the panel's default action.
+        save["kind"] = json!("danger");
+        save["default"] = json!(false);
+    }
+    let close = with(action("targetDefaults.cancel", "Cancel", true),
+        json!({ "cancel": true, "anchor": format!("{base}.action.cancel") }));
+    let detail = match &plate.error { Some(e) => format!("{}\n{e}", td::NOTE), None => td::NOTE.to_owned() };
+    with(section("targetDefaults", &format!("{} · {name}", td::TITLE), vec![json!({
+        "id": "input", "layout": "form", "detail": detail, "fields": [tier], "actions": [save, close],
+    })]), json!({ "kind": "panel", "anchor": base, "focus": true, "tightTitle": true }))
 }

@@ -19,7 +19,7 @@ use sha2::{Digest as _, Sha256};
 use hird_protocol::{OpId, Sha256Hex, TargetId, ThreadId};
 
 use crate::migrate::{self, MigrateError};
-use crate::protocol::{Draft, DraftBlob, Operation, OperationState, ThreadView, ViewSetParams};
+use crate::protocol::{Draft, DraftBlob, Operation, OperationState, ThreadTag, ThreadView, ViewSetParams};
 
 /// Migrations, in order. Append only; never edit one that has shipped.
 const MIGRATIONS: &[&str] = &[
@@ -83,6 +83,9 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE mesh_settlements (target_id TEXT NOT NULL, thread_id TEXT NOT NULL, op_id TEXT NOT NULL, PRIMARY KEY(target_id, thread_id, op_id));",
     // "Tell me when it finishes" (P629): `notify` or `call`.
     "ALTER TABLE thread_view ADD COLUMN finish_notice TEXT;",
+    // The user's thread tags: one list for the hub, and each thread's tag ids (a JSON array).
+    "CREATE TABLE tags (id TEXT PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+     ALTER TABLE thread_view ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';",
 ];
 
 const DEVICE_BLOB_MAX_AGE_MS: i64 = 14 * 24 * 60 * 60 * 1_000;
@@ -339,7 +342,7 @@ impl DraftStore {
 
     /// Every thread's view preferences.
     pub fn views(&self) -> Result<Vec<ThreadView>, DraftsError> {
-        let mut stmt = self.conn.prepare("SELECT target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread, settled, finish_notice FROM thread_view ORDER BY target_id, thread_id")?;
+        let mut stmt = self.conn.prepare("SELECT target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread, settled, finish_notice, tags FROM thread_view ORDER BY target_id, thread_id")?;
         let rows = stmt.query_map([], view_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -348,7 +351,7 @@ impl DraftStore {
         let found = self
             .conn
             .query_row(
-                "SELECT target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread, settled, finish_notice FROM thread_view WHERE target_id = ?1 AND thread_id = ?2",
+                "SELECT target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread, settled, finish_notice, tags FROM thread_view WHERE target_id = ?1 AND thread_id = ?2",
                 params![target.as_str(), thread.as_str()],
                 view_row,
             )
@@ -361,8 +364,8 @@ impl DraftStore {
             self.conn.execute("DELETE FROM thread_view WHERE target_id = ?1 AND thread_id = ?2", params![v.target.as_str(), v.thread_id.as_str()])?;
         } else {
             self.conn.execute(
-                "INSERT OR REPLACE INTO thread_view (target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread, settled, updated_at, finish_notice) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![v.target.as_str(), v.thread_id.as_str(), i64::from(v.pinned), i64::from(v.muted), v.muted_until, i64::from(v.dismissed), i64::from(v.unseen), i64::from(v.kept_as_thread), i64::from(v.settled), now_ms(), v.finish_notice.as_ref().map(|n| n.as_str().to_owned())],
+                "INSERT OR REPLACE INTO thread_view (target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread, settled, updated_at, finish_notice, tags) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![v.target.as_str(), v.thread_id.as_str(), i64::from(v.pinned), i64::from(v.muted), v.muted_until, i64::from(v.dismissed), i64::from(v.unseen), i64::from(v.kept_as_thread), i64::from(v.settled), now_ms(), v.finish_notice.as_ref().map(|n| n.as_str().to_owned()), serde_json::to_string(&v.tags)?],
             )?;
         }
         Ok(())
@@ -372,8 +375,17 @@ impl DraftStore {
     pub fn set_views(&mut self, patches: &[ViewSetParams]) -> Result<Vec<ThreadView>, DraftsError> {
         let tx = self.conn.unchecked_transaction()?;
         let mut out = Vec::new();
+        let known: HashSet<String> = if patches.iter().any(|p| p.tags.is_some()) {
+            self.tags()?.into_iter().map(|t| t.id).collect()
+        } else {
+            HashSet::new()
+        };
         for p in patches {
             let mut v = self.view(&p.target, &p.thread_id)?;
+            if let Some(tags) = &p.tags {
+                let mut seen = HashSet::new();
+                v.tags = tags.iter().filter(|id| known.contains(*id) && seen.insert(id.as_str())).cloned().collect();
+            }
             if let Some(x) = p.pinned {
                 v.pinned = x;
             }
@@ -406,6 +418,63 @@ impl DraftStore {
         }
         tx.commit()?;
         Ok(out)
+    }
+
+    // ── Thread tags ────────────────────────────────────────────────────────────────────
+
+    /// Every tag, in the user's order.
+    pub fn tags(&self) -> Result<Vec<ThreadTag>, DraftsError> {
+        let mut stmt = self.conn.prepare("SELECT id, name, color, description FROM tags ORDER BY position, id")?;
+        let rows = stmt.query_map([], |r| Ok(ThreadTag { id: r.get(0)?, name: r.get(1)?, color: r.get(2)?, description: r.get(3)? }))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Adds a tag (last in the list) or changes one in place. Names are unique, ignoring case.
+    pub fn put_tag(&mut self, tag: ThreadTag) -> Result<ThreadTag, DraftsError> {
+        let tag = tag.normalized().map_err(|m| refuse("invalid_params", m))?;
+        let tags = self.tags()?;
+        let lower = tag.name.to_lowercase();
+        if tags.iter().any(|t| t.id != tag.id && t.name.to_lowercase() == lower) {
+            return Err(refuse("invalid_params", format!("There is already a tag named {}.", tag.name)));
+        }
+        let position = match tags.iter().position(|t| t.id == tag.id) {
+            Some(_) => None,
+            None if tags.len() >= crate::protocol::TAGS_MAX => {
+                return Err(refuse("limit_exceeded", format!("HIRD keeps at most {} tags.", crate::protocol::TAGS_MAX)));
+            }
+            // After the last, even when a deleted tag left a gap (a count would reuse a position).
+            None => Some(self.conn.query_row("SELECT COALESCE(MAX(position) + 1, 0) FROM tags", [], |r| r.get::<_, i64>(0))?),
+        };
+        match position {
+            Some(position) => self.conn.execute(
+                "INSERT INTO tags (id, name, color, description, position, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![tag.id, tag.name, tag.color, tag.description, position, now_ms()],
+            )?,
+            None => self.conn.execute(
+                "UPDATE tags SET name = ?2, color = ?3, description = ?4, updated_at = ?5 WHERE id = ?1",
+                params![tag.id, tag.name, tag.color, tag.description, now_ms()],
+            )?,
+        };
+        Ok(tag)
+    }
+
+    /// Deletes a tag and takes it off every thread; returns the threads that changed, as they
+    /// are now. Deleting a tag that is not there changes nothing.
+    pub fn delete_tag(&mut self, id: &str) -> Result<Vec<ThreadView>, DraftsError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut changed = Vec::new();
+        if self.conn.execute("DELETE FROM tags WHERE id = ?1", params![id])? > 0 {
+            for mut v in self.views()? {
+                let before = v.tags.len();
+                v.tags.retain(|t| t != id);
+                if v.tags.len() != before {
+                    self.write_view(&v)?;
+                    changed.push(v);
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 
     /// Persist the agent's settlement and its operation receipt atomically.
@@ -480,9 +549,10 @@ impl DraftStore {
     pub fn view_thread_removed(&mut self, target: &TargetId, thread: &ThreadId) -> Result<Option<ThreadView>, DraftsError> {
         self.conn.execute("DELETE FROM pr_merge_baseline WHERE target_id=?1 AND thread_id=?2", params![target.as_str(), thread.as_str()])?;
         let mut v = self.view(target, thread)?;
-        if v.is_empty() || !(v.pinned || v.muted || v.unseen || v.settled || v.finish_notice.is_some()) {
+        if v.is_empty() || !(v.pinned || v.muted || v.unseen || v.settled || v.finish_notice.is_some() || !v.tags.is_empty()) {
             return Ok(None);
         }
+        v.tags.clear();
         v.pinned = false;
         v.settled = false;
         v.muted = false;
@@ -774,12 +844,68 @@ fn view_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadView> {
         kept_as_thread: r.get::<_, i64>(7)? != 0,
         settled: r.get::<_, i64>(8)? != 0,
         finish_notice: r.get::<_, Option<String>>(9)?.map(|n| hird_protocol::attach::FinishNotice::from(n.as_str())),
+        tags: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tags_are_one_list_and_deleting_one_takes_it_off_every_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drafts.db");
+        let mut db = DraftStore::open(&path).unwrap();
+        let tag = |id: &str, name: &str| ThreadTag { id: id.into(), name: name.into(), color: "#FF0000".into(), description: " why ".into() };
+        let stored = db.put_tag(tag("a", "Bug")).unwrap();
+        assert_eq!((stored.color.as_str(), stored.description.as_str()), ("#ff0000", "why"));
+        db.put_tag(tag("b", "Review")).unwrap();
+        assert!(db.put_tag(tag("c", "bug")).is_err(), "names are unique ignoring case");
+        assert!(db.put_tag(ThreadTag { color: "red".into(), ..tag("d", "Later") }).is_err());
+        let one = ViewSetParams { target: TargetId::new("t"), thread_id: ThreadId::new("one"),
+            tags: Some(vec!["b".into(), "a".into(), "gone".into(), "a".into()]), ..Default::default() };
+        let two = ViewSetParams { thread_id: ThreadId::new("two"), tags: Some(vec!["a".into()]), ..one.clone() };
+        let views = db.set_views(&[one, two]).unwrap();
+        assert_eq!(views[0].tags, ["b", "a"], "unknown ids and repeats are dropped");
+        assert!(views[0].keeps());
+        db.put_tag(tag("a", "Defect")).unwrap();
+        drop(db);
+        let mut db = DraftStore::open(&path).unwrap();
+        assert_eq!(db.tags().unwrap().iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Defect", "Review"]);
+        let changed = db.delete_tag("a").unwrap();
+        assert_eq!(changed.len(), 2);
+        let views = db.views().unwrap();
+        assert_eq!(views.len(), 1, "a thread left with no preference has no entry");
+        assert_eq!(views[0].tags, ["b"]);
+    }
+
+    #[test]
+    fn a_new_tag_goes_after_the_last_even_after_a_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = DraftStore::open(&dir.path().join("drafts.db")).unwrap();
+        let tag = |id: &str, name: &str| ThreadTag { id: id.into(), name: name.into(), color: "#00ff00".into(), description: String::new() };
+        for (id, name) in [("a", "A"), ("b", "B"), ("c", "C")] {
+            db.put_tag(tag(id, name)).unwrap();
+        }
+        db.delete_tag("a").unwrap();
+        // An id that sorts before "c": a tie on position would list it before C.
+        db.put_tag(tag("0d", "D")).unwrap();
+        let names: Vec<String> = db.tags().unwrap().into_iter().map(|t| t.name).collect();
+        assert_eq!(names, ["B", "C", "D"], "D is last, not tied with C at position 2");
+    }
+
+    #[test]
+    fn a_thread_gone_from_its_target_loses_its_tags_and_its_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = DraftStore::open(&dir.path().join("drafts.db")).unwrap();
+        db.put_tag(ThreadTag { id: "a".into(), name: "A".into(), color: "#00ff00".into(), description: String::new() }).unwrap();
+        let (target, thread) = (TargetId::new("t"), ThreadId::new("gone"));
+        db.set_views(&[ViewSetParams { target: target.clone(), thread_id: thread.clone(), tags: Some(vec!["a".into()]), ..Default::default() }]).unwrap();
+        let changed = db.view_thread_removed(&target, &thread).unwrap().expect("the entry changes");
+        assert!(changed.tags.is_empty() && !changed.keeps());
+        assert!(db.views().unwrap().is_empty(), "nothing is kept for a thread that is gone");
+    }
 
     #[test]
     fn settled_preferences_survive_restart_and_preserve_pin_and_mute() {

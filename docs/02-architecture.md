@@ -1303,6 +1303,11 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
 registration bindings by `(TargetId, ProjectId)`, revisioned manifests by shared repository
 identity and relative project path (or the registration fallback), PNG variants by digest,
 recoverable alternatives, explicit-clear markers and bounded operation receipts. It deduplicates identical blobs.
+The same file holds [one name per project](05-threads.md#one-name-per-project)
+(cross-machine-projects): the project's name per repository identity, whether the one-off
+name migration ran, the owed `project/rename`s with their operation ids and states (queued,
+sent, answered, uncertain), and name notices until a window has shown them. These tables are
+created when missing and do not change the file's `user_version`.
 The hub commits binding changes, members, manifests and references together. A move away from
 a shared icon can keep a second reference to the same blob without copying the bytes.
 

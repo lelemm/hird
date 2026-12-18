@@ -41,10 +41,14 @@ pub enum ActionId {
     RetryRevoke,
     RemovedByHand,
     Close,
+    /// A target row's **Defaults…** (target-default-tier).
+    Defaults,
+    /// The target's projects folder (cross-machine-projects): opens its editor.
+    ProjectsFolder,
 }
 
 impl ActionId {
-    pub const ROW_SLOTS: [Self; 4] = [Self::Retry, Self::Revoke, Self::UpdateDaemon, Self::Remove];
+    pub const ROW_SLOTS: [Self; 6] = [Self::ProjectsFolder, Self::Retry, Self::Revoke, Self::UpdateDaemon, Self::Defaults, Self::Remove];
 
     pub fn row_slot(self) -> Self {
         if self == Self::SetUp { Self::Revoke } else { self }
@@ -79,7 +83,9 @@ impl ActionId {
             | Self::Done
             | Self::TryAgain
             | Self::Copy
-            | Self::Close => false,
+            | Self::Close
+            | Self::Defaults
+            | Self::ProjectsFolder => false,
         }
     }
 
@@ -119,6 +125,8 @@ impl ActionId {
             Self::RetryRevoke => "retryRevoke",
             Self::RemovedByHand => "removedByHand",
             Self::Close => "close",
+            Self::Defaults => "defaults",
+            Self::ProjectsFolder => "projectsFolder",
         }
     }
 }
@@ -877,6 +885,42 @@ pub fn targets_page(
         });
     }
 
+    // Defaults… (target-default-tier): on every target row whose hub keeps a default tier; the
+    // caption says what new threads start in when it is not the harness default.
+    for row in sections.iter_mut().flat_map(|s| s.rows.iter_mut()) {
+        let Some(tier) = row.target.as_ref().and_then(|t| crate::target_defaults::current(state, t)) else { continue };
+        let at = row.actions.iter().position(|a| a.id == A::Remove || a.id == A::RemoveOnly).unwrap_or(row.actions.len());
+        row.actions.insert(at, ActionView::new(A::Defaults, crate::target_defaults::MENU_ITEM));
+        if let Some(starts) = crate::target_defaults::status(&tier) {
+            row.caption = Some(match row.caption.take() {
+                // First, so a long caption's ellipsis never hides it.
+                Some(c) if !c.is_empty() => format!("{starts} · {c}"),
+                _ => starts,
+            });
+        }
+    }
+
+    // Each connected target that keeps a projects folder (cross-machine-projects): where it is,
+    // and Projects folder… to change it.
+    for row in sections.iter_mut().flat_map(|s| s.rows.iter_mut()) {
+        let Some(id) = row.target.as_ref() else { continue };
+        let Some(t) = state.target(id).filter(|t| t.connected()) else { continue };
+        if !t.entry.state.daemon.as_ref().is_some_and(|d| d.projects_folder) {
+            continue;
+        }
+        let folder = match state.projects_folders.get(id) {
+            Some(Some(f)) => format!("Projects folder: {f}"),
+            Some(None) => "No projects folder".to_owned(),
+            None => continue,
+        };
+        row.caption = Some(match row.caption.take() {
+            // First, so a long caption's ellipsis never hides it.
+            Some(c) if !c.is_empty() => format!("{folder} · {c}"),
+            _ => folder,
+        });
+        row.actions.insert(0, ActionView::new(A::ProjectsFolder, "Projects folder…"));
+    }
+
     TargetsPage {
         title: super::Page::Targets.label().into(),
         sections,
@@ -1272,6 +1316,7 @@ mod tests {
             SetUp,
             Remove,
             Refresh,
+            ProjectsFolder,
             OpenDistro,
             AddDistro,
             Probe,
@@ -1385,4 +1430,27 @@ mod tests {
         assert_eq!(flow.choices[0].argument.as_deref(), Some("devbox"));
         assert_eq!(flow.actions[0].id, ActionId::Close);
     }
+}
+
+/// Settings → Targets › **Projects folder…** (cross-machine-projects): where HIRD clones a
+/// project that is not on `machine` yet, and what Create project's Clone into starts from.
+/// `folder` as typed (`~` allowed); Browse… opens that machine's folder picker; an empty folder
+/// clears it.
+pub fn projects_folder_dialog(machine: &str, folder: &str) -> crate::dialog_view::DialogView {
+    use crate::dialog_view::{Action, Block, Control, DialogView, DialogWidth, Value};
+    let mut v = DialogView::new("projects-folder", "Projects folder", DialogWidth::Form);
+    v.body.push(Block::fact("Machine", machine));
+    let error = (!folder.trim().is_empty()).then(|| crate::folder_picker::folder_error(folder)).flatten();
+    v.body.push(Block::Group {
+        label: "Folder".into(),
+        value: Value::Controls {
+            controls: vec![
+                Control::Field { name: "folder".into(), value: folder.into(), placeholder: "~/src".into(), lines: 1, width: None, error: error.map(str::to_owned) },
+                Control::Button { name: "browse".into(), label: "Browse…".into() },
+            ],
+        },
+        caption: Some(format!("A project an agent needs on {machine} is cloned into this folder, and Create project clones into it. Empty: none; agents' clones there then ask for one.")),
+    });
+    v.actions = vec![Action::primary("save", "Save").disabled(error), Action::cancel()];
+    v
 }

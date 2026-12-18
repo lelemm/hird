@@ -28,6 +28,10 @@ pub struct TargetDef {
     pub transport: TargetTransport,
     /// Whether the hub keeps it connected.
     pub enabled: bool,
+    /// The permission tier its new threads start in (target-default-tier); none: the harness
+    /// default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_tier: Option<hird_protocol::attach::TargetDefaultTier>,
     /// Fields this build does not know.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -213,6 +217,7 @@ impl Settings {
             name: TargetName::new(name),
             transport: TargetTransport::Local(LocalTransport {}),
             enabled: true,
+            default_tier: None,
             extra: Map::new(),
         });
     }
@@ -287,7 +292,7 @@ mod tests {
     use super::{Settings, TargetDef, WINDOWS_TARGET_NAME};
 
     fn def(id: &str, name: &str, transport: TargetTransport) -> TargetDef {
-        TargetDef { id: TargetId::new(id), name: TargetName::new(name), transport, enabled: true, extra: serde_json::Map::new() }
+        TargetDef { id: TargetId::new(id), name: TargetName::new(name), transport, enabled: true, default_tier: None, extra: serde_json::Map::new() }
     }
 
     #[test]

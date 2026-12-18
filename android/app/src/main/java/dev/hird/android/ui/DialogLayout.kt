@@ -109,7 +109,7 @@ private fun Field(value: String, enabled: Boolean, onChange: (String) -> Unit, s
 }
 
 @Composable
-private fun Choice(label: String, detail: String?, checked: Boolean, multi: Boolean, enabled: Boolean, onClick: () -> Unit) {
+internal fun Choice(label: String, detail: String?, checked: Boolean, multi: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val c = LocalHird.current
     val metrics = LocalMetrics.current
     Row(Modifier.fillMaxWidth().heightIn(min = metrics.touch).clickable(enabled = enabled, onClick = onClick).alpha(if (enabled) 1f else 0.5f), verticalAlignment = Alignment.CenterVertically) {

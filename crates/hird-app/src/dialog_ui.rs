@@ -544,7 +544,7 @@ fn slider(ui: &mut Ui, w: &mut Walk<'_>, s: &hird_protocol::DialogSlider, draft:
 /// A progress bar: a 4-high track (the pressed neutral) the width there is (at most 480), the
 /// value's share in the primary text colour, the percentage after it in caption; no value: the
 /// track alone with "Working…".
-fn progress(ui: &mut Ui, p: &Palette, value: Option<f64>) {
+pub(crate) fn progress(ui: &mut Ui, p: &Palette, value: Option<f64>) {
     let width = ui.available_width().min(inbox_layout::FIELD_MAX);
     let (rect, _) = ui.allocate_exact_size(vec2(width, text::UI.line), Sense::hover());
     let label = inbox_layout::progress_label(value);

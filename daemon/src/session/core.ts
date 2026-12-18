@@ -281,6 +281,8 @@ export interface CoreMeshHooks {
   humanInput?(rt: ThreadRuntime): void | Promise<void>;
   /** A schedule's run continues `rt` (P627): its root gets the usual budget again. */
   scheduledRun?(rt: ThreadRuntime): void | Promise<void>;
+  /** The user started `rt` to orchestrate these threads: record them as its contacts. */
+  startPeers?(rt: ThreadRuntime, peers: string[]): Promise<void>;
   /** A committed composer queue change may unblock a waiting turn. */
   userMessageQueued?(rt: ThreadRuntime): void;
   /** Store any automatic reports before closing the turn in the journal. */
@@ -358,6 +360,9 @@ const SUBAGENT_WRITES: ReadonlySet<Capability> = new Set<Capability>([
   "ultrafastMode",
   "meshTools",
 ]);
+
+/** How many threads one **Orchestrate these agents** start may name as contacts. */
+const MAX_START_PEERS = 64;
 
 const METADATA_PENDING = "Codex thread metadata is not available yet.";
 
@@ -3881,6 +3886,9 @@ export class Core {
         throw notActed("invalid_params", `the working directory ${String(cwd)} does not exist on this target`);
       }
       if (p.agents !== undefined && p.agents !== null && typeof p.agents !== "string") throw notActed("invalid_params", "agents must be a string");
+      if (p.peers != null && (!Array.isArray(p.peers) || p.peers.length > MAX_START_PEERS || p.peers.some((x) => typeof x !== "string" || x.length === 0 || x.length > 512))) {
+        throw notActed("invalid_params", `peers must be at most ${MAX_START_PEERS} thread addresses`);
+      }
       let model = this.newThreadModel(instance, p.model);
       const ultrafast = this.checkSpeed(instance.descriptor, p.model, "ultrafast", p.ultrafast);
       const fast = this.checkSpeed(instance.descriptor, p.model, "fast", p.fast) && !ultrafast;
@@ -3938,6 +3946,11 @@ export class Core {
         await this.turnBegan(rt, started.turn, "user", parts, driver, undefined, extra.stampOp === false ? undefined : p.opId, undefined, extra.leading);
         this.trustNotice(rt, trusted);
       });
+      // The thread is running already: a failure to record its contacts must not fail the
+      // start (they still form when it first messages them).
+      if (p.peers?.length && this.mesh?.startPeers) {
+        await this.mesh.startPeers(rt, p.peers).catch((e) => this.opts.log(`thread/start: recording contacts failed: ${(e as Error).message}`));
+      }
 
       const prompt = withoutSkillCatalog(parts.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n\n")).trim();
       if (prompt) void this.setGeneratedTitle(rt, prompt);
@@ -5445,7 +5458,9 @@ ${plan.markdown}` : p.feedback!;
   async raiseMeshRequest(threadId: string, requestId: string, request: RaisedRequest): Promise<void> {
     const rt = await this.requireThread(threadId);
     // A schedule proposal and a browser permission hold nothing (P627, P680, P600): no turn waits on them.
-    const blocking = request.requestKind !== "scheduleProposal" && request.requestKind !== "browserPermission";
+    // A clone's permission prompt holds nothing either: spawn_thread returned at once (cross-machine-projects).
+    const blocking = request.requestKind !== "scheduleProposal" && request.requestKind !== "browserPermission"
+      && !(request.requestKind === "meshPermission" && !!(request as { clone?: unknown }).clone);
     await this.recordProviderRequest(rt, { type: "requestRaised", thread: rt.record.native, turnId: rt.activeTurn ?? "", requestId, request, blocking });
   }
 

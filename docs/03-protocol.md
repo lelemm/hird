@@ -387,6 +387,7 @@ all are additive and older hubs may return method not found. See the
 | --- | --- |
 | `thread/sync` | Incremental thread index ([below](#the-thread-index)). |
 | `discovery/caps` | Read the target's discovery configuration. An update with `opId` can set `autoDiscover` independently of cap enforcement. A daemon that supports the switch includes `autoDiscover` in its result and in `discovery/updated`. |
+| `project/rename` | `{ opId, projectId, name }` → `{ project }`. A rename that changes the name stamps the project's `renamedAt` (kept in `projects.json`; the same name again changes nothing). The hub sends it too, with its own `opId` per registration, to keep [one name per project](05-threads.md#one-name-per-project) across targets; it uses `renamedAt` (or, from an older `hirdd` without it, the time it saw the new name) so that the later of two renames made apart wins. |
 | `project/setDiscovery` | `{ opId, projectId, enabled }` → `{ project }`: thread discovery off or back on for one project (P428, [05](05-threads.md#discovery-off-for-one-project-p428)). Kept in the target's `projects.json`; every project in `project/list` and `project/updated` carries `discovery: "enabled" \| "disabled"`. A project without the field comes from a `hirdd` that cannot change it, and the window offers nothing. |
 | `project/setDefaultTier` | Under the `projectDefaultTier` feature (P628, Proposed). `{ opId, projectId, tier }` → `{ project }`: the permission tier the project's new threads start in — `harnessDefault`, `ask` or `auto`; anything else (`fullAccess`, `readOnly`, an unknown value) is refused with `invalid_params`. Kept in the target's `projects.json` (only when not `harnessDefault`); every project in `project/list` and `project/updated` from such a `hirdd` carries `defaultTier`, and a stored value it would not accept reads as `harnessDefault`. The window picks a new thread's mode from it ([07](07-ui.md#projects)); `hirdd` changes no running thread and answers no approval. A hub refuses it with `capability_missing` to a `hirdd` without the feature. |
 | `thread/start` | Create a thread **and send its first message**, as one operation: instance, working directory, model, effort, mode, `fast` (D125), input. Returns the thread id and the first turn id. There is no separate "create empty thread" call: an abandoned draft should leave nothing behind, and one operation is one thing to make idempotent. |
@@ -484,6 +485,7 @@ reconciling a previously known binding.
 | Attach method / notification | Types and behaviour |
 | --- | --- |
 | `hub/projectIcon/list` · `hub/projectIcon/changed` | `HubProjectIconListResult`, `HubProjectIconChangedParams`: bindings, icon states, recovered alternatives, and outstanding operation ids, with no image bytes. Each change batches affected bindings and their new icon state or removal. |
+| → `hub/projects/nameNotice` | `HubProjectNameNotice { text }`: a window-wide notice about [one name per project](05-threads.md#one-name-per-project) — a later rename replaced another made apart, or a rename the hub sent was refused or is uncertain. The hub keeps it until a window has shown it, then sends it once. |
 | `hub/projectIcon/fileBegin`, `fileChunk`, `fileEnd` | `HubProjectIconFileBeginParams/Result`, `HubProjectIconFileChunkParams`, `HubProjectIconFileEndParams`: stage a candidate. Begin declares the registration key, expected binding, membership and asset revisions, byte length and digest. Chunks carry the staging id, offset and bounded base64 bytes in the bulk queue. End verifies and prepares the candidate. |
 | `hub/projectIcon/setGenerator` | `HubProjectIconSetGeneratorParams`: save or clear the generator selection in hub settings. |
 | `hub/projectIcon/generate` · `hub/projectIcon/status` · `hub/projectIcon/progress` | `HubProjectIconGenerateParams` start one attempt using the stated selection, registration key, expected binding, membership and asset revisions, and description. It acknowledges the operation id once the hub records acceptance. `HubProjectIconStatusParams` reads back `ProjectIconOperation` by operation id. `HubProjectIconProgressParams` publishes the same state to attached clients. |
@@ -592,6 +594,70 @@ request forwards any terminal receipt still owed when the hub reconnects. The ex
 `mesh/receipt` request can still update a rolled-back sender's transcript, because the
 export keeps its message link with delivery disabled.
 
+### Projects across machines in the mesh (cross-machine-projects)
+
+A project across targets is the set of registrations that share one P481 repository identity
+(`ProjectIconRepoIdentity::Known`); one without a known identity is a project on its own. The
+mesh uses this rule, not `crossTargetKey`. Additive fields and one `mesh/query` variant carry
+it; a hub that answers them offers the client feature `meshProjects` in `initialize`, and a
+`hirdd` asks only such a hub:
+
+- `listTargets.project` (`MeshProjectSelector`: a known `identity`, or a case-folded exact
+  `name`) — the reply's `projects` lists each matching project (`MeshProjectInfo`: name,
+  identity, and its `checkouts` — target, target name, reachability, registration id, folder).
+  An older hub leaves `projects` out.
+- `projectThreads` (answered by the hub from its cached index, no fan-out): one project's
+  threads on every target, filtered by `text`, `state`, `includeInactive` and `provider`, the
+  caller left out, most recent first, 20 per page and never more than 50. The reply carries
+  `total`, the project's `name`, the `targets` it is on, and a `cursor` bound to the caller,
+  the listing's arguments and a snapshot of the first page's order (five minutes, as
+  `findThreads`').
+- `findThreads.project` and `searchText.project` keep only that project's threads.
+- `SpawnThreadQuery.projectIdentity`: the destination starts in its own registration of that
+  identity (`.wt/` registrations yield to the main one). `projectKey` is still sent beside it for
+  an older destination, which ignores the new field — only for a project at its checkout's
+  root, since an older destination would start at the root. `callerProject` labels the caller's
+  project for the worker's task frame.
+- `MeshMessage.senderProject`: the sender's project (name and known identity), stamped by the
+  sending `hirdd`; the recipient names it in the frame when it is another project.
+
+### Cloning a project for a worker (cross-machine-projects)
+
+Two daemon features, announced in `initialize` and reported to windows in `DaemonSummary`:
+
+- **`projectsFolder`**: `target/projectsFolder` (`Empty` → `ProjectsFolderResult { folder? }`)
+  reads the target's projects folder; `target/setProjectsFolder { opId, folder? }` sets it (an
+  existing folder, `~` allowed) or, empty, clears it; `target/projectsFolderChanged` carries the
+  new value to every window. `DaemonSummary.projectsFolder`; the hub refuses both methods with
+  `capability_missing` for a target without it.
+- **`meshClone`**: four `mesh/query` variants the caller's `hirdd` sends to the destination
+  through the hub, each answered at once:
+  - `cloneCheck { identity, folderName }` → `{ projectsFolder?, registered?, existing:
+    none|same|different, path? }` (read-only);
+  - `cloneStart { opId, identity, url, name, folderName, projectsFolder? }` → `CloneStatusReply`;
+    a repeated `opId` reports the same clone; `projectsFolder` (the user's choice in the prompt)
+    is saved first;
+  - `cloneChunk { opId, offset, total, data }` → `CloneStatusReply`: the next bundle bytes,
+    base64, at most `CLONE_CHUNK_MAX` (96 KiB) raw — the hub refuses a larger chunk; a chunk at
+    an offset already received is acknowledged without being written twice, one beyond it is
+    not taken (`received` says where to go on from);
+  - `cloneStatus { opId, cancel? }` → `CloneStatusReply { opId, state: running | needsBundle |
+    done | failed | cancelled | uncertain, step?, via?: registered|gh|az|git|bundle, folder?,
+    error?, received }`.
+  The hub routes them only to a target that announces `meshClone` (else `capability_missing`),
+  with the read deadline (each is idempotent by its operation id; the caller asks again later).
+  `mesh/cloneCancel { opId, threadId, cloneId }` (window → the caller's target) is **Cancel** on
+  the item kind `meshClone` (`MeshCloneItem`: `cloneId`, `project`, `target`, `targetName`,
+  `phase`, `text`, `sent?`, `total?`, `cancellable`), which the caller's target adds to the
+  calling thread and updates in place.
+- The `meshPermission` request gains `offerClone` (the toggle) and `clone` (`MeshCloneAsk`:
+  `project`, `target`, `targetName`, `folderName`, `projectsFolder?`, `askFolder`, `conflict?`);
+  the answer gains `allowClone`, `projectsFolder` and `folderName`. An older window answers
+  without them (no toggle). A prompt with `clone` holds no turn (`blocking: false`).
+- `SpawnThreadQuery.checkoutNote`: what `hirdd` tells the worker about its checkout (a project
+  cloned from a bundle cannot reach `origin` there), framed as a notice from HIRD before the
+  task. Written by `hirdd`, never by an agent.
+
 ### Connection diagnostics (P701)
 
 The hub handles the additive `mesh/query` variant `connectionDiagnostics` after checking
@@ -662,13 +728,17 @@ targets whose provider list has the capability.
 
 | Method / notification | Purpose |
 | --- | --- |
-| `provider/rateLimits` | `{ refresh? }` → `{ instances: [{ instance, kind, account?, windows, at }] }`. `account` is `{ key, label?, email? }`: `key` is opaque and the same for the same account on every target (a digest, never the harness's identifiers); `label` is the plan as the harness names it; `email` is for the tooltip only. A window is `{ id, label, scope?, usedPercent, resetsAt?, windowMinutes? }` — `usedPercent` in whole percent (0–100), `scope` the model or surface a scoped window counts. Answered from each instance's last report; `refresh` reads the harnesses again, at most every five minutes per instance. |
+| `provider/rateLimits` | `{ refresh? }` → `{ instances: [{ instance, kind, account?, windows, at }] }`. `account` is `{ key, label?, email? }`: `key` is opaque and the same for the same account on every target (a digest, never the harness's identifiers); `label` is the plan as the harness names it; `email` is for the tooltip only. A window is `{ id, label, scope?, usedPercent, resetsAt?, windowMinutes? }` — `usedPercent` in whole percent (0–100), `scope` the model or surface a scoped window counts. Answered from each instance's last report — waiting (up to five seconds) for a read still on its way, such as the one at probe time; `refresh` reads the harnesses again, at most every five minutes per instance. |
 | → `provider/rateLimits/updated` | One instance's report changed (a harness notification or stream event, or a refresh); one entry of the result above. |
 
 The window gets them from the hub, grouped by account (invariant 14): `hub/rateLimits/get
-{ refresh? }` → `{ accounts: [{ key, kind, label?, email?, windows, at, targets, stale }] }`,
+{ refresh? }` → `{ accounts: [{ key, kind, label?, email?, windows, at, targets, instances?, stale }], known? }`,
 and `hub/rateLimits/changed` with the same shape. The same account on two targets is one entry
-with the newest report's windows; `targets` lists every target that reported it; `stale` means
+with the newest report's windows; `targets` lists every target that reported it; `instances`
+(`[{ target, instance }]`, absent from an older hub) every provider instance that did; `known`
+(absent from an older hub) the targets whose limits the hub knows — answered since it started
+(even with no reports), failed to answer, have no instance with `rateLimits` (until one gains it,
+as a harness that comes back does: then not until it answers), or kept from before; `stale` means
 no connected target reports it now (the values are the last known, kept across hub restarts).
 `refresh` asks each connected target again, at most every five minutes per target.
 

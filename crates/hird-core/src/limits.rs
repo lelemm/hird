@@ -9,7 +9,7 @@
 //! by the window from the kind, like the logos), the text the failed colour near the limit.
 
 use hird_protocol::attach::AccountRateLimits;
-use hird_protocol::{ProviderKind, RateLimitWindow, TargetId};
+use hird_protocol::{InstanceId, ProviderKind, RateLimitWindow, TargetId};
 
 use crate::time::{self, Zone};
 
@@ -27,6 +27,10 @@ pub struct Accounts {
     pub accounts: Vec<AccountRateLimits>,
     /// When the panel last asked for a refresh (seconds; set when it is first drawn).
     pub asked: Option<i64>,
+    /// The targets whose limits the hub knows (`known`), since this window last attached.
+    /// A new-thread draft on another target does not take its default instance as its own yet:
+    /// its limits may still arrive (`new-thread-rate-limit`).
+    pub known: Vec<TargetId>,
 }
 
 /// How much of one segment is used.
@@ -229,6 +233,23 @@ pub fn panel(accounts: &[AccountRateLimits], names: &dyn Fn(&TargetId) -> String
     Panel { groups }
 }
 
+/// Why a new thread cannot start on `instance` of `target` at `now`: its account has used all
+/// of a window that counts everything on it ("limit reached · resets in 2h"). `None`: usable, or
+/// nothing known. A scoped window (one model or surface) does not block the whole instance.
+pub fn limited(accounts: &[AccountRateLimits], target: &TargetId, instance: &InstanceId, now: i64) -> Option<String> {
+    let account = accounts.iter().find(|a| a.instances.iter().any(|i| &i.target == target && &i.instance == instance))?;
+    let full: Vec<&RateLimitWindow> = account.windows.iter().filter(|w| w.scope.is_none() && used_now(w, now) >= 100).collect();
+    if full.is_empty() {
+        return None;
+    }
+    // The instance is usable again when the last full window resets.
+    let resets = full.iter().map(|w| reset_secs(w)).collect::<Option<Vec<i64>>>().and_then(|r| r.into_iter().max());
+    Some(match resets {
+        Some(r) => format!("limit reached · resets in {}", until(r - now)),
+        None => "limit reached".to_owned(),
+    })
+}
+
 /// Seconds until any text of the panel changes (at least a minute), or `None` when nothing
 /// counts down. The window schedules one repaint for then — never a continuous one.
 pub fn next_change(accounts: &[AccountRateLimits], now: i64) -> Option<i64> {
@@ -274,6 +295,7 @@ mod tests {
             windows,
             at: ts(NOW),
             targets: vec![TargetId::new("t_wsl"), TargetId::new("t_devbox")],
+            instances: vec![hird_protocol::attach::AccountInstance { target: TargetId::new("t_wsl"), instance: InstanceId::new(format!("{kind}-1")) }],
             stale,
         }
     }
@@ -392,5 +414,19 @@ mod tests {
         let codex_only = vec![demo().remove(0)];
         assert_eq!(next_change(&codex_only, NOW), Some(601), "4d 10m left: 3d once less than 4d is left");
         assert_eq!(next_change(&[], NOW), None);
+    }
+
+    #[test]
+    fn an_instance_whose_account_used_a_whole_window_is_limited_until_it_resets() {
+        let accounts = demo();
+        let wsl = TargetId::new("t_wsl");
+        // Claude's 5h window is at 100% and resets in 53 minutes.
+        assert_eq!(limited(&accounts, &wsl, &InstanceId::new("claude-1"), NOW).as_deref(), Some("limit reached · resets in 53m"));
+        assert_eq!(limited(&accounts, &wsl, &InstanceId::new("claude-1"), NOW + 53 * 60), None, "usable once it reset");
+        assert_eq!(limited(&accounts, &wsl, &InstanceId::new("codex-1"), NOW), None);
+        assert_eq!(limited(&accounts, &TargetId::new("t_devbox"), &InstanceId::new("claude-1"), NOW), None, "another target's instance");
+        // A full scoped window does not block the instance.
+        let scoped = vec![account("claude", "claude:2", "Max", vec![win("weekly:Fable", "weekly", Some("Fable"), 100, 3600, 10080)], false)];
+        assert_eq!(limited(&scoped, &wsl, &InstanceId::new("claude-1"), NOW), None);
     }
 }

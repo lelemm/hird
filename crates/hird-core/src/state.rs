@@ -217,6 +217,9 @@ pub struct NewThreadDraft {
     /// A schedule draft (P627): the *when* and run mode in front of the sentence; its primary
     /// button saves the schedule instead of starting a thread.
     pub schedule: Option<crate::schedules::ScheduleForm>,
+    /// The threads this one is started to orchestrate (**Orchestrate these agents**): sent as
+    /// `thread/start`'s `peers`, so they are its contacts from the start.
+    pub peers: Vec<hird_protocol::Address>,
 }
 
 /// Selections for the next message of a started thread (sent as overrides on `turn/start`).
@@ -691,6 +694,9 @@ pub struct AppState {
     pub fs_listings: BTreeMap<(TargetId, String), FsListingState>,
     /// `project/clone` requests from this window, by operation id.
     pub project_clones: BTreeMap<hird_protocol::OpId, CloneStatus>,
+    /// Each target's projects folder (cross-machine-projects): `None` inside when it has none.
+    /// Absent: not known (an older `hirdd`, or not read yet).
+    pub projects_folders: BTreeMap<TargetId, Option<String>>,
     /// Listings asked for again while their last answer stays on screen.
     pub fs_reloading: std::collections::BTreeSet<(TargetId, String)>,
     /// Metadata for the installation's skills, shared across composers.
@@ -715,6 +721,9 @@ pub struct AppState {
     pub rate_limits: crate::limits::Accounts,
     /// Request copies (P354): what [`crate::copies`] follows for the open thread.
     pub copies: crate::copies::CopyState,
+    /// The user's thread tags: one list for the whole hub, in the user's order (`hub/tags/get`,
+    /// `hub/tags/changed`). A thread names its tags in [`ViewPref::tags`].
+    pub tags: Vec<crate::tags::Tag>,
     stamp: u64,
 }
 
@@ -739,6 +748,9 @@ pub struct ViewPref {
     /// "Tell me when it finishes" (P629): how the hub tells the user; `None`: off.
     #[serde(default)]
     pub finish_notice: Option<hird_protocol::attach::FinishNotice>,
+    /// The ids of the user's tags on this thread, in the order they were put on.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// A change to view preferences: only the fields given change.
@@ -1163,6 +1175,22 @@ impl AppState {
         self.view.get(key).is_some_and(|v| v.pinned)
     }
 
+    /// A thread's tags that are still in the list, in the order they were put on.
+    pub fn thread_tags(&self, key: &ThreadKey) -> Vec<&crate::tags::Tag> {
+        let Some(v) = self.view.get(key) else { return Vec::new() };
+        v.tags.iter().filter_map(|id| self.tag(id)).collect()
+    }
+
+    /// A tag by its id.
+    pub fn tag(&self, id: &str) -> Option<&crate::tags::Tag> {
+        self.tags.iter().find(|t| t.id == id)
+    }
+
+    /// Whether a thread wears the tag.
+    pub fn has_tag(&self, key: &ThreadKey, id: &str) -> bool {
+        self.view.get(key).is_some_and(|v| v.tags.iter().any(|t| t == id))
+    }
+
     /// Whether a thread is settled.
     pub fn is_settled(&self, key: &ThreadKey) -> bool {
         self.view.get(key).is_some_and(|v| v.settled
@@ -1188,7 +1216,7 @@ impl AppState {
     }
 
     /// Merge `hub/view/get`'s result or a `hub/view/changed` notification:
-    /// `{ "threads": [ { target, threadId, pinned?, settled?, muted?, mutedUntil?, dismissed? } ] }`.
+    /// `{ "threads": [ { target, threadId, pinned?, settled?, muted?, mutedUntil?, dismissed?, tags? } ] }`.
     pub fn apply_view(&mut self, v: &serde_json::Value) {
         let Some(list) = v.get("views").or_else(|| v.get("threads")).and_then(serde_json::Value::as_array) else { return };
         for t in list {
@@ -1219,6 +1247,10 @@ impl AppState {
             if let Some(u) = t.get("mutedUntil") {
                 e.muted_until = u.as_str().and_then(crate::time::parse_rfc3339);
             }
+            // The hub sends whole entries: no `tags` is none.
+            e.tags = t.get("tags").and_then(serde_json::Value::as_array)
+                .map(|a| a.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect())
+                .unwrap_or_default();
             // The hub sends whole entries: no `finishNotice` is off.
             e.finish_notice = t.get("finishNotice").and_then(serde_json::Value::as_str)
                 .map(hird_protocol::attach::FinishNotice::from)
@@ -1261,6 +1293,39 @@ impl AppState {
     /// A project by its window id (`<target>/<id>`).
     pub fn project(&self, id: &str) -> Option<&crate::projects::Project> {
         self.projects.iter().find(|p| p.id == id)
+    }
+
+    /// Every registration of `p`'s project (the same P481 identity, cross-machine-projects),
+    /// itself included, earliest first.
+    pub fn registrations(&self, p: &crate::projects::Project) -> Vec<&crate::projects::Project> {
+        let mut all: Vec<_> = self.projects.iter().filter(|q| p.same_project(q)).collect();
+        all.sort_by(|a, b| a.registration_order(b));
+        all
+    }
+
+    /// The registrations of the project keyed `key` ([`crate::projects::Project::key`]),
+    /// earliest first.
+    pub fn registrations_of_key(&self, key: &str) -> Vec<&crate::projects::Project> {
+        let mut all: Vec<_> = match key.strip_prefix('@') {
+            Some(identity) => self.projects.iter().filter(|p| p.identity.as_deref() == Some(identity)).collect(),
+            None => self.projects.iter().filter(|p| p.id == key && p.identity.is_none()).collect(),
+        };
+        all.sort_by(|a, b| a.registration_order(b));
+        all
+    }
+
+    /// The registration of `p`'s project on `target`, if it has one there.
+    pub fn registration_on(&self, p: &crate::projects::Project, target: &TargetId) -> Option<&crate::projects::Project> {
+        self.registrations(p).into_iter().find(|q| &q.target == target)
+    }
+
+    /// The name the project of `p` is shown by: its registrations' name, kept equal on every
+    /// target; while they still differ, the earliest registration's.
+    pub fn project_name<'a>(&'a self, p: &'a crate::projects::Project) -> &'a str {
+        if p.identity.is_none() {
+            return &p.name;
+        }
+        self.registrations(p).first().map_or(p.name.as_str(), |first| first.name.as_str())
     }
 
     /// The discovery item of a section header's project (P428): label, the value it sets,

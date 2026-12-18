@@ -29,20 +29,32 @@ pub enum Click {
 }
 
 /// The sidebar's multi-selection.
+///
+/// `order` is every listed row in display order. Grouped by tag a thread with several tags is
+/// listed once per tag, so a thread can be in `order` more than once: the anchor and the head
+/// keep the position of the very row that was clicked or moved to (`*_at`), ranges are taken over
+/// the rows as shown, and only [`ListSelection::in_order`] lists each thread once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ListSelection {
     keys: BTreeSet<ThreadKey>,
     /// Where a range starts: the row last plain- or Ctrl-clicked.
     anchor: Option<ThreadKey>,
+    /// Its row in the order, when it was set from one.
+    anchor_at: Option<usize>,
     /// Where a range ends: the row Shift+clicked, or moved to with Shift+↑/↓.
     head: Option<ThreadKey>,
+    /// Its row in the order.
+    head_at: Option<usize>,
 }
 
-fn range(order: &[ThreadKey], a: &ThreadKey, b: &ThreadKey) -> Option<BTreeSet<ThreadKey>> {
-    let i = order.iter().position(|k| k == a)?;
-    let j = order.iter().position(|k| k == b)?;
-    let (lo, hi) = (i.min(j), i.max(j));
-    Some(order[lo..=hi].iter().cloned().collect())
+/// The row of `key` in `order`: `hint` when that row is still `key`'s, else its first row.
+fn row_of(order: &[ThreadKey], key: &ThreadKey, hint: Option<usize>) -> Option<usize> {
+    hint.filter(|&i| order.get(i) == Some(key)).or_else(|| order.iter().position(|k| k == key))
+}
+
+fn range(order: &[ThreadKey], i: usize, j: usize) -> BTreeSet<ThreadKey> {
+    let (lo, hi) = (i.min(j), i.max(j).min(order.len().saturating_sub(1)));
+    order.get(lo..=hi).map(|rows| rows.iter().cloned().collect()).unwrap_or_default()
 }
 
 impl ListSelection {
@@ -61,39 +73,71 @@ impl ListSelection {
         self.keys.contains(key)
     }
 
-    /// The selected threads in the order they are shown (`order`).
+    /// The selected threads in the order they are shown (`order`), each once: grouped by tag,
+    /// a thread is listed under each of its tags.
     pub fn in_order(&self, order: &[ThreadKey]) -> Vec<ThreadKey> {
-        order.iter().filter(|k| self.keys.contains(*k)).cloned().collect()
+        listed_once(order.iter().filter(|k| self.keys.contains(*k)).cloned())
+    }
+
+    /// The row the range ends at (the last clicked or moved to) when it is still `key`'s row in
+    /// `order`: where Next and Previous thread step from.
+    pub fn head_row(&self, order: &[ThreadKey], key: &ThreadKey) -> Option<usize> {
+        (self.head.as_ref() == Some(key)).then(|| row_of(order, key, self.head_at)).flatten()
     }
 
     /// A click on `key`; `order` is every listed row in display order, `open` the open
-    /// thread. Returns whether the thread is to be opened (a plain click).
+    /// thread. Returns whether the thread is to be opened (a plain click). The row is `key`'s
+    /// first in `order`; [`ListSelection::click_at`] names the very row.
     pub fn click(&mut self, order: &[ThreadKey], key: &ThreadKey, click: Click, open: Option<&ThreadKey>) -> bool {
+        match order.iter().position(|k| k == key) {
+            Some(at) => self.click_at(order, at, click, open),
+            None => {
+                // Not listed (a test, a row gone this frame): as before, on the key alone.
+                let (order, at) = (std::slice::from_ref(key), 0);
+                self.click_at(order, at, click, open)
+            }
+        }
+    }
+
+    /// A click on row `at` of `order` (every listed row in display order).
+    pub fn click_at(&mut self, order: &[ThreadKey], at: usize, click: Click, open: Option<&ThreadKey>) -> bool {
+        let Some(key) = order.get(at).cloned() else { return false };
         match click {
             Click::Plain => {
                 self.keys.clear();
-                self.anchor = Some(key.clone());
-                self.head = Some(key.clone());
+                self.set_anchor(key.clone(), Some(at));
+                self.set_head(key, Some(at));
                 true
             }
             Click::Toggle => {
-                if !self.keys.remove(key) {
+                if !self.keys.remove(&key) {
                     self.keys.insert(key.clone());
                 }
-                self.anchor = Some(key.clone());
-                self.head = Some(key.clone());
+                self.set_anchor(key.clone(), Some(at));
+                self.set_head(key, Some(at));
                 false
             }
             Click::Range => {
                 // Without an anchor the range starts at the open thread, as in a file list.
-                let anchor = self.anchor.clone().filter(|a| order.contains(a)).or_else(|| open.filter(|o| order.contains(o)).cloned());
-                let a = anchor.unwrap_or_else(|| key.clone());
-                self.keys = range(order, &a, key).unwrap_or_else(|| std::iter::once(key.clone()).collect());
-                self.anchor = Some(a);
-                self.head = Some(key.clone());
+                let from = self.anchor.as_ref().and_then(|a| row_of(order, a, self.anchor_at))
+                    .or_else(|| open.and_then(|o| row_of(order, o, None)))
+                    .unwrap_or(at);
+                self.keys = range(order, from, at);
+                self.set_anchor(order[from].clone(), Some(from));
+                self.set_head(key, Some(at));
                 false
             }
         }
+    }
+
+    fn set_anchor(&mut self, key: ThreadKey, at: Option<usize>) {
+        self.anchor = Some(key);
+        self.anchor_at = at;
+    }
+
+    fn set_head(&mut self, key: ThreadKey, at: Option<usize>) {
+        self.head = Some(key);
+        self.head_at = at;
     }
 
     /// Shift+↑ (`-1`) or Shift+↓ (`1`) with focus in the list: the range's end moves one row,
@@ -102,31 +146,30 @@ impl ListSelection {
         if order.is_empty() {
             return;
         }
-        let listed = |k: &Option<ThreadKey>| k.clone().filter(|k| order.contains(k));
-        let start = listed(&self.head).or_else(|| listed(&self.anchor)).or_else(|| open.filter(|o| order.contains(o)).cloned());
-        let Some(start) = start else {
+        let head = self.head.as_ref().and_then(|h| row_of(order, h, self.head_at));
+        let anchor = self.anchor.as_ref().and_then(|a| row_of(order, a, self.anchor_at));
+        let Some(start) = head.or(anchor).or_else(|| open.and_then(|o| row_of(order, o, None))) else {
             // Nothing to start from: the first (or last) row alone.
-            let k = if delta < 0 { order[order.len() - 1].clone() } else { order[0].clone() };
-            self.keys = std::iter::once(k.clone()).collect();
-            self.anchor = Some(k.clone());
-            self.head = Some(k);
+            let at = if delta < 0 { order.len() - 1 } else { 0 };
+            self.keys = std::iter::once(order[at].clone()).collect();
+            self.set_anchor(order[at].clone(), Some(at));
+            self.set_head(order[at].clone(), Some(at));
             return;
         };
-        let anchor = listed(&self.anchor).unwrap_or_else(|| start.clone());
-        let at = order.iter().position(|k| *k == start).unwrap_or(0);
-        let last = order.len() - 1;
-        let to = at.saturating_add_signed(delta).min(last);
-        let head = order[to].clone();
-        self.keys = range(order, &anchor, &head).unwrap_or_default();
-        self.anchor = Some(anchor);
-        self.head = Some(head);
+        let anchor = anchor.unwrap_or(start);
+        let to = start.saturating_add_signed(delta).min(order.len() - 1);
+        self.keys = range(order, anchor, to);
+        self.set_anchor(order[anchor].clone(), Some(anchor));
+        self.set_head(order[to].clone(), Some(to));
     }
 
     /// Ctrl+A with focus in the list: every listed row.
     pub fn select_all(&mut self, order: &[ThreadKey]) {
         self.keys = order.iter().cloned().collect();
         self.anchor = order.first().cloned();
+        self.anchor_at = (!order.is_empty()).then_some(0);
         self.head = order.last().cloned();
+        self.head_at = order.len().checked_sub(1);
     }
 
     /// Esc, Clear selection, or after a bulk action: the next range starts from the open
@@ -134,7 +177,18 @@ impl ListSelection {
     pub fn clear(&mut self) {
         self.keys.clear();
         self.anchor = None;
+        self.anchor_at = None;
         self.head = None;
+        self.head_at = None;
+    }
+
+    /// The order was rebuilt (a thread arrived above, the rows reordered): `moved(i)` is where
+    /// row `i` of the old order — the same section and thread — is now, if it is still listed.
+    /// The anchor and the head follow their rows; without this an index would point at another
+    /// row, and a range would start from the thread's first copy or from another thread.
+    pub fn rows_moved(&mut self, moved: impl Fn(usize) -> Option<usize>) {
+        self.anchor_at = self.anchor_at.and_then(&moved);
+        self.head_at = self.head_at.and_then(&moved);
     }
 
     /// Keep only what is still listed (`order`): a thread that left the list — removed,
@@ -147,11 +201,21 @@ impl ListSelection {
         self.keys.retain(|k| listed.contains(k));
         if self.anchor.as_ref().is_some_and(|a| !listed.contains(a)) {
             self.anchor = None;
+            self.anchor_at = None;
         }
         if self.head.as_ref().is_some_and(|h| !listed.contains(h)) {
             self.head = None;
+            self.head_at = None;
         }
     }
+}
+
+/// The rows' threads in display order, each at its first place only. Grouped by tag, a thread
+/// with several tags is listed in several sections; the selection, its ranges and bulk actions
+/// see it once.
+pub fn listed_once(rows: impl IntoIterator<Item = ThreadKey>) -> Vec<ThreadKey> {
+    let mut seen = std::collections::HashSet::new();
+    rows.into_iter().filter(|k| seen.insert(k.clone())).collect()
 }
 
 /// What a bulk action does.

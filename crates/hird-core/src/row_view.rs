@@ -250,6 +250,10 @@ pub fn sidebar_row(state: &AppState, section: &Section, row: &ThreadRow) -> RowV
     let (meta, meta_trailing) = match &row.line2 {
         Some(l) => {
             let mut m = vec![item(MetaKind::Provider { kind: l.kind.clone(), name: provider_name(state, &row.key) }, None)];
+            // Every row names its machine (cross-machine-projects), unless the right end does.
+            if !matches!(row.right, RowRight::Machine { .. }) {
+                m.push(item(MetaKind::Target { name: state.target_name(&row.key.target) }, None));
+            }
             // A schedule's run is told from other threads by the clock and its schedule (P627).
             if let Some(name) = crate::schedules::run_of(state, &row.key) {
                 m.push(item(MetaKind::Schedule { name }, Some(3)));
@@ -337,7 +341,8 @@ pub fn agent_row(state: &AppState, row: &AgentRow, now: i64) -> RowView {
         meta.push(item(MetaKind::Model { name: m.clone() }, Some(1)));
     }
     if !row.target.is_empty() {
-        meta.push(item(MetaKind::Target { name: row.target.clone() }, Some(0)));
+        // Every worker row names its machine (cross-machine-projects): it never leaves.
+        meta.push(item(MetaKind::Target { name: row.target.clone() }, None));
     }
     RowView {
         title: row.title.clone(),
@@ -413,7 +418,7 @@ pub fn header(section: &Section, toggles: bool) -> Option<HeaderView> {
         name,
         count: section.count,
         folded: section.collapsed
-            || (!matches!(section.kind, SectionKind::DiscoveredProjects | SectionKind::Machine(_) | SectionKind::Offline) && section.discovery.is_none() && section.visible_rows().is_empty() && section.settled_rows.is_empty()),
+            || (!matches!(section.kind, SectionKind::DiscoveredProjects | SectionKind::Project(_) | SectionKind::Machine(_) | SectionKind::Offline) && section.discovery.is_none() && section.visible_rows().is_empty() && section.settled_rows.is_empty()),
         toggles: toggles && (section.count > 0 || section.discovery.as_ref().is_some_and(|d| d.count > 0)),
         temporary: h.temporary,
         target,

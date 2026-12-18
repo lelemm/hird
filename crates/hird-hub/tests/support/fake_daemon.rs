@@ -93,10 +93,15 @@ struct State {
     receipts: Vec<MeshReceiptParams>,
     rosters: Vec<MeshRosterParams>,
     queries: u64,
+    /// The last `mesh/query` query this daemon was asked.
+    last_query: Option<Value>,
     peer_answers: HashMap<i64, Result<Value, ErrorObject>>,
     page_items: usize,
     deliver_fails: bool,
     projects: Vec<hird_protocol::Project>,
+    /// Every `project/rename` received; `hold_renames`: never answered (the connection drops).
+    project_renames: Vec<hird_protocol::ProjectRenameParams>,
+    hold_renames: bool,
     usage_reports: Vec<hird_protocol::MeshUsageParams>,
     usage_exhausted: bool,
     /// Conversations beyond the discovery caps: not in the index, found by `thread/lookup`.
@@ -115,6 +120,8 @@ struct State {
     /// `provider/rateLimits`'s instances, and the `refresh` of each ask.
     rate_limits: Vec<Value>,
     rate_limit_asks: Vec<bool>,
+    /// `provider/rateLimits` fails.
+    rate_limits_fail: bool,
     request_answers: Vec<hird_protocol::RequestRespondParams>,
     request_dismissals: Vec<hird_protocol::RequestDismissParams>,
     /// The target inbox (`inbox/list`), and every `inbox/respond` received (P418).
@@ -572,6 +579,20 @@ impl FakeDaemon {
         self.lock().projects = projects;
     }
 
+    pub fn projects(&self) -> Vec<hird_protocol::Project> {
+        self.lock().projects.clone()
+    }
+
+    /// Every `project/rename` received.
+    pub fn project_renames(&self) -> Vec<hird_protocol::ProjectRenameParams> {
+        self.lock().project_renames.clone()
+    }
+
+    /// Leave `project/rename` unanswered (it is still recorded).
+    pub fn hold_project_renames(&self, hold: bool) {
+        self.lock().hold_renames = hold;
+    }
+
     /// What `provider/list` answers.
     pub fn set_providers(&self, providers: Vec<Value>) {
         self.lock().providers = providers;
@@ -580,6 +601,11 @@ impl FakeDaemon {
     /// What `provider/rateLimits` answers.
     pub fn set_rate_limits(&self, instances: Vec<Value>) {
         self.lock().rate_limits = instances;
+    }
+
+    /// `provider/rateLimits` answers with an error from now on.
+    pub fn fail_rate_limits(&self) {
+        self.lock().rate_limits_fail = true;
     }
 
     /// The `refresh` flag of each `provider/rateLimits` asked.
@@ -609,6 +635,11 @@ impl FakeDaemon {
 
     pub fn queries(&self) -> u64 {
         self.lock().queries
+    }
+
+    /// The last `mesh/query` query (its `query` object) this daemon was asked.
+    pub fn last_query(&self) -> Option<Value> {
+        self.lock().last_query.clone()
     }
 
     /// A conversation beyond the discovery caps: not listed, found only by `thread/lookup`.
@@ -949,6 +980,9 @@ impl FakeDaemon {
                         return;
                     }
                 }
+                if method == names::PROJECT_RENAME && self.lock().hold_renames {
+                    return;
+                }
                 if matches!(method.as_str(), names::THREAD_LOOKUP | names::MESH_QUERY | names::SEARCH_TEXT) {
                     let mut s = self.lock();
                     if s.hold_mesh_reads {
@@ -1209,7 +1243,11 @@ impl FakeDaemon {
             names::PROVIDER_RATE_LIMITS => {
                 s.rate_limit_asks
                     .push(params["refresh"].as_bool().unwrap_or(false));
-                Ok(json!({ "instances": s.rate_limits }))
+                if s.rate_limits_fail {
+                    Err(ErrorObject::new(ErrorCode::InternalError, "the harness could not be read"))
+                } else {
+                    Ok(json!({ "instances": s.rate_limits }))
+                }
             }
             names::THREAD_SYNC => {
                 // A full listing, paged by `maxBytes` like the daemon's when it does not fit
@@ -1430,6 +1468,24 @@ impl FakeDaemon {
                 Ok(json!({ "receipt": receipt }))
             }
             names::PROJECT_LIST => Ok(json!({ "projects": s.projects })),
+            names::PROJECT_RENAME => {
+                let p: hird_protocol::ProjectRenameParams = serde_json::from_value(params).map_err(bad)?;
+                s.project_renames.push(p.clone());
+                if s.hold_renames {
+                    return Ok(Value::Null);
+                }
+                let Some(project) = s.projects.iter_mut().find(|x| x.id == p.project_id) else {
+                    return Err(ErrorObject::new(ErrorCode::InvalidParams, "no such project"));
+                };
+                project.name = p.name;
+                project.renamed_at = Some(hird_protocol::Timestamp::new("2026-12-17T12:00:00Z"));
+                let project = project.clone();
+                let update = frame(&Message::notification(names::PROJECT_UPDATED, json!({ "projects": s.projects })));
+                for c in s.conns.values() {
+                    let _ = c.tx.send(update.clone());
+                }
+                Ok(json!({ "project": project }))
+            }
             names::THREAD_SET_MODE => {
                 s.mode_changes
                     .push(serde_json::from_value(params).map_err(bad)?);
@@ -1468,6 +1524,14 @@ impl FakeDaemon {
             }
             names::MESH_QUERY => {
                 s.queries += 1;
+                let query = params.get("query").cloned().unwrap_or(Value::Null);
+                s.last_query = Some(query.clone());
+                // A clone query (cross-machine-projects): its status, the chunk counted as received.
+                if let Some(tool) = query["tool"].as_str().filter(|t| t.starts_with("clone") && *t != "cloneCheck") {
+                    let received = query["offset"].as_u64().unwrap_or(0)
+                        + query["data"].as_str().map_or(0, |d| (d.len() / 4 * 3) as u64);
+                    return Ok(json!({ "tool": tool, "opId": query["opId"], "state": "needsBundle", "received": received }));
+                }
                 Ok(
                     serde_json::to_value(MeshQueryResult::ListThreads(ListThreadsReply {
                         threads: vec![],

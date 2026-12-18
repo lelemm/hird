@@ -852,6 +852,8 @@ fn build_blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion
             ItemBody::Request(_) => Some(Block::Card { index }),
             ItemBody::ToolCall(_) if crate::workflow::card(state, key, item).is_some() => Some(Block::Card { index }),
             ItemBody::Notice(n) if n.notice_kind == NoticeKind::BudgetExhausted => Some(Block::Card { index }),
+            // A clone for a worker (cross-machine-projects): its progress and Cancel.
+            ItemBody::MeshClone(_) => Some(Block::Card { index }),
             ItemBody::Notice(n) if n.notice_kind == NoticeKind::Compaction => {
                 let summary = notice_detail(n).and_then(|_| line_of(state, map, key, index, item)).map(|mut line| {
                     line.text = COMPACTION_SUMMARY.into();

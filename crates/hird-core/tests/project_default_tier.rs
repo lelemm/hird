@@ -158,6 +158,11 @@ impl HubLink for Recording {
 }
 
 fn rig() -> (Client, Rc<RefCell<Wire>>) {
+    let (c, wire, _) = rig_with_hub();
+    (c, wire)
+}
+
+fn rig_with_hub() -> (Client, Rc<RefCell<Wire>>, DemoHub) {
     let hub = DemoHub::new(Scenario::Fleet, NOW);
     let wire = Rc::new(RefCell::new(Wire::default()));
     let mut c = Client::new(Box::new(Recording { inner: hub.clone(), wire: wire.clone() }), "test", ClientId::new(DEMO_CLIENT));
@@ -172,7 +177,7 @@ fn rig() -> (Client, Rc<RefCell<Wire>>) {
         ready.capabilities.push(hird_protocol::Capability::Modes);
     }
     c.state.projects.push(project(Some(ProjectDefaultTier::Auto)));
-    (c, wire)
+    (c, wire, hub)
 }
 
 fn project(tier: Option<ProjectDefaultTier>) -> Project {
@@ -187,6 +192,8 @@ fn project(tier: Option<ProjectDefaultTier>) -> Project {
         change_folder_supported: true,
         folder_missing: Some(false),
         default_tier: tier,
+        identity: None,
+        created_at: 0,
     }
 }
 
@@ -214,7 +221,7 @@ fn a_draft_in_the_project_starts_in_its_tier_and_the_mode_control_can_change_it(
     let draft = c.state.new_threads.iter().find(|d| d.id == id).unwrap().clone();
     assert_eq!(draft.mode, None, "nothing chosen by the user yet");
     let providers = c.state.target(&"local".into()).unwrap().providers.clone();
-    let row = draft_row_in(&providers, "local", &draft, pd::draft_tier(&c.state, &draft));
+    let row = draft_row_in(&providers, "local", &draft, pd::draft_tier(&c.state, &draft), &|_| None);
     let mode = row.mode.unwrap();
     assert_eq!(mode.current.as_ref().map(|m| m.as_str()), Some("auto"), "the control shows the tier's mode: the classifier");
     assert!(!mode.warn, "never a mode that never asks");
@@ -248,9 +255,133 @@ fn a_draft_whose_instance_lacks_the_tier_starts_in_its_default_and_its_row_says_
     let id = draft_in_project(&mut c, "No Auto here.");
     let draft = c.state.new_threads.iter().find(|d| d.id == id).unwrap().clone();
     let providers = c.state.target(&"local".into()).unwrap().providers.clone();
-    let row = draft_row_in(&providers, "local", &draft, pd::draft_tier(&c.state, &draft));
+    let row = draft_row_in(&providers, "local", &draft, pd::draft_tier(&c.state, &draft), &|_| None);
     assert_eq!(row.note, Some(format!("{name} has no Auto mode: this thread starts in its default mode.")));
     assert_eq!(row.mode.unwrap().current.as_ref().map(|m| m.as_str()), Some("default"));
     assert!(c.start_thread(id));
     assert!(wire.borrow().starts[0].get("mode").is_none(), "the harness default: no mode sent");
+}
+
+// ── A target's default tier (target-default-tier) ──────────────────────────────────────────
+
+fn set_target_tier(c: &mut Client, tier: hird_protocol::attach::TargetDefaultTier) {
+    c.state.targets.iter_mut().find(|t| t.entry.id.as_str() == "local").unwrap().entry.default_tier = Some(tier);
+}
+
+#[test]
+fn full_access_picks_the_mode_that_never_asks_by_tier_on_every_provider() {
+    use hird_protocol::ModeTier;
+    assert_eq!(id(pd::mode_in(&two_auto_modes(), &ModeTier::FullAccess)), Some("bypassPermissions"));
+    assert_eq!(id(pd::mode_in(&one_mode_per_tier(), &ModeTier::FullAccess)), Some("codex:full-access"));
+    assert_eq!(id(pd::mode_in(&two_auto_modes(), &ModeTier::ReadOnly)), Some("plan"));
+    // Codex declares no read-only tier: none, so the draft starts in its harness default.
+    assert_eq!(id(pd::mode_in(&one_mode_per_tier(), &ModeTier::ReadOnly)), None);
+    // A mode without a tier (an older hirdd) still counts for Full access when it skips approvals.
+    let untiered = modes(json!([
+        { "id": "ask", "displayName": "Ask", "isDefault": true },
+        { "id": "yolo", "displayName": "Yolo", "skipsApprovals": true }
+    ]));
+    assert_eq!(id(pd::mode_in(&untiered, &ModeTier::FullAccess)), Some("yolo"));
+}
+
+#[test]
+fn the_targets_default_wins_over_the_projects_and_full_access_is_sent_without_asking_again() {
+    use hird_protocol::attach::TargetDefaultTier;
+    let (mut c, wire) = rig();
+    // The project starts in Auto; the target in Full access: the target wins.
+    set_target_tier(&mut c, TargetDefaultTier::FullAccess);
+    let id = draft_in_project(&mut c, "On the target's tier.");
+    let draft = c.state.new_threads.iter().find(|d| d.id == id).unwrap().clone();
+    let providers = c.state.target(&"local".into()).unwrap().providers.clone();
+    let row = draft_row_in(&providers, "local", &draft, pd::draft_tier(&c.state, &draft), &|_| None);
+    let mode = row.mode.unwrap();
+    assert_eq!(mode.current.as_ref().map(|m| m.as_str()), Some("bypassPermissions"));
+    assert!(mode.warn, "the control shows it is a mode that never asks");
+    assert!(c.state.mode_confirm.is_none(), "confirmed once in Settings, not on each thread");
+    assert!(c.start_thread(id));
+
+    // The harness default on the target: the project's default applies again.
+    set_target_tier(&mut c, TargetDefaultTier::HarnessDefault);
+    let again = draft_in_project(&mut c, "On the project's tier.");
+    assert!(c.start_thread(again));
+
+    // Read only on the target, outside any project.
+    set_target_tier(&mut c, TargetDefaultTier::ReadOnly);
+    let plain = c.new_thread("local".into(), Some("/home/dev/api".into()));
+    c.state.new_threads.iter_mut().find(|d| d.id == plain).unwrap().draft.text = "Read only.".into();
+    assert!(c.start_thread(plain));
+
+    let starts = wire.borrow().starts.clone();
+    assert_eq!(starts.len(), 3);
+    assert_eq!(starts[0]["mode"], "bypassPermissions");
+    assert_eq!(starts[1]["mode"], "auto");
+    assert_eq!(starts[2]["mode"], "plan");
+}
+
+#[test]
+fn a_schedule_never_takes_the_targets_full_access_default() {
+    use hird_protocol::attach::TargetDefaultTier;
+    let (mut c, _) = rig();
+    set_target_tier(&mut c, TargetDefaultTier::FullAccess);
+    let id = draft_in_project(&mut c, "Every morning.");
+    let draft = c.state.new_threads.iter().find(|d| d.id == id).unwrap().clone();
+    assert_eq!(pd::draft_mode(&c.state, &draft).as_ref().map(|m| m.as_str()), Some("bypassPermissions"));
+    assert_eq!(pd::scheduled_mode(&c.state, &draft).as_ref().map(|m| m.as_str()), Some("auto"), "the project's default instead");
+    set_target_tier(&mut c, TargetDefaultTier::Ask);
+    assert_eq!(pd::scheduled_mode(&c.state, &draft).as_ref().map(|m| m.as_str()), Some("default"), "any other target default applies");
+}
+
+#[test]
+fn an_older_hub_without_a_default_tier_offers_no_defaults_action() {
+    let (mut c, _) = rig();
+    let page = |c: &Client| hird_core::settings::targets_page::targets_page(&c.state, false, None, None);
+    let has = |c: &Client| page(c).sections.iter().flat_map(|s| &s.rows)
+        .filter(|r| r.target.as_ref().is_some_and(|t| t.as_str() == "local"))
+        .any(|r| r.actions.iter().any(|a| a.id == hird_core::settings::targets_page::ActionId::Defaults));
+    assert!(has(&c), "the demo hub keeps a default");
+    set_target_tier(&mut c, hird_protocol::attach::TargetDefaultTier::Auto);
+    let caption = page(&c).sections.iter().flat_map(|s| &s.rows).find(|r| r.target.as_ref().is_some_and(|t| t.as_str() == "local")).unwrap().caption.clone();
+    assert!(caption.unwrap().starts_with("Starts in Auto"));
+    c.state.targets.iter_mut().find(|t| t.entry.id.as_str() == "local").unwrap().entry.default_tier = None;
+    assert!(!has(&c));
+}
+
+#[test]
+fn the_window_takes_a_targets_default_only_from_the_hubs_answer() {
+    use hird_protocol::attach::TargetDefaultTier;
+    let (mut c, _, hub) = rig_with_hub();
+    let local = hird_protocol::TargetId::new("local");
+    let tier = |c: &Client| c.state.target(&local).unwrap().entry.default_tier.clone();
+    assert_eq!(tier(&c), Some(TargetDefaultTier::HarnessDefault));
+    // Refused by the hub: this window never holds the tier it asked for.
+    assert!(c.set_target_default_tier(&local, TargetDefaultTier::Other("sometimes".into())));
+    assert_eq!(tier(&c), Some(TargetDefaultTier::HarnessDefault), "not applied before the answer");
+    settle(&mut c, &hub);
+    assert_eq!(tier(&c), Some(TargetDefaultTier::HarnessDefault), "a refused save changes nothing here");
+    // Accepted: applied once the hub's target list says so.
+    assert!(c.set_target_default_tier(&local, TargetDefaultTier::FullAccess));
+    assert_eq!(tier(&c), Some(TargetDefaultTier::HarnessDefault), "not applied before the answer");
+    settle(&mut c, &hub);
+    assert_eq!(tier(&c), Some(TargetDefaultTier::FullAccess));
+}
+
+#[test]
+fn a_schedule_drafts_row_shows_the_mode_the_schedule_saves() {
+    use hird_protocol::attach::TargetDefaultTier;
+    let (mut c, _) = rig();
+    set_target_tier(&mut c, TargetDefaultTier::FullAccess);
+    let id = draft_in_project(&mut c, "Every morning.");
+    c.state.new_threads.iter_mut().find(|d| d.id == id).unwrap().schedule = Some(Default::default());
+    let draft = c.state.new_threads.iter().find(|d| d.id == id).unwrap().clone();
+    let providers = c.state.target(&"local".into()).unwrap().providers.clone();
+    let row = draft_row_in(&providers, "local", &draft, pd::row_tier(&c.state, &draft), &|_| None);
+    let mode = row.mode.unwrap();
+    assert_eq!(mode.current.as_ref().map(|m| m.as_str()), Some("auto"), "the project's tier, as the schedule saves it");
+    assert!(!mode.warn, "never a never-ask mode on a schedule");
+    assert_eq!(pd::scheduled_mode(&c.state, &draft).as_ref().map(|m| m.as_str()), Some("auto"));
+    // The same draft as an ordinary new thread shows the target's Full access.
+    let mut plain = draft.clone();
+    plain.schedule = None;
+    let row = draft_row_in(&providers, "local", &plain, pd::row_tier(&c.state, &plain), &|_| None);
+    assert_eq!(row.mode.unwrap().current.as_ref().map(|m| m.as_str()), Some("bypassPermissions"));
 }

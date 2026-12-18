@@ -858,6 +858,7 @@ mod tests {
                 id: hird_protocol::TargetId::new("windows"),
                 name: hird_protocol::TargetName::new("Windows"),
                 enabled: true,
+                default_tier: None,
                 transport: TargetTransport::WindowsInterop(
                     hird_protocol::attach::WindowsInteropTransport {
                         exe: "/mnt/c/HIRD/hird.exe".into(),

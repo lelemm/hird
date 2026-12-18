@@ -388,14 +388,30 @@ private fun RequestAnswer(label: String, value: String, secret: Boolean, onChang
 internal fun Fields(row: JsonObject, state: RowState) {
     val c = LocalHird.current
     val m = LocalMetrics.current
-    val fields = row["fields"].objects
-    if (fields.isEmpty()) return
-    Row(Modifier.padding(top = m.s), horizontalArrangement = Arrangement.spacedBy(m.l)) {
-        for (f in fields) {
+    val all = row["fields"].objects
+    if (all.isEmpty()) return
+    // Numbers side by side (a budget); text fields and toggles below them (a clone's folder,
+    // cross-machine-projects).
+    val numbers = all.filter { it["type"].text == null || it["type"].text == "number" }
+    if (numbers.isNotEmpty()) Row(Modifier.padding(top = m.s), horizontalArrangement = Arrangement.spacedBy(m.l)) {
+        for (f in numbers) {
             val fid = f["id"].text ?: continue
             Column(Modifier.weight(1f)) {
                 T(f["label"].str, LocalType.current.small, c.muted)
                 InputField(state.fields[fid] ?: f["value"].scalar ?: "", { state.fields[fid] = it.filter { ch -> ch.isDigit() } }, number = true)
+            }
+        }
+    }
+    for (f in all) {
+        val fid = f["id"].text ?: continue
+        when (f["type"].text) {
+            "text" -> Column(Modifier.padding(top = m.s)) {
+                T(f["label"].str, LocalType.current.small, c.muted)
+                InputField(state.fields[fid] ?: f["value"].scalar ?: "", { state.fields[fid] = it })
+            }
+            "toggle" -> {
+                val on = (state.fields[fid] ?: f["value"].scalar) == "true"
+                Choice(f["label"].str, f["detail"].text, on, multi = true, enabled = true) { state.fields[fid] = (!on).toString() }
             }
         }
     }

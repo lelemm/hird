@@ -47,6 +47,23 @@ pub struct Project {
     /// keep one, which then has no **Defaults…** item.
     #[serde(default)]
     pub default_tier: Option<hird_protocol::ProjectDefaultTier>,
+    /// Its P481 repository identity (`ProjectIconRepoIdentity::Known`): the normalised
+    /// effective fetch origin and the folder relative to the checkout root, joined by
+    /// [`identity_key`]. Registrations with the same identity on several targets are one
+    /// project (cross-machine-projects). `None`: a project on its own (no origin, an ambiguous
+    /// or local one, or a `hirdd` that does not report it) — never matched by anything else.
+    #[serde(default)]
+    pub identity: Option<String>,
+    /// When it was registered, in seconds: the earliest registration of an identity names the
+    /// project when names still differ.
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+/// The key of a P481 identity: `<origin>#<relative folder>`.
+pub fn identity_key(origin: &str, relative_folder: &str) -> String {
+    let rel = relative_folder.trim_matches(['/', '\\']);
+    format!("{origin}#{}", if rel.is_empty() { "." } else { rel })
 }
 
 /// The project header's item that turns thread discovery off (P428).
@@ -56,6 +73,25 @@ pub const RESUME_DISCOVERY: &str = "Resume thread discovery for this project";
 pub const DISCOVERY_PAUSED: &str = "Discovery paused";
 
 impl Project {
+    /// The key of the project this registration belongs to: its identity (prefixed `@`), or
+    /// its own window id when it has none. Equal keys are the same project on several machines.
+    pub fn key(&self) -> String {
+        self.identity.as_ref().map_or_else(|| self.id.clone(), |i| format!("@{i}"))
+    }
+
+    /// Whether `other` is a registration of the same project (the same identity, or itself).
+    pub fn same_project(&self, other: &Project) -> bool {
+        self.id == other.id || self.identity.is_some() && self.identity == other.identity
+    }
+
+    /// The order registrations of one identity are ranked in: earliest first, target and id
+    /// breaking ties.
+    pub fn registration_order(&self, other: &Project) -> std::cmp::Ordering {
+        self.created_at.cmp(&other.created_at)
+            .then_with(|| self.target.cmp(&other.target))
+            .then_with(|| self.wire_id.cmp(&other.wire_id))
+    }
+
     /// The project header's discovery item (P428): its label and the value it sets, or `None`
     /// when this project's `hirdd` cannot change it.
     pub fn discovery_item(&self) -> Option<(&'static str, bool)> {
@@ -89,6 +125,13 @@ impl Project {
                 Some(hird_protocol::ProjectDiscovery::Other(_)) | None => None,
             },
             default_tier: p.default_tier,
+            identity: match &p.icon_repo_identity {
+                Some(hird_protocol::ProjectIconRepoIdentity::Known { origin, relative_folder }) if !origin.trim().is_empty() => {
+                    Some(identity_key(origin, relative_folder))
+                }
+                _ => None,
+            },
+            created_at: crate::time::secs(&p.created_at).unwrap_or(0),
         }
     }
 }
@@ -353,6 +396,8 @@ mod tests {
             change_folder_supported: true,
             default_tier: None,
             folder_missing: None,
+            identity: None,
+            created_at: 0,
         }
     }
 

@@ -22,6 +22,7 @@ mod providers;
 pub(crate) mod projects;
 pub(crate) mod targets;
 pub(crate) mod browsers;
+pub(crate) mod tags;
 
 pub(crate) use appearance::quiet_action as quiet_setting_action;
 pub(crate) use hubs::{guard_explicit, status_message};
@@ -126,6 +127,8 @@ pub(crate) struct SettingsUi {
     pub sign_in_code: std::collections::HashMap<(TargetId, InstanceId), crate::app::SecretCode>,
     pub model_guidance_panel: Option<(TargetId, InstanceId)>,
     pub model_guidance_edit: Option<ModelGuidanceEdit>,
+    /// Settings → Targets → **Defaults…** in progress (target-default-tier).
+    pub target_defaults: Option<hird_core::target_defaults::Plate>,
     pub wsl_add_open: bool,
     pub wsl_distro: String,
     pub wsl_user: String,
@@ -403,6 +406,7 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, body_top: f32, title_rig
                     Page::Projects => projects::show(ui, app, actions),
                     Page::Providers => providers::show(ui, app, actions),
                     Page::Skills => crate::catalog_settings::show(ui, app),
+                    Page::Tags => tags::show(ui, app),
                     Page::Appearance => appearance::show(ui, app, actions),
                     Page::Window => preferences::window(ui, app),
                     Page::Android => auxiliary::android(ui, app),

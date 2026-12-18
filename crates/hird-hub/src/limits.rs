@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use hird_protocol::attach::{AccountRateLimits, RateLimitsResult};
+use hird_protocol::attach::{AccountInstance, AccountRateLimits, RateLimitsResult};
 use hird_protocol::{InstanceId, InstanceRateLimits, TargetId};
 
 /// The `ui_state` key the book is kept under.
@@ -77,6 +77,11 @@ impl RateLimitBook {
     }
 
     /// Whether a target reported anything.
+    /// Every target with a report kept.
+    pub(crate) fn targets(&self) -> BTreeSet<TargetId> {
+        self.entries.values().map(|k| k.target.clone()).collect()
+    }
+
     pub(crate) fn has_target(&self, target: &TargetId) -> bool {
         self.entries.values().any(|k| &k.target == target)
     }
@@ -112,6 +117,10 @@ impl RateLimitBook {
             }
             let account = newest.report.account.as_ref().expect("grouped by account");
             let targets: BTreeSet<TargetId> = group.iter().map(|k| k.target.clone()).collect();
+            let instances: BTreeSet<AccountInstance> = group
+                .iter()
+                .map(|k| AccountInstance { target: k.target.clone(), instance: k.report.instance.clone() })
+                .collect();
             let stale = !targets.iter().any(&online);
             accounts.push(AccountRateLimits {
                 key,
@@ -121,10 +130,11 @@ impl RateLimitBook {
                 windows: newest.report.windows.clone(),
                 at: newest.report.at.clone(),
                 targets: targets.into_iter().collect(),
+                instances: instances.into_iter().collect(),
                 stale,
             });
         }
-        RateLimitsResult { accounts }
+        RateLimitsResult { accounts, known: Vec::new() }
     }
 }
 
@@ -164,6 +174,8 @@ mod tests {
         let a = &r.accounts[0];
         assert_eq!(a.windows[0].used_percent, 55);
         assert_eq!(a.targets, vec![t("devbox"), t("wsl")]);
+        let inst = |target: &str| AccountInstance { target: t(target), instance: InstanceId::new("pi_claude") };
+        assert_eq!(a.instances, vec![inst("devbox"), inst("wsl")]);
         assert!(!a.stale);
         // An older report arriving later does not win.
         b.update(&t("wsl"), report("pi_claude", "claude", "claude:aaaa", 41, "2026-11-22T13:01:00Z"));

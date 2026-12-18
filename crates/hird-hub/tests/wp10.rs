@@ -41,6 +41,7 @@ fn project(id: &str, name: &str) -> Project {
         icon_repo_identity: None,
         folder_missing: None,
         created_at: Timestamp::new("2026-01-01T00:00:00Z"),
+        renamed_at: None,
         discovery: None,
         default_tier: None,
     }
@@ -195,6 +196,7 @@ fn a_message_undelivered_past_the_limit_earns_its_sender_one_passive_notice() {
         root: None,
         delivery: None,
         report_reminder: None,
+        sender_project: None,
     };
     answer(&alpha, alpha.relay(&m).unwrap()).unwrap();
     wait_until("the notice reaches the sender's target", || alpha.mailbox().iter().any(|n| n.kind == MeshMessageKind::Notice));

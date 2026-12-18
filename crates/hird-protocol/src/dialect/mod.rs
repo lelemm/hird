@@ -337,6 +337,8 @@ pub struct FeatureSet {
     missing_thread_wake: bool,
     missing_project_change_folder: bool,
     missing_project_clone: bool,
+    missing_projects_folder: bool,
+    missing_mesh_clone: bool,
     missing_text_search: bool,
     missing_worktrees: bool,
     missing_worktree_base: bool,
@@ -354,7 +356,7 @@ pub struct FeatureSet {
 
 impl FeatureSet {
     /// Every feature present.
-    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_file_bytes: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_voice_call_presence: false, missing_hub_host: false, missing_hub_host_routes: false, missing_tailnet_enroll: false, missing_channels: false, missing_dialog_files: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false, missing_project_clone: false, missing_text_search: false, missing_worktrees: false, missing_worktree_base: false, missing_remote_desktop: false, missing_entra_sign_in: false, missing_project_icon_generate: false, missing_project_icon_read: false, missing_request_dismiss: false, missing_project_default_tier: false, missing_target_browser: false, missing_target_browser_suggest: false, missing_schedules: false, missing_schedule_forge_events: false };
+    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_file_bytes: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_voice_call_presence: false, missing_hub_host: false, missing_hub_host_routes: false, missing_tailnet_enroll: false, missing_channels: false, missing_dialog_files: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false, missing_project_clone: false, missing_projects_folder: false, missing_mesh_clone: false, missing_text_search: false, missing_worktrees: false, missing_worktree_base: false, missing_remote_desktop: false, missing_entra_sign_in: false, missing_project_icon_generate: false, missing_project_icon_read: false, missing_request_dismiss: false, missing_project_default_tier: false, missing_target_browser: false, missing_target_browser_suggest: false, missing_schedules: false, missing_schedule_forge_events: false };
 
     /// A version that lacks the wire support for `withheld`.
     pub const fn withholding(withheld: &'static [Capability]) -> Self {
@@ -381,6 +383,8 @@ impl FeatureSet {
         self.missing_thread_wake = !features.contains(&Capability::ThreadWake);
         self.missing_project_change_folder = !features.contains(&Capability::ProjectChangeFolder);
         self.missing_project_clone = !features.contains(&Capability::ProjectClone);
+        self.missing_projects_folder = !features.contains(&Capability::ProjectsFolder);
+        self.missing_mesh_clone = !features.contains(&Capability::MeshClone);
         self.missing_text_search = !features.contains(&Capability::TextSearch);
         self.missing_worktrees = !features.contains(&Capability::Worktrees);
         self.missing_worktree_base = !features.contains(&Capability::WorktreeBase);
@@ -481,6 +485,8 @@ impl FeatureSet {
             || self.missing_thread_wake && *capability == Capability::ThreadWake
             || self.missing_project_change_folder && *capability == Capability::ProjectChangeFolder
             || self.missing_project_clone && *capability == Capability::ProjectClone
+            || self.missing_projects_folder && *capability == Capability::ProjectsFolder
+            || self.missing_mesh_clone && *capability == Capability::MeshClone
             || self.missing_text_search && *capability == Capability::TextSearch
             || self.missing_project_default_tier && *capability == Capability::ProjectDefaultTier
             || self.missing_worktrees && *capability == Capability::Worktrees

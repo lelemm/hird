@@ -308,7 +308,7 @@ Unless a screen says otherwise, the sidebar shows exactly this:
 
 - `HIRD`, with the back and forward buttons beside it, then the Needs-you button with "2"; a
   search field with the ordering and grouping buttons at its right end; a **New** button, whose
-  menu offers **Thread** and **Project ▸**, a submenu of local · devbox · gpu-box (P607).
+  menu offers **Thread** and **Project**, a submenu of local · devbox · gpu-box (P607).
 - **Pinned · 1**
   - running mark · Migrate auth module — orchestrator · "now" / line 2: branch `main` · 1 added · 3 modified, and a
     people icon with "3"
@@ -799,12 +799,13 @@ step.*
   /home/dev/api/.wt/feature-frame-decoder on a new branch feature-frame-decoder, from
   origin/feature/frame-decoder." Create worktree waits ("Choose the branch to start from")
   while the filter shows something other than the chosen branch.
-- The **model picker is open**, attached directly above its trigger in the control row,
-  grouped by provider instance:
-  - **Codex** — gpt-6.2-sol (ticked, "default"), gpt-6.2-astra, gpt-6.1-terra
-  - **Claude** — "not signed in on local" (the whole group disabled, with the reason)
-  Each enabled row: a small image icon when the model reads images, and "effort: low – high".
-  Footer of the menu: "Read from local · updated just now".
+- The **model picker is open**, attached directly above its trigger in the control row, in
+  two levels: the provider instances first, each opening its models in a submenu beside it:
+  - **Codex** (ticked, its submenu open) — gpt-6.2-sol (ticked, "default"), gpt-6.2-astra,
+    gpt-6.1-terra
+  - **Claude** — disabled, "not signed in on local" under its name
+  Each enabled model row: a small image icon when the model reads images, and
+  "effort: low – high". Footer of the first level: "Read from local · updated just now".
 - Composer with text typed, **markdown styled in place** with its syntax still visible:
   `# Investigate frame parsing` as a heading; "Reproduce the `**last-frame**` drop" with the
   word bold and the asterisks shown; `decode()` as inline code. A **Send  ⏎** button.

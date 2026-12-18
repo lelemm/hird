@@ -120,6 +120,10 @@ fn thumbnail_key(draft: &DraftRef, id: u64, source: Option<&Source>) -> ThumbKey
 
 pub(super) fn upkeep(app: &mut HirdApp) {
     let Some(draft) = app.open_composer() else { return };
+    // The instance the draft shows is its own from now on (as on the desktop, `draft_view`).
+    if let DraftRef::New(id) = &draft {
+        app.pin_shown_draft_instance(*id);
+    }
     // The new-thread sentence lists the project's checkouts on disk (P609).
     if let DraftRef::New(id) = &draft
         && let Some(project) = app.client.state.new_threads.iter().find(|d| d.id == *id).and_then(|d| d.project.clone())
@@ -525,28 +529,15 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
             let sentence = hird_core::worktrees::sentence(state, d);
             v["sentence"] = json!({
                 "lead": hird_core::worktrees::LEAD,
+                "on": hird_core::worktrees::ON,
                 "join": hird_core::worktrees::JOIN,
                 "detail": sentence.detail,
             });
             let label = sentence.project.as_str();
-            let mut options = hird_core::first_run::project_picker(state, d.project.as_deref())
+            // One entry per project, whichever machines it is on (cross-machine-projects).
+            let mut options = hird_core::worktrees::projects(state, d.project.as_deref(), d.target.as_ref())
                 .into_iter()
-                .map(|machine| {
-                    let children = machine
-                        .projects
-                        .iter()
-                        .map(|p| {
-                            option(
-                                &format!("project:{}", p.id),
-                                &p.name,
-                                true,
-                                p.selected,
-                                Some(&p.folder),
-                            )
-                        })
-                        .collect();
-                    menu(machine.target.as_str(), &machine.name, true, children)
-                })
+                .map(|p| option(&format!("project:{}", p.id), &p.name, true, p.selected, Some(&p.machines)))
                 .collect::<Vec<_>>();
             if d.target.is_some() {
                 options.push(action("createProject", "New project…", true));
@@ -557,6 +548,12 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
                 options.push(menu("createProject", "New project…", !state.targets.is_empty(), targets));
             }
             v["project"] = menu("project", label, true, options);
+            if let Some(label) = &sentence.machine {
+                let options: Vec<Value> = sentence.machines.iter().map(|m| {
+                    option(&format!("machine:{}", m.target), &m.name, m.disabled.is_none(), m.selected, m.disabled.as_deref())
+                }).collect();
+                v["machine"] = menu("machine", label, options.len() > 1, options);
+            }
             if let Some(label) = &sentence.worktree {
                 let mut options: Vec<Value> = sentence.worktrees.iter().map(|(w, selected)| {
                     option(&format!("worktree:{}", w.root), &w.label, true, *selected, Some(&w.root))
@@ -583,12 +580,15 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
             } else {
                 json!(blocked)
             };
-            let provider_ready = d.target.as_ref().and_then(|id| state.target(id)).is_some_and(|target| {
-                target.providers.iter().any(|p| {
-                    p.status == hird_protocol::ProviderStatus::Ready
-                        && d.instance.as_ref().is_none_or(|id| &p.instance == id)
-                })
+            // A ready instance whose account has not reached its rate limit.
+            let limited = controls::draft_limited(state, d, app.now());
+            let providers = d.target.as_ref().and_then(|id| state.target(id)).map(|t| t.providers.as_slice()).unwrap_or_default();
+            let provider_ready = controls::draft_instance(providers, d, &limited).is_some_and(|i| {
+                providers.iter().any(|p| p.status == hird_protocol::ProviderStatus::Ready && p.instance == i)
             });
+            if v["hint"].is_null() && let Some(why) = controls::draft_limit_blocked(providers, d, &limited) {
+                v["hint"] = json!(format!("{why}. Choose another provider."));
+            }
             // One Send, one thread: while `thread/start` is on its way the text is read-only
             // and Send says so; a lost answer is said, and Send again checks (same op id).
             let start = app.client.draft_start(id);
@@ -607,7 +607,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
                 if starting { "Starting…" } else { "Send" },
                 ready && (!text.trim().is_empty() || !views.is_empty()),
             );
-            if let Some(row) = controls::draft_row_of(state, id) {
+            if let Some(row) = controls::draft_row_of(state, id, app.now()) {
                 v["controls"] = json!(controls(&row));
                 if row.fast.is_some_and(|speed| speed.ultrafast_on) {
                     v["ultrafastWarning"] = json!(ULTRAFAST_WARNING);
@@ -999,7 +999,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
                     Some(Action::SetFast(key, !on))
                 }
                 (_, Some(id)) => {
-                    let on = controls::draft_row_of(&app.client.state, id)
+                    let on = controls::draft_row_of(&app.client.state, id, app.now())
                         .and_then(|r| r.fast)
                         .is_some_and(|f| f.on);
                     Some(Action::DraftFast(id, !on))
@@ -1028,6 +1028,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
                     }
                     "openRequest" => key(app, value).map(Action::OpenRequest),
                     "project" => new.map(|id| Action::DraftProject(id, value.to_owned())),
+                    "machine" => new.map(|id| Action::DraftMachine(id, hird_protocol::TargetId::new(value))),
                     "worktree" => new.map(|id| Action::DraftWorktree(id, value.to_owned())),
                     "effort" => thread
                         .map(|k| Action::SetEffort(k, EffortId::new(value)))

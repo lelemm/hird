@@ -12,7 +12,7 @@ import { ClaudeProvider, claudeProviderFactory, opUuid, setRunsAsRootForTests, t
 import type { AgentEntry, ClaudeCli, ClaudeSdk, SdkQuery } from "../src/providers/claude/sdk.js";
 import { delegablePlanExit, proposedPlan } from "../src/providers/claude/questions.js";
 import { historyItems } from "../src/providers/claude/translate.js";
-import { InputOutcomeUnknown, PeerInputDenied, type ProviderEvent, type ProviderInput } from "../src/providers/types.js";
+import { InputOutcomeUnknown, PeerInputDenied, type MeshInputMessage, type ProviderEvent, type ProviderInput } from "../src/providers/types.js";
 import type { Item, ThreadStartResult } from "../src/protocol/generated/types.js";
 import { UploadStore } from "../src/session/uploads.js";
 import { client, opId, readAll, startDaemon, text, until as untilDaemon } from "./helpers.js";
@@ -970,6 +970,43 @@ test("bypass mode is offered, marked skipsApprovals, and is the only mode so mar
   assert.equal(q.options.hooks?.PreToolUse?.[0]?.matcher, "AskUserQuestion");
   assert.equal((await r.provider.effective(thread)).applied?.mode, "default");
   await r.provider.dispose();
+});
+
+test("a thread's own wake asserts the session's permission class, so a bypass session does not hold it", async () => {
+  const r = rig();
+  try {
+    r.sdk.version = "2.1.330";
+    await r.provider.probe();
+    const { thread, q } = await startedThread(r);
+    q.push(result());
+    await until(() => of(r.events, "turnCompleted")[0], "first turn");
+    const wake = (id: string, extra: Partial<MeshInputMessage> = { ownWake: true }) => input(`[HIRD scheduled wake: ${id}]`, {
+      origin: "mesh", mesh: [{ id, kind: "notice", from: "hird", fromLabel: "HIRD", wake: true, text: "Scheduled wake", ...extra }],
+    });
+    const deliver = async (id: string, user: number, extra?: Partial<MeshInputMessage>) => {
+      const started = r.provider.startTurn(thread, wake(id, extra), {});
+      const sent = await q.nextUser(user);
+      q.push({ type: "command_lifecycle", command_uuid: sent.uuid, state: "queued" });
+      assert.equal(await started, sent.uuid);
+      q.push({ type: "command_lifecycle", command_uuid: sent.uuid, state: "started" }, result());
+      await until(() => of(r.events, "turnCompleted").some((e) => e.turnId === sent.uuid), `wake ${id} completes`);
+      return sent.origin as { kind: string; from: string; fromMode?: string };
+    };
+
+    assert.equal((await deliver("m_wake_a_2", 2)).fromMode, "prompting");
+
+    await r.provider.startTurn(thread, input("go"), { mode: "bypassPermissions" });
+    await q.nextUser(3);
+    q.push(result());
+    await until(() => of(r.events, "turnCompleted").length === 3, "bypass turn");
+    const own = await deliver("m_wake_a_1", 4);
+    assert.equal(own.from, "hird");
+    assert.equal(own.fromMode, "bypass");
+    // Any other notice from HIRD asserts nothing: Claude Code's inbound policy decides.
+    assert.equal((await deliver("m_other", 5, {})).fromMode, undefined);
+  } finally {
+    await r.provider.dispose();
+  }
 });
 
 test("switching into and out of bypass is setPermissionMode on the live query: no re-open (D160)", async () => {

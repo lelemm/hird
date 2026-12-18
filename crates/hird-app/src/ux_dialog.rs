@@ -651,10 +651,18 @@ fn list(ui: &mut Ui, cx: &mut Ctx<'_, '_>, l: &hird_core::dialog_view::ListView,
         cursor = None;
     }
     let mut chosen = None;
+    let mut toggled = None;
+    // A checklist's Enter is the dialog's (Save); Space ticks the row under the cursor.
+    let checklist = l.checks.is_some();
     if focus.has_focus() && !l.items.is_empty() {
-        let (up, down, enter) = ui.input_mut(|i| {
-            (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        let (up, down, enter, space) = ui.input_mut(|i| {
+            (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                !checklist && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                checklist && i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
         });
+        if space {
+            toggled = cursor;
+        }
         if up || down {
             // egui's own focus move for the arrow: the list has it.
             ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
@@ -690,12 +698,20 @@ fn list(ui: &mut Ui, cx: &mut Ctx<'_, '_>, l: &hird_core::dialog_view::ListView,
                     cursor = Some(i);
                 }
                 let st = Interaction { hovered: resp.hovered() || cursor == Some(i), pressed: resp.is_pointer_button_down_on(), focused: focus.has_focus() && cursor == Some(i), ..Interaction::default() };
-                ux::line_row(ui, p, r, st, &ux::LineRow { lead: ux::Lead::None, label, trailing: None, depth: 0 });
+                let check = l.checks.as_ref().and_then(|c| c.get(i).copied());
+                let lead = check.map_or(ux::Lead::None, ux::Lead::Check);
+                ux::line_row(ui, p, r, st, &ux::LineRow { lead, label, trailing: None, depth: 0 });
+                if let Some(on) = check {
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
+                }
+                if let Some([red, green, blue]) = l.dots.get(i).and_then(|c| hird_core::tags::parse_color(c)) {
+                    ui.painter().circle_filled(pos2(r.right() - row::PAD_X - 5.0, r.center().y), 5.0, Color32::from_rgb(red, green, blue));
+                }
                 if cursor == Some(i) && (focus.has_focus() || query.is_some()) {
                     ui.scroll_to_rect_animation(r, None, egui::style::ScrollAnimation::none());
                 }
                 if resp.clicked() {
-                    chosen = Some(i);
+                    if checklist { toggled = Some(i) } else { chosen = Some(i) }
                 }
             }
             if let Some(note) = &l.note {
@@ -713,6 +729,9 @@ fn list(ui: &mut Ui, cx: &mut Ctx<'_, '_>, l: &hird_core::dialog_view::ListView,
     if let Some(i) = chosen {
         cx.events.push(Event::Choose(l.name.clone(), l.items[i].0.clone()));
         ui.data_mut(|d| d.remove::<usize>(cursor_id));
+    }
+    if let Some((id, _)) = toggled.and_then(|i| l.items.get(i)) {
+        cx.events.push(Event::Toggle(id.clone()));
     }
     cx.record(ui, &part, Painted { visual: surface, hit: surface, text: None });
 }
@@ -1520,7 +1539,17 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
                 });
                 ctx.data_mut(|d| d.insert_temp(cursor_id, cursor.unwrap_or(usize::MAX)));
             }
-            if let Some(c) = cursor
+            if l.checks.is_some() {
+                // A checklist (the Tags dialog): Space ticks the row under the cursor — taken
+                // from the field, which would type it — and Enter stays the dialog's (Save).
+                // With no cursor, Space types into the filter.
+                if let Some(c) = cursor
+                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
+                {
+                    ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(t) if t == " ")));
+                    events.push(Event::Toggle(l.items[c].0.clone()));
+                }
+            } else if let Some(c) = cursor
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
             {
                 events.push(Event::Choose(l.name.clone(), l.items[c].0.clone()));
@@ -2253,7 +2282,7 @@ mod tests {
         v.body = vec![
             Block::field("Name", "name", "", "x"),
             Block::Group { label: "Filter".into(), value: Value::Controls { controls: vec![Control::Field { name: "q".into(), value: String::new(), placeholder: String::new(), lines: 1, width: None, error: None }] }, caption: None },
-            Block::List(ListView { name: "rows".into(), header: "Rows".into(), action: None, items: vec![("a".into(), "A".into()), ("b".into(), "B".into()), ("c".into(), "C".into())], note: None, query: Some("q".into()) }),
+            Block::List(ListView { name: "rows".into(), header: "Rows".into(), action: None, items: vec![("a".into(), "A".into()), ("b".into(), "B".into()), ("c".into(), "C".into())], note: None, query: Some("q".into()), checks: None, dots: Vec::new() }),
         ];
         v.focus = Some("q".into());
         v.actions = vec![Action::primary("go", "Go"), Action::cancel()];
@@ -2270,6 +2299,32 @@ mod tests {
         let ev = pass(&ctx, Some(&v), vec![egui::Event::Text("z".into())]);
         assert_eq!(ev, vec![Event::Edit("q".into(), "z".into())]);
         assert_eq!(pass(&ctx, Some(&v), vec![key(egui::Key::Enter)]), vec![Event::Action("go".into())]);
+    }
+
+    /// The Tags dialog's checklist: from its filter, Up and Down move the cursor and Space
+    /// ticks the row under it (not typed into the filter); with no cursor Space types; Enter
+    /// is always the dialog's (Save), never the list's.
+    #[test]
+    fn a_checklist_is_ticked_with_space_from_its_filter_and_enter_saves() {
+        use hird_core::dialog_view::{Control, ListView, Value};
+        let ctx = egui::Context::default();
+        let mut v = DialogView::new("t-checklist", "Tags", DialogWidth::Confirm);
+        v.body = vec![
+            Block::Group { label: "Filter".into(), value: Value::Controls { controls: vec![Control::Field { name: "q".into(), value: String::new(), placeholder: String::new(), lines: 1, width: None, error: None }] }, caption: None },
+            Block::List(ListView { name: "tags".into(), header: "Tags".into(), action: None, items: vec![("a".into(), "Bug".into()), ("b".into(), "Review".into())], note: None, query: Some("q".into()), checks: Some(vec![false, true]), dots: vec!["#ff0000".into(), "#00ff00".into()] }),
+        ];
+        v.focus = Some("q".into());
+        v.actions = vec![Action::primary("save", "Save"), Action::cancel()];
+        pass(&ctx, Some(&v), vec![]);
+        pass(&ctx, Some(&v), vec![]);
+        assert_eq!(focused_part(&ctx, &v).as_deref(), Some("field.q"));
+        let space = || vec![key(egui::Key::Space), egui::Event::Text(" ".into())];
+        assert_eq!(pass(&ctx, Some(&v), space()), vec![Event::Edit("q".into(), " ".into())], "no cursor: Space types");
+        assert!(pass(&ctx, Some(&v), vec![key(egui::Key::ArrowDown)]).is_empty());
+        assert!(pass(&ctx, Some(&v), vec![key(egui::Key::ArrowDown)]).is_empty());
+        assert_eq!(pass(&ctx, Some(&v), space()), vec![Event::Toggle("b".into())], "Space ticks the row under the cursor");
+        assert_eq!(focused_part(&ctx, &v).as_deref(), Some("field.q"), "the focus stays in the filter");
+        assert_eq!(pass(&ctx, Some(&v), vec![key(egui::Key::Enter)]), vec![Event::Action("save".into())], "Enter saves");
     }
 
     #[test]

@@ -17,6 +17,7 @@ const MENU_ACTIONS: &[(MenuAction, &str)] = &[
     (MenuAction::Settle, "settle"),
     (MenuAction::Unsettle, "unsettle"),
     (MenuAction::Unpin, "unpin"),
+    (MenuAction::Tags, "tags"),
     (MenuAction::Mute, "mute"),
     (MenuAction::Unmute, "unmute"),
     (MenuAction::ChangeMute, "changeMute"),
@@ -225,7 +226,7 @@ fn bulk_archive_requires_family_capability() {
 
 #[cfg(test)]
 #[test]
-fn machine_headers_pin_above_projects_and_can_collapse() {
+fn project_headings_pin_above_their_machines_and_can_collapse() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
     let key = hird_core::demo::threads::fix();
@@ -234,12 +235,15 @@ fn machine_headers_pin_above_projects_and_can_collapse() {
     let sections = grouped["sections"].as_array().unwrap();
     let project_id = sidebar::section_of(&app.client.state, app.ui.grouping, &key).unwrap();
     let project = sections.iter().position(|s| s["id"] == project_id).unwrap();
-    let machine_id = format!("machine:{}", key.target);
+    // Project › Machine (cross-machine-projects): the project heading, its machine's group under it.
+    let machine_id = hird_core::sidebar::project_fold_key(&app.client.state.project_of(&key).unwrap().key());
     let machine = sections.iter().position(|s| s["id"] == machine_id).unwrap();
     assert!(machine < project);
-    assert_eq!(sections[machine]["header"]["label"], app.client.state.target_name(&key.target));
+    assert_eq!(sections[machine]["header"]["label"], "hird");
+    assert_eq!(sections[machine]["header"]["projectHeading"], true);
     assert_eq!(sections[machine]["header"]["machineChild"], false);
     assert_eq!(sections[project]["header"]["machineChild"], true);
+    assert_eq!(sections[project]["header"]["label"], app.client.state.target_name(&key.target));
     assert!(sections[project]["header"]["machine"].is_null());
 
     let toggle = |app: &mut HirdApp| command(app, &ctx, "sidebar.action",
@@ -261,7 +265,7 @@ fn machine_headers_pin_above_projects_and_can_collapse() {
     assert!(sections.iter().all(|s| s["id"] != machine_id));
     let header = &sections.iter().find(|s| s["id"] == project_id).unwrap()["header"];
     assert_eq!(header["machineChild"], false);
-    assert_eq!(header["label"], format!("hird · {}", app.client.state.target_name(&key.target)));
+    assert_eq!(header["label"], "hird", "one level: the project alone, its machines together");
 }
 
 #[cfg(test)]
@@ -295,8 +299,8 @@ fn mark_all_read_works_globally_and_per_section_header() {
     assert!(app.client.state.is_unseen(&fix), "other sections stay unread");
     assert!(app.client.state.is_unseen(&notes), "other sections stay unread");
 
-    // Collapsed machine header offers Mark all as read and clears only that machine's threads.
-    let machine_id = hird_core::sidebar::machine_fold_key(&fix.target);
+    // A collapsed project heading offers Mark all as read and clears only that project's threads.
+    let machine_id = hird_core::sidebar::project_fold_key(&app.client.state.project_of(&fix).unwrap().key());
     app.ui.collapsed_groups.insert(machine_id.clone());
     let folded = snapshot(&app);
     let machine = folded["sections"].as_array().unwrap().iter().find(|s| s["id"] == machine_id).unwrap();
@@ -791,7 +795,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
             let target = crate::sidebar::header_retry_target(state, s);
             let retry = (!stale && h.retry).then(|| target.map(|t| action(&format!("target.retry:{t}"), "Retry", true))).flatten();
             let mut actions = Vec::new();
-            if crate::sidebar::new_thread_in_section(app, s).is_some() {
+            if crate::sidebar::offers_new_thread(app, s) {
                 actions.push(action("section.newThread", "New Thread", true));
             }
             if h.temporary {
@@ -868,12 +872,18 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                 }
             }
             json!({
-                "label": label, "projectIcon": (!desktop).then(|| h.project.as_deref().and_then(|id| super::settings::projects::icon(app, id, 20))).flatten(), "machine": h.machine, "plainHeading": matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions | SectionKind::Offline), "connection": h.connection.as_ref().map(|(_, s)| s),
+                "label": label, "projectIcon": (!desktop).then(|| h.icon.as_deref().or(h.project.as_deref()).and_then(|id| super::settings::projects::icon(app, id, 20))).flatten(), "machine": h.machine, "plainHeading": matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions | SectionKind::Offline), "connection": h.connection.as_ref().map(|(_, s)| s),
                 "tone": h.connection.as_ref().map(|(mark, _)| tone(*mark)), "temporary": h.temporary,
                 "olderDaemon": h.older_daemon, "toggle": toggle, "primary": retry, "actions": actions,
                 "inlineHeader": desktop && !rail, "targetLabel": metrics.target, "sessionToggle": session_toggle,
                 "machineHeading": matches!(s.kind, SectionKind::Machine(_)),
-                "machineChild": desktop && !rail && crate::sidebar::machine_child(app, s),
+                "machineChild": desktop && !rail && crate::sidebar::head_depth(app, s) > 0,
+                "depth": if desktop && !rail { crate::sidebar::head_depth(app, s) } else { 0 },
+                "projectHeading": matches!(s.kind, SectionKind::Project(_)),
+                // Grouped by tag: the tag's colour mark and its description.
+                "tag": h.tag.as_deref().and_then(|id| state.tag(id)).map(|t| json!({
+                    "id": t.id, "color": t.color, "description": t.description,
+                })),
             })
         });
         let rows: Vec<_> = s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| crate::sidebar::settled_visible(app,s,if rail { "" } else { &app.ui.search }))).map(|r| {
@@ -891,6 +901,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                     "branch": l.branch, "location": sidebar::history_location(state, &r.key, s), "added": l.added, "modified": l.modified,
                     "deleted": l.deleted, "ahead": l.ahead, "behind": l.behind, "workers": l.workers,
                     "schedule": hird_core::schedules::run_of(state, &r.key),
+                    "machine": state.target_name(&r.key.target),
                 })
             });
             let display = r.display;
@@ -916,6 +927,8 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                 // A schedule's run (P627), with or without a git line.
                 "schedule": hird_core::schedules::run_of(state, &r.key),
                 "logo": logo.map(|(logo, _)| crate::logos::source(logo).0), "logoColor": color,
+                // The thread's tags, as dots of their colours (names for the screen reader).
+                "tags": state.thread_tags(&r.key).iter().map(|t| json!({ "name": t.name, "color": t.color })).collect::<Vec<_>>(),
             })
         }).collect();
         let drop = if !stale && moving::can_drag(grouping) && s.kind == SectionKind::Group {
@@ -975,12 +988,15 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
         action(id, label, enabled)
     })
     .collect::<Vec<_>>();
+    bulk.push(action("bulk.tags", "Tags…", true));
     if state.hub.thread_family_delete && !picked.is_empty() && picked.iter().all(|key|
         hird_core::worker_family::is_orphan(state, key) && !hird_core::worker_family::kept(state, key))
     {
         bulk.insert(0, action("bulk.delete", "Delete…", true));
         bulk.insert(1, action("bulk.keep", "Keep as threads", true));
     }
+    // First in the selection's ⋯ sheet: a new thread to coordinate the picked ones.
+    bulk.insert(0, action("bulk.orchestrate", "Orchestrate these agents…", true));
     let mut new_button = action("new", "New", !stale && !state.targets.is_empty());
     new_button["detail"] = json!(hird_core::sidebar::NEW_TIP);
     let unread = hird_core::sidebar::unseen_count(state);
@@ -1002,9 +1018,10 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
         "markAllRead": mark_all_read,
         "newMenu": new_menu(app, stale),
         "grouping": [
-            check("group.machine", "Group by machine", grouping.machine),
             check("group.project", "Group by project", grouping.project),
+            check("group.machine", "Group by machine", grouping.machine),
             check("group.worktree", "Group by worktree", grouping.worktree),
+            check("group.tag", "Group by tag", grouping.tag),
             check("group.dismissed", "Show dismissed", grouping.show_dismissed),
             check("group.older", "Show older", grouping.show_older),
         ],
@@ -1038,13 +1055,12 @@ fn selection(app: &HirdApp, p: &Value) -> Vec<ThreadKey> {
     if let Some(find) = hub_find(app) {
         return find.results.iter().filter(|key| ids.contains(key.address().as_str())).cloned().collect();
     }
-    sections(app, &crate::sidebar_cache::attention(app))
+    hird_core::bulk::listed_once(sections(app, &crate::sidebar_cache::attention(app))
         .iter()
         .filter(|section| !section.collapsed)
         .flat_map(|section| { let open = crate::sidebar::settled_visible(app, section, &app.ui.search); section.rows.iter().chain(section.settled_rows.iter().filter(move |_| open)) })
         .filter(|row| ids.contains(row.key.address().as_str()))
-        .map(|row| row.key.clone())
-        .collect()
+        .map(|row| row.key.clone()))
 }
 
 pub(super) fn command(
@@ -1113,15 +1129,19 @@ pub(super) fn command(
     let ordering = &mut app.ui.ordering;
     let action = match id {
         "group.machine" => {
-            grouping.machine = !grouping.machine;
+            grouping.toggle(hird_core::sidebar::Level::Machine);
             None
         }
         "group.project" => {
-            grouping.project = !grouping.project;
+            grouping.toggle(hird_core::sidebar::Level::Project);
             None
         }
         "group.worktree" => {
-            grouping.worktree = !grouping.worktree;
+            grouping.toggle(hird_core::sidebar::Level::Worktree);
+            None
+        }
+        "group.tag" => {
+            grouping.toggle(hird_core::sidebar::Level::Tag);
             None
         }
         "group.dismissed" => {
@@ -1161,9 +1181,11 @@ pub(super) fn command(
             None
         }
         "bulk.archive" => Some(Action::OpenBulkArchive(selection(app, p))),
+        "bulk.orchestrate" => Some(Action::Orchestrate(selection(app, p))),
         "bulk.delete" => Some(Action::OpenBulkDelete(selection(app, p))),
         "bulk.keep" => Some(Action::KeepOrphans(selection(app, p), true)),
         "bulk.mute" => Some(Action::OpenBulkMute(selection(app, p))),
+        "bulk.tags" => Some(Action::OpenTags(selection(app, p))),
         "bulk.unmute" => Some(Action::UnmuteMany(selection(app, p))),
         "move.undo" => Some(Action::UndoMove),
         "move.dismiss" => Some(Action::DismissMoveNotice),

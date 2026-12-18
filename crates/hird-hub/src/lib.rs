@@ -262,13 +262,15 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
     let removed: std::collections::BTreeSet<_> = project_icons.list().bindings.into_iter().map(|b| b.registration.target).filter(|t| !known.contains(t)).collect();
     for target in removed { project_icons.reconcile(&target,&[]).map_err(HubError::ProjectIcons)?; }
     for target in &known { project_icons.restore_target(&mut cache,target).map_err(HubError::ProjectIcons)?; }
+    // One name per project (cross-machine-projects): once, over every registration known.
+    project_icons.migrate_names().map_err(HubError::ProjectIcons)?;
     cache.set_project_icon_hub_id(settings.hub_id.as_deref())?;
     cache.replace_project_icon_snapshot(project_icons.list())?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let reason = runtime.block_on(async move {
         let listener = server::Listener::bind(&paths.socket())?;
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let worker = worker::Worker::start(worker::Stores { cache, drafts, relay, retention, project_icons }, tx.clone())?;
+        let worker = worker::Worker::start(worker::Stores { cache, drafts, relay, retention, project_icons, project_listings: Default::default() }, tx.clone())?;
         let core_handles_signals = config.handle_signals;
         let tailnet = config.tailnet.clone();
         let tailscale_port = config.tailscale_port;

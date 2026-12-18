@@ -145,6 +145,9 @@ pub(crate) enum CoreEvent {
     /// A thread read the hub answered from its cache (P617); `None`: the target must answer it.
     CacheRead { client: ClientKey, id: RpcId, key: Key, params: Value, outcome: Option<Result<Value, String>> },
     ProjectIconsChanged { snapshot: attach::HubProjectIconListResult, notification: Option<Message> },
+    /// `project/rename`s owed to connected targets (already marked sent) and name notices
+    /// no window has shown (cross-machine-projects).
+    ProjectNames { renames: Vec<crate::project_icons::NameRename>, notices: Vec<(i64, crate::project_icons::NameNotice)> },
     ProjectIconRead { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
     ProjectIconChunk { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
     FamilyStarted(Box<retention::StartResult>),
@@ -208,6 +211,8 @@ pub(crate) enum CoreEvent {
     TextReady { reply: text_search::Reply, result: Value },
     /// The cached index of every target, for an agent's `findThreads` / `listTargets`.
     MeshIndexError { source: TargetId, generation: u64, peer_id: RpcId, detail: String },
+    /// A mesh query answered whole on the store worker (`listTargets`, `projectThreads`).
+    MeshIndexAnswer { source: TargetId, generation: u64, peer_id: RpcId, outcome: Result<Value, ErrorObject> },
     MeshIndexReady {
         source: TargetId,
         generation: u64,
@@ -228,6 +233,15 @@ pub(crate) enum CoreEvent {
     /// window that asked (`one`: `hub/view/set`, else `hub/view/setMany`), and tell the
     /// targets which threads are kept.
     ViewsChanged { reply: Option<(ClientKey, RpcId, bool)>, views: Vec<crate::protocol::ThreadView> },
+    /// The tag list changed (or a change was refused): answer the window that asked and, when
+    /// it worked, tell every window the new list and the threads that lost a deleted tag.
+    TagsChanged {
+        client: ClientKey,
+        id: RpcId,
+        outcome: Result<Value, ErrorObject>,
+        tags: Vec<crate::protocol::ThreadTag>,
+        views: Vec<crate::protocol::ThreadView>,
+    },
     /// Checkpoint done; answer `hub/shutdown` and stop.
     ShutdownReady { client: ClientKey, id: RpcId },
     /// Checkpoint and choice write done; answer the retirement request.
@@ -429,6 +443,8 @@ enum Pending {
     /// A peer request forwarded to another target; its answer goes back to the source.
     PeerForward { source: TargetId, generation: u64, peer_id: RpcId, method: &'static str },
     ProjectList,
+    /// A `project/rename` the hub sent to keep one name per project.
+    ProjectName { op: OpId },
     /// `inbox/list` after a connection is ready (P418).
     InboxList,
     Discovery,
@@ -595,6 +611,7 @@ impl Target {
             transport: self.def.transport.clone(),
             enabled: self.def.enabled,
             state: self.state.clone(),
+            default_tier: Some(self.def.default_tier.clone().unwrap_or(hird_protocol::attach::TargetDefaultTier::HarnessDefault)),
         }
     }
 
@@ -1275,6 +1292,9 @@ impl Core {
             CoreEvent::MeshIndexError { source, generation, peer_id, detail } => {
                 self.respond_peer(&source, generation, peer_id, names::MESH_QUERY, Err(err(ErrorCode::InternalError, detail)));
             }
+            CoreEvent::MeshIndexAnswer { source, generation, peer_id, outcome } => {
+                self.respond_peer(&source, generation, peer_id, names::MESH_QUERY, outcome);
+            }
             CoreEvent::MeshIndexReady { source, generation, peer_id, query, hits, ambiguous, summaries, states, labels, unanswered } => {
                 self.on_mesh_index(&source, generation, peer_id, &query, hits, ambiguous, &summaries, &states, &labels, unanswered);
             }
@@ -1303,6 +1323,13 @@ impl Core {
             CoreEvent::InFlight(n) => self.in_flight = n,
             CoreEvent::SettleCandidates { epoch, candidates } => self.settle_candidates(epoch, candidates),
             CoreEvent::ViewsChanged { reply, views } => self.on_views_changed(reply, views),
+            CoreEvent::TagsChanged { client, id, outcome, tags, views } => {
+                if outcome.is_ok() {
+                    self.notify_all(ext::names::TAGS_CHANGED, to_value(&ext::TagsResult { tags }));
+                    self.on_views_changed(None, views);
+                }
+                self.reply(client, id, outcome);
+            }
             CoreEvent::ShutdownReady { client, id } => {
                 self.shutdown_pending = false;
                 if self.installing_wsl_update() {
@@ -1321,6 +1348,7 @@ impl Core {
                 self.reply(client, id, result);
             }
             CoreEvent::StoreError(e) => log(format!("store: {e}")),
+            CoreEvent::ProjectNames { renames, notices } => self.project_names(renames, notices),
             CoreEvent::CacheEvicted { keys, store_error, retention_error } => {
                 if let Some(e) = store_error {
                     log(format!("store: {e}"));
@@ -1915,6 +1943,27 @@ impl Core {
                 }).map_err(|e| e.to_string()));
                 None
             }
+            ext::names::TAGS_GET => {
+                self.store_reply(client, id, |s| s.drafts.tags().map(|tags| to_value(&ext::TagsResult { tags })).map_err(|e| e.to_string()));
+                None
+            }
+            ext::names::TAGS_PUT => match parse::<ext::TagPutParams>(params) {
+                Ok(p) => {
+                    self.tags_job(client, id, move |s| {
+                        let tag = s.drafts.put_tag(p.tag)?;
+                        Ok((to_value(&ext::TagPutResult { tag }), Vec::new()))
+                    });
+                    None
+                }
+                Err(e) => Some(Err(e)),
+            },
+            ext::names::TAGS_DELETE => match parse::<ext::TagDeleteParams>(params) {
+                Ok(p) => {
+                    self.tags_job(client, id, move |s| Ok((json!({}), s.drafts.delete_tag(&p.id)?)));
+                    None
+                }
+                Err(e) => Some(Err(e)),
+            },
             ext::names::VIEW_SET => match parse::<ext::ViewSetParams>(params) {
                 Ok(p) => {
                     self.set_views(vec![p], Some((client, id.clone(), true)));
@@ -2338,6 +2387,28 @@ impl Core {
         });
     }
 
+    /// A change to the tag list in the durable store: its answer, the list after it, and the
+    /// threads it changed. Refusals keep their own error code.
+    fn tags_job(
+        &self,
+        client: ClientKey,
+        id: &RpcId,
+        job: impl FnOnce(&mut crate::worker::Stores) -> Result<(Value, Vec<ext::ThreadView>), crate::drafts::DraftsError> + Send + 'static,
+    ) {
+        let id = id.clone();
+        self.worker.submit(move |stores| {
+            let to_rpc = |e: crate::drafts::DraftsError| match e {
+                crate::drafts::DraftsError::Blob { code, message } => hub_err(code, message),
+                other => err(ErrorCode::InternalError, other.to_string()),
+            };
+            let done = job(stores).and_then(|(value, views)| Ok((value, views, stores.drafts.tags()?)));
+            Some(match done {
+                Ok((value, views, tags)) => CoreEvent::TagsChanged { client, id, outcome: Ok(value), tags, views },
+                Err(e) => CoreEvent::TagsChanged { client, id, outcome: Err(to_rpc(e)), tags: Vec::new(), views: Vec::new() },
+            })
+        });
+    }
+
     /// A draft-store job whose refusals keep their own error code.
     fn blob_reply(
         &self,
@@ -2399,6 +2470,11 @@ impl Core {
             })
         {
             self.agent_call_android_attached(client);
+        }
+        if first && state == Hello::Attached {
+            // Project name notices no window has shown yet (cross-machine-projects).
+            self.worker.submit(|s| s.project_icons.name_notices().ok().filter(|n| !n.is_empty())
+                .map(|notices| CoreEvent::ProjectNames { renames: Vec::new(), notices }));
         }
         // The same window run attaching again: its old connection is dead even if this hub
         // has not seen it close (a phone's stalled link, P618). Its dictations end now, so the
@@ -2844,6 +2920,7 @@ impl Core {
             name: TargetName::new(name),
             transport: p.transport,
             enabled: p.enabled,
+            default_tier: None,
             extra: serde_json::Map::new(),
         };
         self.settings.targets.push(def.clone());
@@ -2874,6 +2951,14 @@ impl Core {
         let transport_changed = p.transport.as_ref().is_some_and(|t| *t != before.transport);
         if let Some(transport) = p.transport {
             self.settings.targets[index].transport = transport;
+        }
+        if let Some(tier) = p.default_tier {
+            if matches!(tier, hird_protocol::attach::TargetDefaultTier::Other(_)) {
+                self.settings.targets[index] = before;
+                return Err(err(ErrorCode::InvalidParams, "unknown default tier"));
+            }
+            self.settings.targets[index].default_tier =
+                (tier != hird_protocol::attach::TargetDefaultTier::HarnessDefault).then_some(tier);
         }
         if transport_changed {
             // A new route: the move's reason for turning it off no longer holds (P441).
@@ -3131,8 +3216,10 @@ impl Core {
         // Batched events of this connection are still valid: commit them.
         self.flush_batches();
         let mut transfer_asks = Vec::new();
+        let mut renames = Vec::new();
         for (_, pending) in conn.pending {
             match pending {
+                Pending::ProjectName { op } => renames.push(op),
                 Pending::Transfer(ask) => transfer_asks.push(ask),
                 Pending::Routed { client, id: rid, method, op, read, .. } => {
                     if let Some(thread) = read && let Some(c) = self.clients.get_mut(&client) {
@@ -3193,6 +3280,13 @@ impl Core {
             for (client, rid, _) in sub.waiters {
                 self.view_prepared(client, &key, rid, Err(err(ErrorCode::TargetOffline, "the connection to the target dropped")));
             }
+        }
+        if !renames.is_empty() {
+            // Never sent again (invariant 10): the user is told it may not have happened.
+            self.worker.submit(move |s| {
+                if let Err(e) = s.project_icons.renames_uncertain(&renames) { return Some(CoreEvent::StoreError(e)); }
+                s.project_icons.name_notices().map_or_else(|e| Some(CoreEvent::StoreError(e)), |notices| Some(CoreEvent::ProjectNames { renames: Vec::new(), notices }))
+            });
         }
         self.uploads_on_closed(id);
         self.transfer_closed(id, &transfer_asks);
@@ -3300,6 +3394,7 @@ impl Core {
         let file_view = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::FileView));
         let budget_time_limit = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::BudgetTimeLimit));
         let project_clone = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectClone));
+        let projects_folder = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectsFolder));
         let worktrees = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees));
         let target_browser = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TargetBrowser));
         let target_browser_suggest = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TargetBrowserSuggest));
@@ -3324,6 +3419,7 @@ impl Core {
                 terminal,
                 budget_time_limit,
                 project_clone,
+                projects_folder,
                 worktrees,
                 target_browser,
                 target_browser_suggest,
@@ -3475,6 +3571,43 @@ impl Core {
         }
         self.refresh_state(id);
         None
+    }
+
+    /// Sends the `project/rename`s owed to connected targets (cross-machine-projects). The
+    /// store marks them sent before they are written, so none is ever sent twice.
+    fn flush_project_names(&mut self) {
+        let ready: Vec<TargetId> = self.targets.iter().filter(|(_, t)| t.conn.as_ref().is_some_and(|c| c.ready)).map(|(id, _)| id.clone()).collect();
+        self.worker.submit(move |s| {
+            let renames = match s.project_icons.take_renames(&ready) { Ok(r) => r, Err(e) => return Some(CoreEvent::StoreError(e)) };
+            let notices = s.project_icons.name_notices().unwrap_or_default();
+            (!renames.is_empty() || !notices.is_empty()).then_some(CoreEvent::ProjectNames { renames, notices })
+        });
+    }
+
+    fn project_names(&mut self, renames: Vec<crate::project_icons::NameRename>, notices: Vec<(i64, crate::project_icons::NameNotice)>) {
+        let mut unsent = Vec::new();
+        for r in renames {
+            let params = hird_protocol::ProjectRenameParams { op_id: r.op_id.clone(), project_id: r.project_id, name: r.name };
+            if !self.send::<methods::ProjectRename>(&r.target, &params, Pending::ProjectName { op: r.op_id.clone() }) {
+                unsent.push(r.op_id);
+            }
+        }
+        if !unsent.is_empty() {
+            self.worker.submit(move |s| s.project_icons.renames_unsent(&unsent).err().map(CoreEvent::StoreError));
+        }
+        if notices.is_empty() { return; }
+        let ids: Vec<i64> = notices.iter().map(|(id, _)| *id).collect();
+        // Kept until a window has shown them.
+        if !self.clients.values().any(|c| c.hello == Hello::Attached) {
+            self.worker.submit(move |s| { s.project_icons.name_notices_unclaimed(&ids); None });
+            return;
+        }
+        let names: HashMap<TargetId, String> = self.settings.targets.iter().map(|d| (d.id.clone(), d.name.to_string())).collect();
+        for (_, n) in notices {
+            let text = n.text(|t| names.get(t).cloned().unwrap_or_else(|| "another machine".into()));
+            self.notify_all(attach::names::PROJECT_NAME_NOTICE, to_value(&attach::HubProjectNameNotice { text }));
+        }
+        self.worker.submit(move |s| s.project_icons.name_notices_shown(&ids).err().map(CoreEvent::StoreError));
     }
 
     /// Broadcasts a target's state again (its update changed).
@@ -3681,6 +3814,14 @@ impl Core {
                     if let Err(e) = s.cache.replace_projects(&target, &result.projects) { return Some(CoreEvent::StoreError(e.to_string())); }
                     Some(CoreEvent::ProjectIconsChanged { snapshot: s.project_icons.list(), notification: Some(Message::notification(ext::names::PROJECTS_CHANGED,json!({"target":target}))) })
                 });
+                self.flush_project_names();
+            }
+            Pending::ProjectName { op } => {
+                let outcome = outcome.and_then(|w| self.decode_typed::<methods::ProjectRename>(id, w)).map(|_| ()).map_err(|e| e.message);
+                self.worker.submit(move |s| {
+                    if let Err(e) = s.project_icons.rename_answered(&op, outcome) { return Some(CoreEvent::StoreError(e)); }
+                    s.project_icons.name_notices().map_or_else(|e| Some(CoreEvent::StoreError(e)), |notices| Some(CoreEvent::ProjectNames { renames: Vec::new(), notices }))
+                });
             }
             Pending::Discovery => {
                 let Ok(result) = outcome.and_then(|w| self.decode_typed::<DiscoveryCapsMethod>(id, w)) else { return };
@@ -3846,6 +3987,7 @@ impl Core {
                     conn.session.fold_capabilities(&mut p.provider.capabilities);
                 }
                 self.voice_providers(id, std::slice::from_ref(&p.provider), false);
+                self.limits_provider_updated(id, &p.provider);
                 let target = id.clone();
                 self.worker.submit(move |s| match s.cache.put_provider(&target, &p.provider) {
                     Ok(()) => Some(CoreEvent::Broadcast(Self::routed_notification(&target, names::PROVIDER_UPDATED, to_value(&p)))),
@@ -3859,6 +4001,7 @@ impl Core {
                     if let Err(e) = s.cache.replace_projects(&target, &p.projects) { return Some(CoreEvent::StoreError(e.to_string())); }
                     Some(CoreEvent::ProjectIconsChanged { snapshot: s.project_icons.list(), notification: Some(Self::routed_notification(&target,names::PROJECT_UPDATED,to_value(&p))) })
                 });
+                self.flush_project_names();
             }
             Inbound::StreamCredit(p) => {
                 if !self.attach_tunnel_target_credit(id, &p) && !self.voice_input_credit(id, &p) {
@@ -4683,6 +4826,14 @@ impl Core {
         if method == names::PROJECT_SET_DEFAULT_TIER && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectDefaultTier)) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd cannot keep a project's default mode; update it first.")));
         }
+        if matches!(method, names::TARGET_PROJECTS_FOLDER | names::TARGET_SET_PROJECTS_FOLDER)
+            && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectsFolder))
+        {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd has no projects folder; update it first.")));
+        }
+        if method == names::MESH_CLONE_CANCEL && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::MeshClone)) {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd cannot clone projects for workers; update it first.")));
+        }
         if method == names::PROJECT_CLONE && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectClone)) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd cannot clone repositories; update it first.")));
         }
@@ -5062,8 +5213,10 @@ impl Core {
             return;
         }
         // Questions about the whole fleet are answered here, from the hub's own index.
-        if matches!(params.query, hird_protocol::MeshQuery::FindThreads(_) | hird_protocol::MeshQuery::ListTargets(_)) {
-            self.mesh_index_query(source, generation, peer_id, params.query.clone());
+        if matches!(params.query,
+            hird_protocol::MeshQuery::FindThreads(_) | hird_protocol::MeshQuery::ListTargets(_) | hird_protocol::MeshQuery::ProjectThreads(_))
+        {
+            self.mesh_index_query(source, generation, peer_id, params.caller.clone(), params.query.clone());
             return;
         }
         let dest = params.target.clone();
@@ -5071,9 +5224,18 @@ impl Core {
             self.respond_peer(source, generation, peer_id, names::MESH_QUERY, Err(err(ErrorCode::TargetUnknown, format!("no target {dest}"))));
             return;
         }
+        // Cloning a project for a worker (cross-machine-projects): only to a destination that
+        // can, and a chunk of the bundle only up to its bound.
+        if let Some(e) = self.clone_query_refused(&dest, &params.query) {
+            self.respond_peer(source, generation, peer_id, names::MESH_QUERY, Err(e));
+            return;
+        }
         let deadline = matches!(params.query,
             hird_protocol::MeshQuery::ListThreads(_) | hird_protocol::MeshQuery::ReadThread(_)
-                | hird_protocol::MeshQuery::ListModels(_) | hird_protocol::MeshQuery::ThreadStates(_))
+                | hird_protocol::MeshQuery::ListModels(_) | hird_protocol::MeshQuery::ThreadStates(_)
+                // Each is idempotent by its operation id: the caller asks again later.
+                | hird_protocol::MeshQuery::CloneCheck(_) | hird_protocol::MeshQuery::CloneStart(_)
+                | hird_protocol::MeshQuery::CloneChunk(_) | hird_protocol::MeshQuery::CloneStatus(_))
             .then(|| Instant::now() + MESH_QUERY_TIMEOUT);
         let pending = Pending::MeshQuery { source: source.clone(), generation, peer_id: peer_id.clone(), deadline };
         if !self.send::<MeshQuery>(&dest, params, pending) {
@@ -5082,6 +5244,26 @@ impl Core {
             return;
         }
         self.flush(&dest);
+    }
+
+    /// Why a clone query to `dest` is refused here, if it is: the destination does not announce
+    /// `meshClone`, or a `cloneChunk` carries more than [`hird_protocol::CLONE_CHUNK_MAX`] bytes.
+    fn clone_query_refused(&self, dest: &TargetId, query: &hird_protocol::MeshQuery) -> Option<ErrorObject> {
+        use hird_protocol::MeshQuery as Q;
+        if !matches!(query, Q::CloneCheck(_) | Q::CloneStart(_) | Q::CloneChunk(_) | Q::CloneStatus(_)) {
+            return None;
+        }
+        if let Q::CloneChunk(c) = query
+            && c.data.len() > hird_protocol::CLONE_CHUNK_MAX.div_ceil(3) * 4
+        {
+            return Some(err(ErrorCode::InvalidParams, format!("a bundle chunk carries at most {} bytes", hird_protocol::CLONE_CHUNK_MAX)));
+        }
+        let conn = self.targets.get(dest).and_then(|t| t.conn.as_ref())?;
+        if conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::MeshClone)) {
+            return None;
+        }
+        let name = self.targets.get(dest).map_or(dest.as_str(), |t| t.def.name.as_str());
+        Some(err(ErrorCode::CapabilityMissing, format!("{name}'s hirdd cannot clone a project for a worker; update it first.")))
     }
 
     fn mesh_no_answer(&self, dest: &TargetId) -> ErrorObject {
@@ -5170,8 +5352,9 @@ impl Core {
         });
     }
 
-    /// An agent's `findThreads` or `listTargets`: read the cached index off the core thread.
-    fn mesh_index_query(&mut self, source: &TargetId, generation: u64, peer_id: RpcId, query: hird_protocol::MeshQuery) {
+    /// An agent's `findThreads`, `listTargets` or `projectThreads`: read the cached index off
+    /// the core thread.
+    fn mesh_index_query(&mut self, source: &TargetId, generation: u64, peer_id: RpcId, caller: hird_protocol::Address, query: hird_protocol::MeshQuery) {
         let targets: Vec<(TargetId, Option<TargetName>, bool)> = self
             .settings
             .targets
@@ -5180,7 +5363,8 @@ impl Core {
             .collect();
         let source = source.clone();
         // A search uses the in-memory index and loads only the page's summaries; a target listing
-        // aggregates state counts in SQLite without decoding summaries.
+        // aggregates state counts in SQLite without decoding summaries; a project listing decodes
+        // only that project's rows.
         let now = Instant::now();
         let find_req = match &query {
             hird_protocol::MeshQuery::FindThreads(q) => {
@@ -5195,17 +5379,34 @@ impl Core {
             let mut unanswered = Vec::new();
             let mut states = Vec::new();
             let mut search_targets = Vec::new();
+            // Every target's registrations, for anything about a project (cross-machine-projects).
+            let wants_projects = match &query {
+                hird_protocol::MeshQuery::FindThreads(q) => q.project.is_some(),
+                hird_protocol::MeshQuery::ListTargets(q) => q.project.is_some(),
+                hird_protocol::MeshQuery::ProjectThreads(_) => true,
+                _ => false,
+            };
+            let mut fleet = Vec::new();
             for (t, name, reachable) in &targets {
+                if wants_projects {
+                    fleet.push(crate::mesh::TargetProjects {
+                        target: t.clone(),
+                        name: name.clone().unwrap_or_else(|| TargetName::new(t.as_str())),
+                        reachable: *reachable,
+                        projects: s.cache.projects(t).unwrap_or_default(),
+                    });
+                }
                 if matches!(&query, hird_protocol::MeshQuery::FindThreads(q) if q.only_target.as_ref().is_some_and(|only| only != t)) {
                     continue;
                 }
-                if matches!(query, hird_protocol::MeshQuery::FindThreads(_)) {
-                    if !reachable {
-                        unanswered.push(t.clone());
+                match &query {
+                    hird_protocol::MeshQuery::FindThreads(_) => {
+                        if !reachable {
+                            unanswered.push(t.clone());
+                        }
+                        search_targets.push(t.clone());
                     }
-                    search_targets.push(t.clone());
-                } else {
-                    match s.cache.thread_state_counts(t) {
+                    hird_protocol::MeshQuery::ListTargets(_) => match s.cache.thread_state_counts(t) {
                         Ok(counts) => {
                             for (st, n) in counts {
                                 for _ in 0..n {
@@ -5216,13 +5417,68 @@ impl Core {
                         Err(e) => {
                             return Some(CoreEvent::MeshIndexError { source, generation, peer_id, detail: e.to_string() });
                         }
-                    }
+                    },
+                    _ => {}
                 }
                 let providers = s.cache.providers(t).unwrap_or_default();
                 labels.push((t.clone(), crate::mesh::TargetLabels { name: name.clone(), reachable: *reachable, providers }));
             }
+            let label = |t: &TargetId| labels.iter().find(|(id, _)| id == t).map(|(_, l): &(TargetId, crate::mesh::TargetLabels)| l.clone());
+            match &query {
+                hird_protocol::MeshQuery::ListTargets(q) => {
+                    let named: Vec<(TargetId, TargetName, bool)> =
+                        labels.iter().map(|(id, l)| (id.clone(), l.name.clone().unwrap_or_else(|| TargetName::new(id.as_str())), l.reachable)).collect();
+                    let mut reply = crate::mesh::targets_reply(&named, &states);
+                    reply.projects = q.project.as_ref().map(|sel| crate::mesh::project_groups(&fleet, sel));
+                    let outcome = Ok(to_value(&hird_protocol::MeshQueryResult::ListTargets(reply)));
+                    return Some(CoreEvent::MeshIndexAnswer { source, generation, peer_id, outcome });
+                }
+                hird_protocol::MeshQuery::ProjectThreads(q) => {
+                    let groups = crate::mesh::project_groups(&fleet, &q.project);
+                    if groups.len() > 1 {
+                        let names: Vec<String> = groups
+                            .iter()
+                            .take(10)
+                            .map(|g| format!("{} ({})", g.name, g.checkouts.iter().map(|c| c.target_name.as_str()).collect::<Vec<_>>().join(", ")))
+                            .collect();
+                        let e = err(ErrorCode::InvalidParams, format!("Several projects have that name: {}.", names.join("; ")));
+                        return Some(CoreEvent::MeshIndexAnswer { source, generation, peer_id, outcome: Err(e) });
+                    }
+                    let mut threads = Vec::new();
+                    if q.filter.cursor.as_deref().is_none_or(str::is_empty) {
+                        for c in groups.first().map(|g| g.checkouts.as_slice()).unwrap_or_default() {
+                            match s.cache.threads_of_project(&c.target, &c.project_id) {
+                                Ok(rows) => threads.extend(rows.into_iter().map(|r| (c.target.clone(), r))),
+                                Err(e) => return Some(CoreEvent::MeshIndexError { source, generation, peer_id, detail: e.to_string() }),
+                            }
+                        }
+                    }
+                    let cache = &s.cache;
+                    let current = |t: &TargetId, th: &ThreadId| cache.thread_summary(t, th).ok().flatten();
+                    let outcome = crate::mesh::project_threads_page(
+                        &mut s.project_listings, &caller, q, groups.first(), move || threads, &current, &label, chrono::Utc::now(), Instant::now(),
+                    )
+                        .map(|reply| to_value(&hird_protocol::MeshQueryResult::ProjectThreads(reply)))
+                        .map_err(|e| err(ErrorCode::InvalidParams, e.to_string()));
+                    return Some(CoreEvent::MeshIndexAnswer { source, generation, peer_id, outcome });
+                }
+                _ => {}
+            }
+            // `find_thread`'s `project`: only the threads of that project's registrations.
+            let only = match &query {
+                hird_protocol::MeshQuery::FindThreads(q) => q.project.as_deref().map(|name| {
+                    let mut only = HashSet::new();
+                    for (t, project) in crate::mesh::registrations_named(&fleet, name) {
+                        for th in s.cache.thread_ids_of_project(&t, &project).unwrap_or_default() {
+                            only.insert((t.clone(), th));
+                        }
+                    }
+                    only
+                }),
+                _ => None,
+            };
             let (hits, ambiguous, summaries) = if let Some((params, cursor_rows)) = find_req {
-                match s.cache.search_threads(&search_targets, &params, cursor_rows.as_deref()) {
+                match s.cache.search_threads(&search_targets, &params, cursor_rows.as_deref(), only.as_ref()) {
                     Ok(res) => res,
                     Err(e) => {
                         log(format!("cannot search the mesh index: {e}"));
@@ -5253,7 +5509,10 @@ impl Core {
     ) {
         if let hird_protocol::MeshQuery::FindThreads(q) = query {
             let params = crate::mesh::find_params(q);
+            // A `project` filter is answered from the cached index only: a live lookup by id
+            // cannot tell the project of a thread the index does not hold.
             if params.cursor.is_none()
+                && q.project.is_none()
                 && crate::find::looks_like_exact_id(&params.query)
                 && hits.is_empty()
             {
@@ -5292,7 +5551,7 @@ impl Core {
         let targets: Vec<TargetId> = self.targets.keys().cloned().collect();
         let cursor_rows = params.cursor.as_ref().map(|_| self.finder.cursor_rows(&params, Instant::now()));
         self.worker.submit(move |s| {
-            match s.cache.search_threads(&targets, &params, cursor_rows.as_deref()) {
+            match s.cache.search_threads(&targets, &params, cursor_rows.as_deref(), None) {
                 Ok((hits, ambiguous, summaries)) => Some(CoreEvent::FindReady { client, id, params, hits, ambiguous, summaries }),
                 Err(e) => Some(CoreEvent::Reply { client, id, outcome: Err(err(ErrorCode::InternalError, e.to_string())) }),
             }

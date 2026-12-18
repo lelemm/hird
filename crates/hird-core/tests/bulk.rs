@@ -55,7 +55,12 @@ fn shift_click_selects_the_range_from_the_anchor_across_groups_in_display_order(
     let mut s = ListSelection::default();
     s.click(&o, &threads::fix(), Click::Toggle, None);
     s.click(&o, &threads::users(), Click::Range, None);
-    assert_eq!(s.in_order(&o), [threads::fix(), threads::handshake(), threads::users()]);
+    // users-service (api, local) is listed above fix (hird, devbox) since a project's machines
+    // stay together (cross-machine-projects): the range runs up to it.
+    let (from, to) = (o.iter().position(|k| *k == threads::users()).unwrap(), o.iter().position(|k| *k == threads::fix()).unwrap());
+    assert!(from < to);
+    assert_eq!(s.in_order(&o), o[from..=to]);
+    assert_eq!(s.in_order(&o).first(), Some(&threads::users()));
 }
 
 #[test]
@@ -225,4 +230,86 @@ fn the_archive_report_names_failed_and_uncertain_threads_and_is_silent_when_all_
     assert!(r.detail[2].contains("not asked again"));
     let only = archive_report(&[("x".into(), Outcome::Uncertain)]).unwrap();
     assert_eq!(only.text, "Uncertain: x");
+}
+
+/// Grouped by tag, a thread with two tags is listed in two sections. The selection, its ranges
+/// and bulk actions see it once: Ctrl+A and Archive count two threads, not three, and Shift+↓
+/// never sticks between a thread and its second copy.
+#[test]
+fn grouped_by_tag_a_thread_under_two_tags_is_selected_and_archived_once() {
+    let (mut c, _) = common::boot_with_independent_threads();
+    let tag = |id: &str| hird_core::tags::Tag { id: id.into(), name: id.into(), color: "#00ff00".into(), description: String::new() };
+    c.state.tags = vec![tag("a"), tag("b")];
+    let (two, one) = (threads::billing(), threads::fix());
+    c.state.view.entry(two.clone()).or_default().tags = vec!["a".into(), "b".into()];
+    c.state.view.entry(one.clone()).or_default().tags = vec!["b".into()];
+    let mut g = Grouping::default();
+    g.set(hird_core::sidebar::Level::Tag, true);
+    let map = AttentionMap::compute(&c.state);
+    let shown: Vec<ThreadKey> = sections(&c.state, &map, g, Ordering::default(), "", Open::default(), NOW, Zone::UTC)
+        .into_iter().filter(|s| s.id.starts_with(hird_core::sidebar::TAG_GROUP_PREFIX) && s.id != hird_core::sidebar::TAG_GROUP_PREFIX)
+        .flat_map(|s| s.rows.into_iter().map(|r| r.key)).collect();
+    assert_eq!(shown.iter().filter(|k| **k == two).count(), 2, "listed under both of its tags: {shown:?}");
+    let order = hird_core::bulk::listed_once(shown);
+    assert_eq!(order.iter().filter(|k| **k == two).count(), 1);
+    let mut sel = ListSelection::default();
+    sel.select_all(&order);
+    assert_eq!(sel.in_order(&order).len(), order.len());
+    // Even an order with the copy left in gives each thread once.
+    assert_eq!(sel.in_order(&[two.clone(), one.clone(), two.clone()]), [two.clone(), one.clone()]);
+    // Shift+↓ walks to the next thread, never back to the copy.
+    let mut sel = ListSelection::default();
+    sel.click(&order, &order[0], Click::Toggle, None);
+    sel.extend(&order, 1, None);
+    assert_eq!(sel.len(), 2.min(order.len()));
+}
+
+/// Grouped by tag, T is listed in section a = [T, X] and in section b = [Y, T, Z]. A range or a
+/// Shift+↓ from T's row in b runs over b's rows, never from T's first copy in a: Shift+click on
+/// Z selects T and Z only (an Archive must not reach X or Y), and Shift+↓ from T in b goes to Z.
+#[test]
+fn a_range_from_a_threads_second_copy_starts_at_that_row() {
+    let (t, x, y, z) = (threads::billing(), threads::fix(), threads::users(), threads::ci());
+    let rows = [t.clone(), x.clone(), y.clone(), t.clone(), z.clone()];
+    let t_in_b = 3;
+    let mut sel = ListSelection::default();
+    assert!(!sel.click_at(&rows, t_in_b, Click::Toggle, None));
+    sel.click_at(&rows, 4, Click::Range, None);
+    assert_eq!(sel.in_order(&rows), [t.clone(), z.clone()], "not X or Y");
+    // Shift+↓ from T in b: Z.
+    let mut sel = ListSelection::default();
+    sel.click_at(&rows, t_in_b, Click::Toggle, None);
+    sel.extend(&rows, 1, None);
+    assert_eq!(sel.in_order(&rows), [t.clone(), z.clone()]);
+    // Next thread from the row last clicked: the head is T's row in b.
+    let mut sel = ListSelection::default();
+    sel.click_at(&rows, t_in_b, Click::Plain, None);
+    assert_eq!(sel.head_row(&rows, &t), Some(t_in_b));
+    // A range across the two sections, from X (in a) to T's row in b: X, Y and T, each once.
+    let mut sel = ListSelection::default();
+    sel.click_at(&rows, 1, Click::Toggle, None);
+    sel.click_at(&rows, t_in_b, Click::Range, None);
+    assert_eq!(sel.in_order(&rows), [t, x, y], "in the order shown, each once");
+}
+
+/// The order is rebuilt between a click and a Shift+↓ (a new thread at the top): the anchor
+/// follows its row (section and thread), so the range still runs from T's row in b — never
+/// from the row that is now at its old index.
+#[test]
+fn a_rebuilt_order_keeps_the_anchor_on_its_row() {
+    let (t, x, y, z, new) = (threads::billing(), threads::fix(), threads::users(), threads::ci(), threads::notes());
+    let old = [t.clone(), x.clone(), y.clone(), t.clone(), z.clone()];
+    let old_sections = ["a", "a", "b", "b", "b"];
+    let mut sel = ListSelection::default();
+    sel.click_at(&old, 3, Click::Toggle, None);
+    // A thread arrives at the top of a.
+    let rows = [new.clone(), t.clone(), x.clone(), y.clone(), t.clone(), z.clone()];
+    let sections = ["a", "a", "a", "b", "b", "b"];
+    sel.rows_moved(|i| {
+        let (s, k) = (old_sections.get(i)?, old.get(i)?);
+        (0..rows.len()).find(|&j| sections[j] == *s && rows[j] == *k)
+    });
+    sel.retain_listed(&rows);
+    sel.extend(&rows, 1, None);
+    assert_eq!(sel.in_order(&rows), [t, z], "not X: the anchor stayed on T's row in b");
 }

@@ -37,6 +37,7 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("project-icons-strip@2x", "project-icons-strip-2x"),
     ("project-icons-settings@2x", "project-icons-settings-2x"),
     ("project-icons-settings-narrow@2x", "project-icons-settings-narrow-2x"),
+    ("orchestrate-draft", "orchestrate-draft"),
     ("script-group", "script-group"),
     ("todo-list", "todo-list"),
     ("todo-list-full", "todo-list-full"),
@@ -64,7 +65,15 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("target-browser-tab", "target-browser-tab"),
     ("target-browser-agent", "target-browser-agent"),
     ("target-browser-settings", "target-browser-settings"),
+    ("tags-grouped", "tags-grouped"),
+    ("tags-rows", "tags-rows"),
+    ("tags-dialog", "tags-dialog"),
+    ("tags-dialog-filter", "tags-dialog-filter"),
+    ("tags-settings", "tags-settings"),
     ("browser-permission", "browser-permission"),
+    ("clone-permission", "clone-permission"),
+    ("clone-card", "clone-card"),
+    ("clone-projects-folder", "clone-projects-folder"),
     ("wake-active", "wake-active"),
     ("wake-ended", "wake-ended"),
     ("wake-divider", "wake-divider"),
@@ -251,6 +260,10 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("13", "settings-targets"),
     ("13d", "settings-wsl-add"),
     ("13d@menu", "settings-wsl-distros"),
+    ("13td", "settings-target-defaults"),
+    ("13tc", "settings-target-defaults-confirm"),
+    ("13ts", "settings-target-defaults-saved"),
+    ("13tn", "target-defaults-new-thread"),
     ("13d@hover", "settings-wsl-refresh-hover"),
     ("13h", "settings-navigation-hover"),
     ("13f", "settings-action-focus"),
@@ -297,6 +310,11 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("34s", "settings-wsl-off"),
     ("35", "sidebar-strip"),
     ("36", "sidebar-wide"),
+    // cross-machine-projects: one repository on several machines is one project.
+    ("projects-machines", "sidebar-project-machine"),
+    ("projects-machines-worktrees", "sidebar-project-machine-worktree"),
+    ("projects-strip", "sidebar-strip-projects"),
+    ("projects-draft", "new-thread-machine"),
     ("36@usage-actions", "expanded-usage-actions"),
     ("discovery-baseline", "sidebar"),
     ("discovery-baseline@folders", "sidebar"),
@@ -1304,6 +1322,27 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         app.browsers.fit_window(&key, true, crate::preview_controller::ViewFocus::Pane);
         return;
     }
+    if id.starts_with("tags-") {
+        // Thread tags: one list for the hub, put on a few fleet threads.
+        setup(app, "03");
+        tags_fixture(app);
+        match id {
+            "tags-grouped" => app.ui.grouping.set(hird_core::sidebar::Level::Tag, true),
+            "tags-dialog" => app.ui.tags = hird_core::tags::TagsDialog::new(&app.client.state, &[threads::billing()]),
+            "tags-dialog-filter" => {
+                app.ui.tags = hird_core::tags::TagsDialog::new(&app.client.state, &[threads::billing()]).map(|mut d| {
+                    d.query = "re".into();
+                    d
+                });
+            }
+            "tags-settings" => {
+                app.ui.settings = true;
+                app.ui.settings_page = Page::Tags;
+            }
+            _ => {}
+        }
+        return;
+    }
     if matches!(id, "target-browser-tab" | "target-browser-settings") {
         setup(app, "03");
         target_browser_fixture(app, id == "target-browser-settings", "http://localhost:3000/customers");
@@ -1324,6 +1363,39 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
             if let Some(h) = &app.demo { h.drain(); }
             app.pump_demo();
         }
+        return;
+    }
+    if id == "clone-permission" || id == "clone-card" {
+        // cross-machine-projects: the permission prompt asks to clone hird onto gpu-box (no
+        // projects folder there yet), and a clone onto devbox is being sent.
+        setup(app, "03");
+        if let Some(h) = app.demo.clone() {
+            h.play(Scene::CloneOntoMachine);
+            h.drain();
+        }
+        app.pump_demo();
+        app.open(&threads::orchestrator(), None);
+        app.ui.scroll_to = Some(if id == "clone-card" { "c3" } else { "request:r-clone" }.into());
+        app.ui.scroll_end = false;
+        return;
+    }
+    if id == "clone-projects-folder" {
+        // Settings → Targets: each connected target's projects folder.
+        setup(app, "03");
+        app.ui.settings = true;
+        app.ui.settings_page = Page::Targets;
+        for t in &mut app.client.state.targets {
+            let d = t.entry.state.daemon.get_or_insert_with(|| hird_protocol::attach::DaemonSummary {
+                build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false,
+                file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: true,
+                target_browser: false, target_browser_suggest: false, worktree_base: true, schedules: false,
+                schedule_forge_events: false, remote_desktop: false, project_clone: true, projects_folder: true,
+                terminal_unavailable_reason: None,
+            });
+            d.projects_folder = true;
+        }
+        app.client.state.projects_folders.insert("devbox".into(), Some("~/src".into()));
+        app.client.state.projects_folders.insert("local".into(), None);
         return;
     }
     if id == "browser-permission" {
@@ -1351,7 +1423,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
                 file_view: false, file_bytes: false,
                 terminal: false,
                 budget_time_limit: false,
-                project_clone: false,
+                project_clone: false, projects_folder: false,
                 worktrees: false, target_browser: false, target_browser_suggest: false,
                 worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
@@ -1771,7 +1843,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
             if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == local) {
                 let d = t.entry.state.daemon.get_or_insert_with(|| hird_protocol::attach::DaemonSummary {
                     build: "demo".into(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false,
-                    file_bytes: false, terminal: false, budget_time_limit: false, project_clone: false, worktrees: true, target_browser: false, target_browser_suggest: false, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, terminal_unavailable_reason: None,
+                    file_bytes: false, terminal: false, budget_time_limit: false, project_clone: false, projects_folder: false, worktrees: true, target_browser: false, target_browser_suggest: false, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, terminal_unavailable_reason: None,
                 });
                 d.worktrees = true;
                 d.worktree_base = true;
@@ -2065,6 +2137,13 @@ fn setup_scene(app: &mut HirdApp, id: &str) {
         } else {
             crate::updates_ui::Session::default()
         });
+        return;
+    }
+    if id == "orchestrate-draft" {
+        // Orchestrate these agents… chosen from the selection's menu (story 70): the new-thread
+        // draft with its brief naming the three selected threads.
+        app.open(&threads::fix(), None);
+        app.apply(vec![crate::app::Action::Orchestrate(vec![threads::ci(), threads::fix(), threads::notes()])]);
         return;
     }
     if matches!(id, "conversation-search" | "conversation-search-partial") {
@@ -2655,6 +2734,34 @@ git diff --check
             };
             crate::ux_side::set_forced(forced.into_iter().map(|(anchor, interaction)| (anchor.into(), interaction)).collect());
         }
+        "13tn" => {
+            // A new thread on a target whose default is Full access: its mode control shows it.
+            app.pump_demo();
+            let target = hird_protocol::TargetId::new("devbox");
+            app.client.set_target_default_tier(&target, hird_protocol::attach::TargetDefaultTier::FullAccess);
+            app.pump_demo();
+            app.client.new_thread(target, Some("/home/dev/api".into()));
+            if let Some(d) = app.client.state.new_threads.last_mut() {
+                d.draft.text = "Clean up the build cache and rerun the suite.".into();
+            }
+            app.ui.focus_composer = false;
+        }
+        "13td" | "13tc" | "13ts" => {
+            // A target's default tier (target-default-tier): the plate, its Full access
+            // confirmation, and the row once saved.
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Targets;
+            app.pump_demo();
+            let target = hird_protocol::TargetId::new("devbox");
+            if id == "13ts" {
+                app.client.set_target_default_tier(&target, hird_protocol::attach::TargetDefaultTier::FullAccess);
+                app.pump_demo();
+            } else if let Some(mut plate) = hird_core::target_defaults::Plate::open(&app.client.state, &target) {
+                plate.key = "fullAccess";
+                plate.confirming = id == "13tc";
+                app.ui.set.target_defaults = Some(plate);
+            }
+        }
         "14" | "22" | "22k" | "15" => {
             app.ui.settings = true;
             app.ui.settings_page = Page::Targets;
@@ -2872,6 +2979,30 @@ git diff --check
                 "111" => app.ui.limits_tip_force = Some("claude:demo0001".into()),
                 "112" => app.ui.sidebar.collapsed = true,
                 _ => {}
+            }
+        }
+        "projects-machines" | "projects-machines-worktrees" | "projects-strip" | "projects-draft" => {
+            // api is checked out on local and devbox: unpinned, the orchestrator lists it on
+            // local beside CI integration on devbox, under one project heading.
+            app.client.state.view.entry(threads::orchestrator()).or_default().pinned = false;
+            app.client.state.view.entry(threads::users()).or_default().unseen = true;
+            app.open(&threads::ci(), None);
+            app.ui.sidebar.width = 380.0;
+            if id == "projects-machines-worktrees" {
+                app.ui.grouping.worktree = true;
+            }
+            if id == "projects-strip" {
+                app.ui.sidebar.collapsed = true;
+            }
+            if id == "projects-draft" {
+                let local = hird_protocol::TargetId::new("local");
+                let api = app.client.state.projects.iter().find(|p| p.target == local && p.name == "api").map(|p| p.id.clone());
+                if let Some(api) = api {
+                    let d = app.client.new_thread(local, None);
+                    app.client.set_draft_project(d, &api);
+                    app.ui.menu = Some(Menu::DraftMachine);
+                }
+                app.pump_demo();
             }
         }
         "36" => {
@@ -3793,7 +3924,7 @@ pub(crate) fn pane(app: &mut HirdApp, scene: &str) {
             file_view: true, file_bytes: true,
             terminal: false,
             budget_time_limit: false,
-            project_clone: false,
+            project_clone: false, projects_folder: false,
             worktrees: false, target_browser: false, target_browser_suggest: false,
             worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
@@ -3922,7 +4053,7 @@ pub(crate) fn terminal(app: &mut HirdApp, scene: &str) {
             file_view: true, file_bytes: true,
             terminal: true,
             budget_time_limit: false,
-            project_clone: false,
+            project_clone: false, projects_folder: false,
             worktrees: false, target_browser: false, target_browser_suggest: false,
             worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
@@ -4118,6 +4249,29 @@ fn proposal_fixture(app: &mut HirdApp) {
 /// The browser on the target (P638) against the demo hub: the open thread uses the paired "Work"
 /// profile of Edge on its machine and has one tab there, cast with the demo page; or Settings →
 /// Browsers for that machine.
+fn tags_fixture(app: &mut HirdApp) {
+    use hird_core::tags::Tag;
+    let tag = |id: &str, name: &str, color: &str, description: &str| Tag {
+        id: id.into(), name: name.into(), color: color.into(), description: description.into(),
+    };
+    app.client.state.tags = vec![
+        tag("review", "Review", "#3e63dd", "Ready for me to read the diff"),
+        tag("blocked", "Blocked", "#e5484d", "Waiting on someone or something outside the thread"),
+        tag("later", "Later", "#ffc53d", "Not now; come back this week"),
+        tag("infra", "Infra", "#12a594", "Builds, CI and machines"),
+    ];
+    let put = |app: &mut HirdApp, key: hird_core::ThreadKey, tags: &[&str]| {
+        app.client.state.view.entry(key).or_default().tags = tags.iter().map(|t| (*t).to_owned()).collect();
+    };
+    put(app, threads::billing(), &["review", "later"]);
+    put(app, threads::users(), &["review"]);
+    put(app, threads::ci(), &["infra", "blocked"]);
+    put(app, threads::index(), &["infra"]);
+    put(app, threads::parser(), &["later"]);
+    put(app, threads::fix(), &["review", "blocked"]);
+    put(app, threads::notes(), &["later"]);
+}
+
 fn target_browser_fixture(app: &mut HirdApp, settings: bool, url: &str) {
     let key = app.client.state.selected_thread().expect("a thread").clone();
     if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target) {

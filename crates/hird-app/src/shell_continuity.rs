@@ -2375,6 +2375,9 @@ fn shell_settings_selectors_apply_a_different_model_effort_and_mode() {
     let id = app.client.state.new_threads.last().unwrap().id;
     let before = app.ui.applied.len();
     click(&ctx, &mut app, hit(&ctx, "composer.controls.model").center(), PointerButton::Primary);
+    // Another harness's models are in its submenu: hovering its row opens it.
+    frame(&ctx, &mut app, vec![Event::PointerMoved(hit(&ctx, "menu.item.composer.model.claude").center())]);
+    settle(&ctx, &mut app);
     click(&ctx, &mut app, hit(&ctx, "menu.item.model:[claude,haiku-5]").center(), PointerButton::Primary);
     assert!(since(&app, before).iter().any(|a| matches!(a, Action::DraftModel(draft, instance, model)
         if *draft == id && instance.as_str() == "claude" && model.as_str() == "haiku-5")));
@@ -2993,10 +2996,10 @@ fn shell_mark_all_read_top_bar_and_header_context_menu() {
     assert!(!app.client.state.is_unseen(&fix), "group header cleared its own unread thread");
     assert!(app.client.state.is_unseen(&notes), "other group stays unread");
 
-    // Re-mark `fix`, then right-click its machine header to clear the whole machine.
+    // Re-mark `fix`, then right-click its project heading to clear the whole project.
     app.client.state.view.entry(fix.clone()).or_default().unseen = true;
     settle(&ctx, &mut app);
-    let machine_id = hird_core::sidebar::machine_fold_key(&fix.target);
+    let machine_id = hird_core::sidebar::project_fold_key(&app.client.state.project_of(&fix).unwrap().key());
     click(&ctx, &mut app, hit(&ctx, &format!("sidebar.group.{machine_id}")).center(), PointerButton::Secondary);
     click(&ctx, &mut app, hit(&ctx, "menu.item.section.markAllRead").center(), PointerButton::Primary);
     settle(&ctx, &mut app);

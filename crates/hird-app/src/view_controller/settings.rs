@@ -25,6 +25,7 @@ mod hubs;
 mod targets;
 pub(super) mod projects;
 mod browsers;
+mod tags;
 
 const REPOSITORY: &str = "https://github.com/lelemm/hird";
 
@@ -233,6 +234,7 @@ pub(super) fn view(app: &HirdApp, target: Option<&TargetId>) -> Value {
         Page::Projects => projects::view(app),
         Page::Providers => providers(app, target),
         Page::Skills => crate::catalog_settings::settings_view(app),
+        Page::Tags => tags::view(app),
         Page::Appearance if app.ui.platform != hird_core::input::Platform::Android => appearance_surface::view(app),
         Page::Appearance => appearance(app),
         Page::Window => window(app),
@@ -543,10 +545,44 @@ fn targets(app: &HirdApp) -> Value {
     if app.host_windows {
         sections.push(wsl(app, v.wsl));
     }
+    target_defaults(app, &mut sections);
     json!({
         "sections": sections, "actions": header,
         "closeAllowed": app.ui.set.ssh.is_none() && app.ui.set.revoke.is_none()
     })
+}
+
+/// Defaults… (target-default-tier) on Android's Targets page: on every target row whose hub keeps
+/// a default tier, before Remove; the row's line begins *Starts in Full access*; the open panel
+/// follows its row's section.
+fn target_defaults(app: &HirdApp, sections: &mut Vec<Value>) {
+    let state = &app.client.state;
+    let mut panel_after = None;
+    for (index, section) in sections.iter_mut().enumerate() {
+        let Some(rows) = section["rows"].as_array_mut() else { continue };
+        for row in rows.iter_mut() {
+            let target = row["actions"].as_array().and_then(|a| a.iter().find_map(|a| a["values"]["target"].as_str().map(TargetId::from)));
+            let Some(target) = target.filter(|_| row["layout"].is_null()) else { continue };
+            let Some(tier) = hird_core::target_defaults::current(state, &target) else { continue };
+            let item = args(action("target.defaults", hird_core::target_defaults::MENU_ITEM, true), json!({ "target": target }));
+            if let Some(actions) = row["actions"].as_array_mut() {
+                let at = actions.iter().position(|a| a["id"] == "target.remove").unwrap_or(actions.len());
+                actions.insert(at, item);
+            }
+            if let Some(starts) = hird_core::target_defaults::status(&tier) {
+                row["detail"] = json!(match row["detail"].as_str().filter(|d| !d.is_empty()) {
+                    Some(d) => format!("{starts} · {d}"),
+                    None => starts,
+                });
+            }
+            if app.ui.set.target_defaults.as_ref().is_some_and(|p| p.target == target) {
+                panel_after = Some((index, row["label"].as_str().unwrap_or_default().to_owned()));
+            }
+        }
+    }
+    if let (Some((index, name)), Some(plate)) = (panel_after, &app.ui.set.target_defaults) {
+        sections.insert(index + 1, targets::defaults(app, plate, &name));
+    }
 }
 
 fn wsl(app: &HirdApp, targets: Vec<model::WslRow>) -> Value {
@@ -1834,6 +1870,9 @@ pub(super) fn command(
     if id.starts_with("catalog.") {
         return crate::catalog_settings::settings_command(app, id, values);
     }
+    if id.starts_with("tags.") {
+        return tags::command(app, id, values);
+    }
     let action = match id {
         "first.start" if first_run::first_run(&app.client.state).can_start => Action::StartFirstThread,
         "first.wsl" if app.host_windows => {
@@ -1889,6 +1928,39 @@ pub(super) fn command(
         "wsl.open" if app.host_windows && app.client.state.wsl_on => {
             app.ui.set.wsl_add_open = true;
             Action::LoadDistros
+        }
+        "target.defaults" => {
+            let target = target_id(app, values)?;
+            app.ui.set.target_defaults = Some(hird_core::target_defaults::Plate::open(&app.client.state, &target)
+                .ok_or("This hub cannot keep a target's default mode; update it first.")?);
+            return Ok(());
+        }
+        "targetDefaults.set" => {
+            let plate = app.ui.set.target_defaults.as_mut().ok_or("The defaults panel has closed.")?;
+            let key = values["tier"].as_str().or(values["value"].as_str()).unwrap_or_default();
+            plate.key = hird_core::target_defaults::option(key).ok_or("Choose a tier.")?.key;
+            plate.error = None;
+            return Ok(());
+        }
+        "targetDefaults.save" => {
+            // The client asks for Full access in its own confirmation before sending this.
+            let plate = app.ui.set.target_defaults.clone().ok_or("The defaults panel has closed.")?;
+            // The confirmation the client showed was for the tier the panel showed; a different
+            // one in the submitted values is refused rather than saved unconfirmed.
+            if values["tier"].as_str().is_some_and(|k| k != plate.key) {
+                return Err("The choice changed. Review it and save again.".into());
+            }
+            if let Some(reason) = plate.save_blocked(&app.client.state) { return Err(reason.into()); }
+            let option = hird_core::target_defaults::option(plate.key).ok_or("Choose a tier.")?;
+            if !app.client.set_target_default_tier(&plate.target, option.tier) {
+                return Err("This hub cannot keep a target's default mode; update it first.".into());
+            }
+            app.ui.set.target_defaults = None;
+            return Ok(());
+        }
+        "targetDefaults.cancel" => {
+            app.ui.set.target_defaults = None;
+            return Ok(());
         }
         "wsl.close" => {
             app.ui.set.wsl_add_open = false;
@@ -2909,6 +2981,44 @@ mod tests {
         let rows = call_schedule_rows(&hub);
         assert_eq!(rows[0]["fields"][0]["enabled"], false);
         assert_eq!(rows[2]["actions"][1]["enabled"], false);
+    }
+
+    #[test]
+    fn target_defaults_panel_confirms_full_access_once_and_saves_it_on_the_hub() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.ui.platform = hird_core::input::Platform::Android;
+        app.ui.settings = true;
+        app.ui.settings_page = Page::Targets;
+        for _ in 0..6 { app.pump_demo(); }
+        let run = |app: &mut HirdApp, id: &str, values: Value| command(app, &mut None, "settings.action", &json!({ "id": id, "values": values }));
+        let target = app.client.state.targets.iter().find(|t| t.entry.default_tier.is_some()).unwrap().entry.id.clone();
+        let rows = |app: &HirdApp| super::targets(app)["sections"].as_array().unwrap().iter()
+            .flat_map(|s| s["rows"].as_array().cloned().unwrap_or_default()).collect::<Vec<_>>();
+        let row = rows(&app).into_iter().find(|r| r["actions"].as_array().is_some_and(|a| a.iter().any(|a| a["id"] == "target.defaults" && a["values"]["target"] == json!(target)))).expect("a Defaults… action on the row");
+        assert!(!row["detail"].as_str().unwrap_or_default().contains("Starts in"));
+
+        run(&mut app, "target.defaults", json!({ "target": target })).unwrap();
+        let panel = |app: &HirdApp| super::targets(app)["sections"].as_array().unwrap().iter().find(|s| s["id"] == "targetDefaults").cloned().expect("the panel");
+        let field = &panel(&app)["rows"][0]["fields"][0];
+        assert_eq!((field["type"].as_str(), field["value"].as_str()), (Some("radio"), Some("harnessDefault")));
+        let options: Vec<_> = field["options"].as_array().unwrap().iter().map(|o| o["label"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(options, ["Harness default", "Read only", "Ask", "Auto", "Full access"]);
+        assert!(panel(&app)["rows"][0]["actions"][0]["confirm"].is_null(), "no confirmation for the harness default");
+
+        run(&mut app, "targetDefaults.set", json!({ "tier": "fullAccess" })).unwrap();
+        let save = panel(&app)["rows"][0]["actions"][0].clone();
+        assert_eq!(save["confirm"]["ok"], "Use Full access", "Android asks once before sending it");
+        // A submit whose choice differs from the confirmed one is refused, not saved unconfirmed.
+        assert!(run(&mut app, "targetDefaults.save", json!({ "tier": "auto" })).is_err());
+        run(&mut app, "targetDefaults.save", json!({ "tier": "fullAccess" })).unwrap();
+        assert!(app.ui.set.target_defaults.is_none());
+        let sent: Vec<_> = app.demo.as_ref().unwrap().requests().into_iter().filter(|(_, m, _)| m == "hub/targets/update").collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].2["defaultTier"], "fullAccess");
+        for _ in 0..6 { app.pump_demo(); }
+        let row = rows(&app).into_iter().find(|r| r["actions"].as_array().is_some_and(|a| a.iter().any(|a| a["values"]["target"] == json!(target)))).unwrap();
+        assert!(row["detail"].as_str().unwrap().starts_with("Starts in Full access"));
     }
 
     #[test]

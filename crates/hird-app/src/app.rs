@@ -51,6 +51,8 @@ pub(crate) enum Menu {
     /// project's also has Create project… and Dismiss all.
     Header(String),
     Project,
+    /// The new-thread sentence's machine menu (cross-machine-projects).
+    DraftMachine,
     DraftWorktree,
     Model,
     Effort,
@@ -201,6 +203,14 @@ pub(crate) struct UiState {
     pub paste_pending: bool,
     /// The Archive confirmation (D111).
     pub archive: Option<hird_core::thread_menu::ArchiveDialog>,
+    /// The Tags dialog of one thread or a selection.
+    pub tags: Option<hird_core::tags::TagsDialog>,
+    /// Settings → Tags: the tag being written, if any.
+    pub tag_draft: Option<hird_core::tags::TagDraft>,
+    /// Settings → Tags: the tag whose Delete asks for a second click.
+    pub tag_delete: Option<String>,
+    /// Settings → Tags: the fuzzy filter over the list.
+    pub tag_filter: String,
     /// **Update now**'s confirmation, while turns would be interrupted.
     pub update_now: Option<hird_core::components::UpdateNowDialog>,
     /// The bulk Archive confirmation (D138).
@@ -218,6 +228,9 @@ pub(crate) struct UiState {
     pub list_sel: hird_core::bulk::ListSelection,
     /// Every listed sidebar row in display order, as last drawn.
     pub list_order: Vec<ThreadKey>,
+    /// The section of each row of `list_order` (grouped by tag, a thread is listed under each
+    /// of its tags: the section tells which of its rows was clicked).
+    pub list_order_sections: Vec<String>,
     /// The sidebar rows drawn last frame and where (tests find rows by it).
     pub list_rows: Vec<(ThreadKey, egui::Rect)>,
     /// A header's menu was drawn this frame (a header can be drawn twice: in place and sticky).
@@ -310,6 +323,12 @@ pub(crate) struct UiState {
     /// The last Android draft edit acknowledged for a hosted request.
     pub inbox_edit_revision: Option<(TargetId, RequestId, u64)>,
     pub budgets: HashMap<(ThreadKey, RequestId), BudgetFields>,
+    /// What the user chose about a clone in each open permission prompt (cross-machine-projects).
+    pub clone_choices: HashMap<(ThreadKey, RequestId), hird_core::permission::CloneChoice>,
+    /// The permission prompt whose projects folder the open folder picker is for.
+    pub picker_for_prompt: Option<(ThreadKey, RequestId)>,
+    /// Settings → Targets › Projects folder: the target, the folder as typed.
+    pub projects_folder_edit: Option<(TargetId, String)>,
     pub focus_search: bool,
     pub sidebar_drawer: Option<crate::sidebar::Drawer>,
     /// The preceding shell pass presented the inline sidebar.
@@ -464,6 +483,10 @@ impl UiState {
             os_pastes: std::collections::VecDeque::new(),
             paste_pending: false,
             archive: None,
+            tags: None,
+            tag_draft: None,
+            tag_delete: None,
+            tag_filter: String::new(),
             update_now: None,
             bulk_archive: None,
             move_dialog: None,
@@ -472,6 +495,7 @@ impl UiState {
             list_heads: Vec::new(),
             list_sel: hird_core::bulk::ListSelection::default(),
             list_order: Vec::new(),
+            list_order_sections: Vec::new(),
             list_rows: Vec::new(),
             header_menu_drawn: false,
             list_focus: false,
@@ -522,6 +546,9 @@ impl UiState {
             updates: None,
             inbox_edit_revision: None,
             budgets: HashMap::new(),
+            clone_choices: HashMap::new(),
+            picker_for_prompt: None,
+            projects_folder_edit: None,
             focus_search: false,
             sidebar_drawer: None,
             sidebar_was_inline: false,
@@ -962,6 +989,10 @@ pub(crate) enum Action {
     ConfirmFamilyArchive,
     /// Ask before archiving (D111).
     OpenArchive(ThreadKey),
+    /// Open the Tags dialog for these threads.
+    OpenTags(Vec<ThreadKey>),
+    /// Save the open Tags dialog.
+    SaveTags,
     /// Ask before deleting (D110).
     OpenDelete(ThreadKey),
     /// Delete; `true`: the harness's session too.
@@ -977,6 +1008,8 @@ pub(crate) enum Action {
     /// Clone the repository of the open Create project dialog (it stays open while it runs).
     CloneProject,
     DraftProject(u64, String),
+    /// Move a draft to its project's registration on that machine.
+    DraftMachine(u64, hird_protocol::TargetId),
     DraftWorktree(u64, String),
     /// Open the New worktree dialog for a draft's project (P609).
     NewWorktree(u64),
@@ -992,6 +1025,8 @@ pub(crate) enum Action {
     BulkArchive(Vec<ThreadKey>),
     /// Open the Mute dialog once for several threads (D138).
     OpenBulkMute(Vec<ThreadKey>),
+    /// A new thread to orchestrate these (docs/10-agent-mesh.md#orchestrating-existing-threads).
+    Orchestrate(Vec<ThreadKey>),
     /// Mute several threads until a moment (`None`: no end), in one `hub/view/setMany`.
     MuteMany(Vec<ThreadKey>, Option<i64>),
     /// Unmute several threads, in one `hub/view/setMany`.
@@ -1021,6 +1056,11 @@ pub(crate) enum Action {
     ConfirmModeTree,
     CancelMode,
     SetAgents(ThreadKey, AgentsPolicy),
+    /// Browse… for the projects folder a permission prompt asks for (cross-machine-projects):
+    /// the prompt's thread and request, the machine, and the folder typed so far.
+    PickCloneFolder(ThreadKey, RequestId, TargetId, String),
+    /// **Cancel** on a `meshClone` item: its thread and clone id.
+    CancelClone(ThreadKey, String),
     DraftModel(u64, InstanceId, hird_protocol::ModelId),
     DraftEffort(u64, hird_protocol::EffortId),
     /// Fast mode on or off for a new-thread draft (D125).
@@ -1713,6 +1753,7 @@ pub(crate) enum Modal {
     Fork,
     Delete,
     Archive,
+    Tags,
     BulkArchive,
     FamilyArchive,
     Move,
@@ -1755,12 +1796,13 @@ impl HirdApp {
 }
 
 impl Modal {
-    pub(crate) const ALL: [Self; 25] = [
+    pub(crate) const ALL: [Self; 26] = [
         Self::UltrafastConsent,
         Self::ModeConfirm,
         Self::Fork,
         Self::Delete,
         Self::Archive,
+        Self::Tags,
         Self::BulkArchive,
         Self::FamilyArchive,
         Self::Move,
@@ -1826,6 +1868,7 @@ impl HirdApp {
             Modal::Fork => shell && ui.fork.as_ref().is_some_and(|d| hird_core::fork::view(state, &d.key, &d.choice).is_some()),
             Modal::Delete => shell && ui.delete.is_some(),
             Modal::Archive => shell && ui.archive.is_some(),
+            Modal::Tags => shell && ui.tags.is_some(),
             Modal::BulkArchive => shell && ui.bulk_archive.is_some(),
             Modal::FamilyArchive => self.client.family_archive_review.is_some() || self.client.family_archive_report.is_some(),
             Modal::Move => shell && ui.move_dialog.is_some(),
@@ -1837,6 +1880,9 @@ impl HirdApp {
                 crate::folder_picker::PickerFor::SettingsEdit => self.surface() == Surface::Settings && ui.settings_page == Page::Projects
                     && crate::settings::projects::editing_folder(self),
                 crate::folder_picker::PickerFor::SettingsFlow => false,
+                crate::folder_picker::PickerFor::PermissionFolder => shell && ui.picker_for_prompt.is_some(),
+                crate::folder_picker::PickerFor::ProjectsFolderSetting => self.surface() == Surface::Settings && ui.settings_page == Page::Targets
+                    && ui.projects_folder_edit.is_some(),
             }),
             Modal::NewWorktree => shell && state.new_worktree.is_some(),
             Modal::CreatePr => state.create_pr.is_some(),
@@ -1866,6 +1912,7 @@ impl HirdApp {
             Modal::Fork => "fork",
             Modal::Delete => "delete",
             Modal::Archive => "archive",
+            Modal::Tags => hird_core::tags::DIALOG_ID,
             Modal::BulkArchive => "bulk-archive",
             Modal::FamilyArchive => if self.client.family_archive_review.is_some() {
                 hird_core::family_archive::REVIEW_DIALOG_ID
@@ -2459,6 +2506,48 @@ impl HirdApp {
         self.new_thread_at(&key.target, project.as_deref(), None, None);
         let hird_core::state::Selection::NewThread(id) = self.client.state.selection else { return };
         if let Some((inst, Some(model))) = instance_model {
+            self.draft_model(id, inst, model);
+        }
+    }
+
+    /// A draft that has not chosen an instance takes the one it shows (the first ready one not
+    /// at its rate limit) — when it is drawn, and before a setting that belongs to that harness
+    /// (effort, mode, speed, Plan) is set — so images, skills, Plan and Send all read the same
+    /// instance and a later limit cannot move the draft's settings to another harness.
+    pub(crate) fn pin_draft_instance(&mut self, id: u64) {
+        self.pin_draft_instance_when(id, false);
+    }
+
+    /// [`Self::pin_draft_instance`] when the draft is drawn: only once the hub knows the draft
+    /// target's rate limits, so a draft drawn just after attaching, or before a target first
+    /// answers, is not pinned to an instance whose limit has not arrived yet.
+    pub(crate) fn pin_shown_draft_instance(&mut self, id: u64) {
+        self.pin_draft_instance_when(id, true);
+    }
+
+    fn pin_draft_instance_when(&mut self, id: u64, drawn: bool) {
+        let now = self.now();
+        let state = &self.client.state;
+        let Some(d) = state.new_threads.iter().find(|d| d.id == id && d.instance.is_none()) else { return };
+        if drawn && !d.target.as_ref().is_some_and(|t| state.rate_limits.known.contains(t)) {
+            return;
+        }
+        let Some(target) = d.target.as_ref().and_then(|t| state.target(t)) else { return };
+        let Some(instance) = hird_core::controls::draft_instance(&target.providers, d, &hird_core::controls::draft_limited(state, d, now)) else { return };
+        if let Some(d) = self.client.state.new_threads.iter_mut().find(|d| d.id == id) {
+            d.instance = Some(instance);
+        }
+    }
+
+    /// Choose a draft's instance and model — not an instance whose account has reached its rate
+    /// limit: the draft keeps its own (the picker lists that instance with the reason). A
+    /// schedule draft may: it runs later.
+    pub(crate) fn draft_model(&mut self, id: u64, inst: InstanceId, model: hird_protocol::ModelId) {
+        let now = self.now();
+        let state = &self.client.state;
+        let limited = state.new_threads.iter().find(|d| d.id == id)
+            .is_some_and(|d| hird_core::controls::draft_limited(state, d, now)(&inst).is_some());
+        if !limited {
             self.client.set_draft_model(id, inst, model);
         }
     }
@@ -2769,7 +2858,7 @@ impl HirdApp {
                 }
                 Action::StartDraft(id) => {
                     let message = self.client.draft(&DraftRef::New(id)).map(|draft| draft.text.clone());
-                    if self.client.start_thread(id) {
+                    if self.client.start_thread_at(id, Some(self.now())) {
                         self.remember_composer_message(message);
                     }
                 }
@@ -2860,6 +2949,17 @@ impl HirdApp {
                     }
                     self.ui.menu = None;
                 }
+                Action::OpenTags(keys) => {
+                    self.ui.tags = hird_core::tags::TagsDialog::new(&self.client.state, &keys);
+                    self.ui.menu = None;
+                }
+                Action::SaveTags => {
+                    if let Some(d) = self.ui.tags.take() {
+                        for (key, tags) in d.changes(&self.client.state) {
+                            self.client.set_thread_tags(&key, tags);
+                        }
+                    }
+                }
                 Action::OpenArchive(k) => {
                     if !self.client.review_family_archive(&k, hird_protocol::ThreadFamilyAction::Archive) {
                         self.ui.archive = hird_core::thread_menu::ArchiveDialog::new(&self.client.state, &k);
@@ -2932,6 +3032,7 @@ impl HirdApp {
                 }
                 Action::CloneProject => self.clone_project(),
                 Action::DraftProject(d, p) => self.client.set_draft_project(d, &p),
+                Action::DraftMachine(d, t) => self.client.set_draft_machine(d, &t),
                 Action::DraftWorktree(d, root) => self.client.set_draft_worktree(d, &root),
                 Action::NewWorktree(d) => {
                     self.ui.menu = None;
@@ -2978,6 +3079,12 @@ impl HirdApp {
                     self.ui.list_sel.clear();
                     self.ui.menu = None;
                 }
+                Action::Orchestrate(keys) => {
+                    self.ui.menu = None;
+                    if self.client.orchestrate(&keys).is_some() {
+                        self.ui.list_sel.clear();
+                    }
+                }
                 Action::OpenMove(keys, dest) => {
                     let mut d = hird_core::moving::MoveDialog::new(&self.client.state, &keys);
                     if let Some(to) = dest
@@ -3000,8 +3107,14 @@ impl HirdApp {
                 Action::Rename(k, t) => self.client.rename(&k, &t),
                 Action::SetModel(k, m) => self.client.set_next_model(&k, m),
                 Action::SetFast(k, on) => self.client.set_fast(&k, on),
-                Action::DraftFast(id, on) => self.client.set_draft_fast(id, on),
+                Action::DraftFast(id, on) => {
+                    self.pin_draft_instance(id);
+                    self.client.set_draft_fast(id, on);
+                }
                 Action::ChooseSpeed(draft, speed) => {
+                    if let DraftRef::New(id) = draft {
+                        self.pin_draft_instance(id);
+                    }
                     if self.composer_speed(&draft).is_some_and(|control| control.options().any(|s| s == speed) && control.current() != speed) {
                         let on = speed == Speed::Fast;
                         match (speed, draft) {
@@ -3024,13 +3137,25 @@ impl HirdApp {
                 Action::SetEffort(k, e) => {
                     self.client.state.next_settings.entry(k).or_default().effort = Some(e);
                 }
-                Action::ChooseMode(t, m) => self.client.choose_mode(t, m),
+                Action::ChooseMode(t, m) => {
+                    if let ModeTarget::Draft(id) = t {
+                        self.pin_draft_instance(id);
+                    }
+                    self.client.choose_mode(t, m);
+                }
                 Action::ConfirmModeTree => self.client.confirm_mode_scope(true),
                 Action::ConfirmMode => self.client.confirm_mode(),
                 Action::CancelMode => self.client.cancel_mode(),
                 Action::SetAgents(k, pol) => self.client.set_agents_policy(&k, pol),
-                Action::DraftModel(id, inst, model) => self.client.set_draft_model(id, inst, model),
+                Action::DraftModel(id, inst, model) => self.draft_model(id, inst, model),
+                Action::PickCloneFolder(k, request, target, start) => {
+                    self.ui.picker_for_prompt = Some((k, request));
+                    crate::folder_picker::ensure_home(self, &target);
+                    crate::folder_picker::open(self, &target, if start.trim().is_empty() { "~" } else { &start }, crate::folder_picker::PickerFor::PermissionFolder);
+                }
+                Action::CancelClone(k, clone) => self.client.cancel_mesh_clone(&k, &clone),
                 Action::DraftEffort(id, e) => {
+                    self.pin_draft_instance(id);
                     if let Some(d) = self.client.state.new_threads.iter_mut().find(|d| d.id == id) {
                         d.effort = Some(e);
                     }
@@ -4078,7 +4203,7 @@ impl HirdApp {
                 ControlRowView::Row(row) => row.fast,
                 ControlRowView::Hidden => None,
             },
-            DraftRef::New(id) => controls::draft_row_of(&self.client.state, *id).and_then(|row| row.fast),
+            DraftRef::New(id) => controls::draft_row_of(&self.client.state, *id, self.now()).and_then(|row| row.fast),
         }
     }
 
@@ -6235,7 +6360,7 @@ pub(crate) mod tests {
                 file_view: false, file_bytes: false,
                 terminal: true,
                 budget_time_limit: false,
-                project_clone: false,
+                project_clone: false, projects_folder: false,
                 worktrees: false, target_browser: false, target_browser_suggest: false,
                 worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
@@ -7949,7 +8074,19 @@ pub(crate) mod tests {
             ctx.enable_accesskit();
             let mut app = demo_app(&ctx);
             reveal_dialog_rows(&mut app);
-            app.apply(vec![Action::Open(threads::fix()), Action::OpenDelete(threads::users())]);
+            app.apply(vec![Action::Open(threads::fix())]);
+            keys(&ctx, &mut app, vec![]);
+            // parser's folder is listed last: scroll its row into the window first.
+            for step in 0..100 {
+                let list = app.ui.list_rect;
+                if app.ui.list_rows.iter().any(|(k, r)| *k == threads::parser() && list.is_some_and(|l| l.shrink(80.0).contains(r.center()))) {
+                    break;
+                }
+                crate::ux_side::request_scroll(&ctx, "sidebar.scroll", step as f32 * 40.0);
+                keys(&ctx, &mut app, vec![]);
+                keys(&ctx, &mut app, vec![]);
+            }
+            app.apply(vec![Action::OpenDelete(threads::users())]);
             keys(&ctx, &mut app, vec![]);
             keys(&ctx, &mut app, vec![]);
             let parser = threads::parser();
@@ -8748,7 +8885,7 @@ pub(crate) mod tests {
         let draft = app.client.state.new_threads[0].id;
         let project = Project {
             id: format!("{}/{name}", key.target), wire_id: name.into(), name: "Move fixture".into(),
-            target: key.target.clone(), folder: target_folder.into(), discovery: None, change_folder_supported: false, folder_missing:None, default_tier: None,
+            target: key.target.clone(), folder: target_folder.into(), discovery: None, change_folder_supported: false, folder_missing:None, default_tier: None, identity: None, created_at: 0,
             repo: Some(RepoLocation { repo: repo.clone(), relative: "services".into(), checkout: Some("main".into()), root: initial.into() }),
         };
         app.client.state.projects.push(project.clone());
@@ -10658,9 +10795,10 @@ pub(crate) mod tests {
         // Right-click one of them: the selection's menu.
         click_row(&ctx, &mut app, &billing, egui::PointerButton::Secondary, Modifiers::NONE);
         assert_eq!(app.ui.menu, Some(Menu::Selection(billing.clone())));
-        // Its first entry, "Archive selected (2)…", opens one confirmation for both. The menu
-        // opened at the click point (the row's centre), its first row under it.
-        let item = app.ui.list_rows.iter().find(|(k, _)| *k == billing).map(|(_, r)| r.center() + egui::vec2(60.0, hird_core::design::menu::PAD + hird_core::design::row::ONE / 2.0)).unwrap();
+        // Its second entry, "Archive selected (2)…" (after "Orchestrate these agents (2)…"),
+        // opens one confirmation for both. The menu opened at the click point (the row's
+        // centre), its first row under it.
+        let item = app.ui.list_rows.iter().find(|(k, _)| *k == billing).map(|(_, r)| r.center() + egui::vec2(60.0, hird_core::design::menu::PAD + hird_core::design::row::ONE * 1.5)).unwrap();
         click_at(&ctx, &mut app, item, egui::PointerButton::Primary, Modifiers::NONE);
         let review = app.client.family_archive_review.as_ref().unwrap().dialog(|_| String::new());
         assert_eq!(review.title, "Cannot archive the selected threads");
@@ -10826,13 +10964,26 @@ pub(crate) mod tests {
             .and_then(|anchor| anchor.hit).unwrap_or_else(|| panic!("{id} has no hit"))
     }
 
+    /// Scrolls the sidebar until `id` is drawn: with a heading per project and per machine
+    /// (cross-machine-projects), later groups sit below a short test window.
+    fn sidebar_reveal(ctx: &egui::Context, app: &mut HirdApp, id: &str) {
+        for step in 0..100 {
+            if crate::anchors::snapshot(ctx).get(id).is_some_and(|a| a.hit.is_some()) {
+                return;
+            }
+            crate::ux_side::request_scroll(ctx, "sidebar.scroll", step as f32 * 40.0);
+            keys(ctx, app, vec![]);
+            keys(ctx, app, vec![]);
+        }
+    }
+
     fn discovery_click(ctx: &egui::Context, app: &mut HirdApp, id: &str, button: egui::PointerButton) {
         click_at(ctx, app, discovery_hit(ctx, id).center(), button, Modifiers::NONE);
         keys(ctx, app, vec![]);
     }
 
     #[test]
-    fn sidebar_project_stays_sticky_below_its_machine() {
+    fn sidebar_machine_stays_sticky_below_its_project() {
         let ctx = egui::Context::default();
         let mut app = discovery_scene(&ctx);
         app.ui.sidebar_discovery.toggle_sessions("g|p:devbox/portal-api");
@@ -10841,7 +10992,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         window_frame(&ctx, &mut app, frame());
-        let heading = "machine:devbox";
+        let heading = "project:devbox/portal-api";
         let find_heading = |app: &HirdApp| app.ui.list_heads.iter()
             .find(|(id, _)| id == heading).unwrap().1.top();
         let project = "sidebar.group.g|p:devbox/portal-api|m:devbox";
@@ -10980,6 +11131,7 @@ pub(crate) mod tests {
         let status = format!("{group}.older.status");
         hub.queue_older_page(Err(ErrorObject::new(ErrorCode::MethodNotFound, "thread/older")));
         assert_eq!(calls(), 0);
+        sidebar_reveal(&ctx, &mut app, &fetch);
         discovery_click(&ctx, &mut app, &fetch, Primary);
         app.pump_demo();
         keys(&ctx, &mut app, vec![]);
@@ -11130,6 +11282,7 @@ pub(crate) mod tests {
         keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
         assert!(app.ui.grouping.show_older);
         assert!(rpc().is_empty(), "revealing the controls does not fetch pages");
+        sidebar_reveal(&ctx, &mut app, &fetch);
         click(&mut app, &fetch);
         assert_eq!(rpc(), vec![("devbox".into(), serde_json::json!({"folder":"/work/data/warehouse"}))]);
         assert_eq!(app.client.state.sidebar_older[&scope].error.as_ref().map(|error| error.reason.as_str()), Some("The session index is temporarily busy."));
@@ -11342,7 +11495,8 @@ pub(crate) mod tests {
         let requests = || hub.requests().into_iter()
             .filter(|(_, method, _)| method == "project/setDiscovery").collect::<Vec<_>>();
         let project = "devbox/p1";
-        let group = "sidebar.group.g|p:devbox/p1|m:devbox";
+        let group_id = hird_core::sidebar::section_of(&app.client.state, app.ui.grouping, &threads::fix()).unwrap();
+        let group = &format!("sidebar.group.{group_id}");
         assert_eq!(app.client.state.project(project).unwrap().discovery, Some(true));
         assert!(requests().is_empty());
         for (index, enabled) in [false, true].into_iter().enumerate() {

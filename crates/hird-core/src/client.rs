@@ -69,6 +69,14 @@ pub mod hub_names {
     pub const VIEW_SET_MANY: &str = "hub/view/setMany";
     /// View preferences changed (another window, or a timed mute the hub cleared).
     pub const VIEW_CHANGED: &str = "hub/view/changed";
+    /// The user's thread tags: one list for the hub (`hird_hub::protocol::names::TAGS_*`).
+    pub const TAGS_GET: &str = "hub/tags/get";
+    /// Add a tag or change one.
+    pub const TAGS_PUT: &str = "hub/tags/put";
+    /// Delete a tag (every thread loses it).
+    pub const TAGS_DELETE: &str = "hub/tags/delete";
+    /// The tag list changed.
+    pub const TAGS_CHANGED: &str = "hub/tags/changed";
     /// Which threads this window shows (D114): the hub marks a thread unseen when its turn
     /// ends and no window shows it.
     pub const VIEW_SHOWING: &str = "hub/view/showing";
@@ -143,6 +151,10 @@ enum Call {
     Hello,
     View,
     KeepOrphans,
+    /// `hub/tags/get`.
+    Tags,
+    /// `hub/tags/put` or `hub/tags/delete`: what the user was doing, for the error.
+    TagChange(&'static str),
     Targets,
     Providers(TargetId),
     Sync { target: TargetId, connected: bool, live: BTreeSet<ThreadId> },
@@ -228,6 +240,10 @@ enum Call {
     ProjectCreate { target: TargetId, for_draft: Option<u64> },
     /// `project/clone`: the operation, to follow it in [`AppState::project_clones`].
     ProjectClone { target: TargetId, for_draft: Option<u64>, op: OpId },
+    /// `target/projectsFolder` or `target/setProjectsFolder` (cross-machine-projects).
+    ProjectsFolder { target: TargetId, set: bool },
+    /// `mesh/cloneCancel`.
+    MeshCloneCancel,
     /// `worktree/list` for a project (window-unique id).
     WorktreeList(String),
     /// `worktree/create` from the New worktree dialog of `draft`.
@@ -1870,6 +1886,7 @@ impl Client {
                 self.request(hub_names::SETTINGS_GET, json!({}), Call::HubSettings);
                 let known = self.view_revision.clone().map_or_else(|| json!({}), |r| json!({ "revision": r }));
                 self.request(hub_names::VIEW_GET, known, Call::View);
+                self.request(hub_names::TAGS_GET, json!({}), Call::Tags);
                 if self.request_feed {
                     self.request(attach::names::NOTIFICATIONS_SUBSCRIBE, json!({}), Call::RequestFeed);
                 }
@@ -1962,6 +1979,13 @@ impl Client {
                 self.state.skills.insert(key, state);
             }
             Call::Explain(key, item, request) => self.finish_explanation(key, item, request, result.get("text").and_then(Value::as_str)),
+            Call::Tags => {
+                if let Some(tags) = crate::tags::parse_list(&result) {
+                    self.state.tags = tags;
+                }
+            }
+            // `hub/tags/changed` brings the new list to every window, this one included.
+            Call::TagChange(_) => {}
             Call::View if result.get("unchanged").and_then(Value::as_bool) == Some(true) => {}
             Call::View | Call::KeepOrphans => {
                 self.state.apply_view(&result);
@@ -2031,6 +2055,12 @@ impl Client {
                 }
                 self.state.project_clones.insert(op, crate::state::CloneStatus::Done);
             }
+            Call::ProjectsFolder { target, .. } => {
+                if let Ok(r) = serde_json::from_value::<hird_protocol::ProjectsFolderResult>(result) {
+                    self.state.projects_folders.insert(target, r.folder.map(|f| f.to_string()));
+                }
+            }
+            Call::MeshCloneCancel => {}
             Call::WorktreeList(project) => {
                 let list = serde_json::from_value::<hird_protocol::WorktreeListResult>(result).map(|r| r.worktrees).unwrap_or_default();
                 self.state.worktrees.insert(project, list);
@@ -2636,6 +2666,20 @@ impl Client {
         match call {
             Call::TargetBrowser(c) => self.on_target_browser_error(c, error),
             Call::Advisory => {}
+            Call::Tags => {}
+            Call::TagChange(what) => {
+                // Lost on the way (the connection dropped): the hub may have made the change.
+                let message = if error.code == ErrorCode::OutcomeUnknown {
+                    format!("Could not confirm whether HIRD could {what}: {}", error.message)
+                } else {
+                    format!("Could not {what}: {}", error.message)
+                };
+                self.error(None, message);
+                // What this window showed at once is not what the hub keeps: read both again.
+                self.view_revision = None;
+                self.request(hub_names::TAGS_GET, json!({}), Call::Tags);
+                self.request(hub_names::VIEW_GET, json!({}), Call::View);
+            }
             Call::IndexGet(key) => self.resync_target(&key.target),
             Call::WakeStop(key) => {
                 let message = if error.code == ErrorCode::OutcomeUnknown {
@@ -2656,6 +2700,8 @@ impl Client {
             Call::Providers(target) | Call::Sync { target, .. } if error.code == ErrorCode::TargetOffline => {
                 self.target_offline_notice(&target);
             }
+            // A hub without rate limits (older): there is simply no panel.
+            Call::RateLimits if error.code == ErrorCode::MethodNotFound => {}
             Call::Providers(_) | Call::Sync { .. } | Call::Targets | Call::View | Call::RateLimits
                 | Call::BudgetStatus(_) | Call::InstanceList(_) if self.state.hub.reconnecting => {}
             Call::TargetAction { target, action } => {
@@ -3076,6 +3122,8 @@ impl Client {
                 self.state.fs_reloading.remove(&(target.clone(), path.clone()));
                 self.state.fs_listings.insert((target, path), FsListingState::Failed(error.message.clone()));
             }
+            Call::ProjectsFolder { set: true, .. } => self.error(None, format!("The projects folder was not changed: {}", error.message)),
+            Call::MeshCloneCancel => self.error(None, format!("The clone was not cancelled: {}", error.message)),
             // Shown in the dialog that started it; never sent again by itself (invariant 10).
             Call::ProjectClone { op, .. } => {
                 let unknown = error.code == ErrorCode::OutcomeUnknown;
@@ -3229,6 +3277,10 @@ impl Client {
             }
             return;
         }
+        if method == attach::names::PROJECT_NAME_NOTICE {
+            if let Ok(n) = serde_json::from_value::<attach::HubProjectNameNotice>(params) { self.notice(n.text); }
+            return;
+        }
         if method == attach::names::PROJECT_ICON_CHANGED {
             if let Ok(snapshot) = serde_json::from_value(params) { self.state.project_icons = Some(snapshot); }
             return;
@@ -3337,6 +3389,11 @@ impl Client {
             hub_names::PROJECTS_CHANGED => {
                 if let Some(t) = params.get("target").and_then(Value::as_str).map(TargetId::new) {
                     self.routed(&t, m::PROJECT_LIST, json!({}), Call::Projects(t.clone()));
+                }
+            }
+            hub_names::TAGS_CHANGED => {
+                if let Some(tags) = crate::tags::parse_list(&params) {
+                    self.state.tags = tags;
                 }
             }
             hub_names::VIEW_CHANGED => {
@@ -3502,6 +3559,11 @@ impl Client {
                     self.state.set_projects(&target, r.projects);
                 }
             }
+            m::TARGET_PROJECTS_FOLDER_CHANGED => {
+                if let Ok(r) = serde_json::from_value::<hird_protocol::ProjectsFolderResult>(n.params) {
+                    self.state.projects_folders.insert(target, r.folder.map(|f| f.to_string()));
+                }
+            }
             m::FORGE_PRS_CHANGED => self.on_forge_changed(&target, n.params),
             m::SCHEDULE_CHANGED => self.on_schedule_changed(&target, n.params),
             // Exhausted or freed (D164): what the window shows of a budget is always current.
@@ -3539,6 +3601,9 @@ impl Client {
         }
         self.routed(target, m::PROVIDER_LIST, json!({}), Call::Providers(target.clone()));
         self.routed(target, m::PROJECT_LIST, json!({}), Call::Projects(target.clone()));
+        if self.state.target(target).and_then(|t| t.entry.state.daemon.as_ref()).is_some_and(|d| d.projects_folder) {
+            self.routed(target, m::TARGET_PROJECTS_FOLDER, json!({}), Call::ProjectsFolder { target: target.clone(), set: false });
+        }
         self.load_schedules(target);
         self.sync(target);
     }
@@ -3941,6 +4006,11 @@ impl Client {
         if self.state.view.get(key).is_some_and(|v| *v != crate::state::ViewPref::default()) {
             let all_off = crate::state::ViewPatch { pinned: Some(false), settled: Some(false), muted: Some(false), muted_until: Some(None), dismissed: Some(false), unseen: Some(false) };
             self.set_view(key, all_off);
+        }
+        // Its tags go too (they are not in `ViewPatch`): otherwise the hub keeps the entry, keeps
+        // asking the target to keep the thread, and counts it among each tag's threads.
+        if self.state.view.get(key).is_some_and(|v| !v.tags.is_empty()) {
+            self.set_thread_tags(key, Vec::new());
         }
         self.state.view.remove(key);
         self.view_revision = None;
@@ -4502,9 +4572,36 @@ impl Client {
             plan_mode: false,
             draft: Draft::default(),
             schedule: None,
+            peers: Vec::new(),
         });
         self.state.selection = Selection::NewThread(id);
         id
+    }
+
+    /// **Orchestrate these agents**: a new-thread draft whose composer holds a template naming
+    /// each selected thread by its address, and which starts with them as its contacts
+    /// (`peers`, never workers). The user picks the harness and edits the brief before sending.
+    /// When every selected thread is in one project, the draft starts there.
+    pub fn orchestrate(&mut self, keys: &[ThreadKey]) -> Option<u64> {
+        if keys.is_empty() {
+            return None;
+        }
+        let projects: BTreeSet<Option<String>> = keys.iter().map(|k| self.state.project_of(k).map(|p| p.id.clone())).collect();
+        let shared = match projects.into_iter().collect::<Vec<_>>().as_slice() {
+            [Some(p)] => Some(p.clone()),
+            _ => None,
+        };
+        let id = self.blank_thread();
+        if let Some(p) = shared {
+            self.set_draft_project(id, &p);
+        }
+        let text = crate::orchestrate::template(&self.state, keys);
+        if let Some(d) = self.state.new_threads.iter_mut().find(|d| d.id == id) {
+            d.peers = keys.iter().map(ThreadKey::address).collect();
+            d.draft.text = text;
+        }
+        self.draft_changed(&DraftRef::New(id));
+        Some(id)
     }
 
     /// Whether this thread advertises native context compaction.
@@ -4658,6 +4755,12 @@ impl Client {
     /// operation. One Send is one operation: while it is on its way another does nothing, and
     /// after a lost answer a Send again carries the same operation id ([`DraftStart`]).
     pub fn start_thread(&mut self, draft_id: u64) -> bool {
+        self.start_thread_at(draft_id, None)
+    }
+
+    /// [`Self::start_thread`] at `now` (seconds): an instance whose account has reached its rate
+    /// limit is not started on — the draft falls back to another ready instance, or says why not.
+    pub fn start_thread_at(&mut self, draft_id: u64, now: Option<i64>) -> bool {
         if self.state.hub.reconnecting || self.draft_start(draft_id) == Some(DraftStart::Starting) { return false; }
         let Some(draft) = self.state.new_threads.iter().find(|d| d.id == draft_id).cloned() else { return false };
         // A schedule draft's primary action saves the schedule; it starts no thread (P627).
@@ -4671,10 +4774,13 @@ impl Client {
         }
         let Some(target_id) = draft.target.as_ref() else { return false };
         let Some(target) = self.state.target(target_id) else { return false };
-        let instance = draft.instance.clone().or_else(|| {
-            target.providers.iter().find(|p| p.status == hird_protocol::ProviderStatus::Ready).map(|p| p.instance.clone())
-        });
-        let Some(instance) = instance else { return false };
+        let limited = |i: &hird_protocol::InstanceId| now.and_then(|now| crate::controls::draft_limited(&self.state, &draft, now)(i));
+        let Some(instance) = crate::controls::draft_instance(&target.providers, &draft, &limited) else {
+            if let Some(why) = crate::controls::draft_limit_blocked(&target.providers, &draft, &limited) {
+                self.error(None, format!("{why}. Choose another provider."));
+            }
+            return false;
+        };
         if let Some(why) = self.draft_plan_blocked(draft_id) {
             self.error(None, why);
             return false;
@@ -4706,7 +4812,7 @@ impl Client {
         if let Some(e) = &draft.effort {
             params["effort"] = json!(e);
         }
-        // The user's choice, else the project's default tier (P628) on this instance.
+        // The user's choice, else the target's or the project's default tier on this instance.
         if let Some(md) = crate::project_defaults::draft_mode(&self.state, &chosen) {
             params["mode"] = json!(md);
         }
@@ -4718,6 +4824,9 @@ impl Client {
         }
         if draft.ultrafast {
             params["ultrafast"] = json!(true);
+        }
+        if !draft.peers.is_empty() {
+            params["peers"] = json!(draft.peers);
         }
         let mut sent = draft.clone();
         sent.instance = Some(instance);
@@ -5110,6 +5219,57 @@ impl Client {
         self.set_view(key, crate::state::ViewPatch { pinned: Some(pinned), ..Default::default() });
     }
 
+    /// Add a tag to the hub's one list, or change one (`hub/tags/put`). `id` is `None` for a new
+    /// tag; its id is made here. The list arrives back as `hub/tags/changed`; the tag is shown
+    /// at once.
+    pub fn put_tag(&mut self, id: Option<&str>, name: &str, color: &str, description: &str) -> String {
+        let id = match id {
+            Some(id) => id.to_owned(),
+            None => {
+                let op = self.op_id();
+                crate::tags::new_id(op.as_str())
+            }
+        };
+        let tag = crate::tags::Tag {
+            id: id.clone(),
+            name: name.trim().to_owned(),
+            color: color.trim().to_ascii_lowercase(),
+            description: description.trim().to_owned(),
+        };
+        let what = match self.state.tags.iter_mut().find(|t| t.id == id) {
+            Some(t) => {
+                *t = tag.clone();
+                "save the tag"
+            }
+            None => {
+                self.state.tags.push(tag.clone());
+                "add the tag"
+            }
+        };
+        self.request(hub_names::TAGS_PUT, json!({ "tag": tag }), Call::TagChange(what));
+        id
+    }
+
+    /// Delete a tag (`hub/tags/delete`): every thread loses it.
+    pub fn delete_tag(&mut self, id: &str) {
+        self.state.tags.retain(|t| t.id != id);
+        let keys: Vec<ThreadKey> = self.state.view.iter().filter(|(_, v)| v.tags.iter().any(|t| t == id)).map(|(k, _)| k.clone()).collect();
+        for k in keys {
+            if let Some(v) = self.state.view.get_mut(&k) {
+                v.tags.retain(|t| t != id);
+            }
+        }
+        self.request(hub_names::TAGS_DELETE, json!({ "id": id }), Call::TagChange("delete the tag"));
+    }
+
+    /// Set a thread's tags, all of them (`hub/view/set` with `tags`).
+    pub fn set_thread_tags(&mut self, key: &ThreadKey, tags: Vec<String>) {
+        self.view_revision = None;
+        let params = json!({ "target": key.target, "threadId": key.thread, "tags": &tags });
+        self.state.view.entry(key.clone()).or_default().tags = tags;
+        self.request(hub_names::VIEW_SET, params, Call::TagChange("tag the thread"));
+    }
+
     /// Hide (or show again) a discovered thread in the window only.
     pub fn set_dismissed(&mut self, key: &ThreadKey, dismissed: bool) {
         self.set_view(key, crate::state::ViewPatch { dismissed: Some(dismissed), ..Default::default() });
@@ -5132,6 +5292,42 @@ impl Client {
         let params = json!({ "opId": op, "url": url, "parent": parent, "folderName": folder_name, "name": name });
         self.state.project_clones.insert(op.clone(), crate::state::CloneStatus::Running);
         self.routed(target, m::PROJECT_CLONE, params, Call::ProjectClone { target: target.clone(), for_draft, op: op.clone() });
+    }
+
+    /// Sets (or, with an empty `folder`, clears) a target's projects folder (cross-machine-projects,
+    /// Settings → Targets). The answer, and `target/projectsFolderChanged`, update
+    /// [`AppState::projects_folders`]; a refusal is a notice.
+    pub fn set_projects_folder(&mut self, target: &TargetId, folder: &str) {
+        let op = self.op_id();
+        let folder = folder.trim();
+        let params = if folder.is_empty() { json!({ "opId": op }) } else { json!({ "opId": op, "folder": folder }) };
+        self.routed(target, m::TARGET_SET_PROJECTS_FOLDER, params, Call::ProjectsFolder { target: target.clone(), set: true });
+    }
+
+    /// **Cancel** on a `meshClone` item: asks the thread's target to stop that clone.
+    pub fn cancel_mesh_clone(&mut self, key: &ThreadKey, clone_id: &str) {
+        let op = self.op_id();
+        let params = json!({ "opId": op, "threadId": key.thread, "cloneId": clone_id });
+        self.routed(&key.target, m::MESH_CLONE_CANCEL, params, Call::MeshCloneCancel);
+    }
+
+    /// **Clone onto ‹machine›…** (cross-machine-projects, for the new-thread draft): clones the
+    /// repository at `url` into `target`'s projects folder as `folder_name` and makes it the
+    /// project `name` there — a user action, with no agents' permission. It uses the target's own
+    /// sign-in (`project/clone`); follow it with `op` in [`AppState::project_clones`]. Refused,
+    /// with the reason, when the target has no projects folder (ask for one, and save it with
+    /// [`Self::set_projects_folder`], first) or cannot clone.
+    #[allow(clippy::too_many_arguments, reason = "the clone's details")]
+    pub fn clone_onto_machine(&mut self, target: &TargetId, op: &OpId, url: &str, folder_name: &str, name: &str, for_draft: Option<u64>) -> Result<(), String> {
+        let daemon = self.state.target(target).and_then(|t| t.entry.state.daemon.as_ref());
+        if !daemon.is_some_and(|d| d.project_clone) {
+            return Err(format!("{} cannot clone repositories; update its hirdd.", self.state.target_name(target)));
+        }
+        let Some(Some(parent)) = self.state.projects_folders.get(target).cloned() else {
+            return Err(format!("{} has no projects folder yet.", self.state.target_name(target)));
+        };
+        self.clone_project(target, op, url, &parent, folder_name, name, for_draft);
+        Ok(())
     }
 
     /// Clears the clones nobody follows any more: a dialog closed while its clone ran says how
@@ -5345,6 +5541,25 @@ impl Client {
             self.retarget_uploads(&DraftRef::New(draft));
         }
         self.dirty.insert(DraftRef::New(draft));
+    }
+
+    /// Move a draft to its project's registration on `target` (cross-machine-projects). What
+    /// depends on the machine is read there again: its checkouts, its models, modes and effort.
+    /// The same instance and model are kept when that machine has them; otherwise its default.
+    pub fn set_draft_machine(&mut self, draft: u64, target: &TargetId) {
+        let Some(d) = self.state.new_threads.iter().find(|d| d.id == draft) else { return };
+        if d.target.as_ref() == Some(target) {
+            return;
+        }
+        let Some(p) = d.project.as_deref().and_then(|id| self.state.project(id)) else { return };
+        let Some(registration) = self.state.registration_on(p, target).map(|r| r.id.clone()) else { return };
+        let kept = d.instance.clone().zip(d.model.clone());
+        self.set_draft_project(draft, &registration);
+        let Some((instance, model)) = kept else { return };
+        let has = self.state.target(target).and_then(|t| t.provider(&instance)).is_some_and(|p| p.models.iter().any(|m| m.id == model));
+        if has {
+            self.set_draft_model(draft, instance, model);
+        }
     }
 
     /// Choose a known checkout, keeping the project's relative folder within it.
@@ -5889,6 +6104,22 @@ impl Client {
         }
         let params = json!({ "id": target, "enabled": enabled });
         self.request(attach::names::TARGETS_ENABLE, params, Call::TargetChanged);
+    }
+
+    /// Set the permission tier new threads on a target start in (`hub/targets/update` with
+    /// `defaultTier`, target-default-tier). Only for a hub whose entries carry `defaultTier`;
+    /// returns whether it was sent. Full access is sent only after the user's confirmation, which
+    /// the caller shows.
+    pub fn set_target_default_tier(&mut self, target: &TargetId, tier: attach::TargetDefaultTier) -> bool {
+        if !self.state.targets.iter().any(|t| &t.entry.id == target && t.entry.default_tier.is_some()) {
+            return false;
+        }
+        // Not applied here: the window takes the hub's word only (the target list it sends back
+        // on success). A refused or failed save leaves this window's copy as the hub kept it, so
+        // a never-ask default can never be in force here while the hub holds another (P342).
+        let params = json!({ "id": target, "defaultTier": tier });
+        self.request(attach::names::TARGETS_UPDATE, params, Call::TargetChanged);
+        true
     }
 
     /// Remove (forget) a target. Its cache rows go with it.
@@ -7490,6 +7721,7 @@ mod voice_tests {
             transport: TargetTransport::Local(LocalTransport {}),
             enabled: true,
             state: ConnectionState { status: ConnectionStatus::Connected, detail: None, daemon: None, update: None },
+            default_tier: None,
         });
         client.state.set_targets(entries);
         client.state.apply_providers(&TargetId::new(id), providers, true);

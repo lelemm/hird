@@ -296,18 +296,20 @@ fn mode_choice(modes: &[ModeInfo], current: Option<&ModeId>) -> Choice<ModeId> {
 /// The control row of a draft: every instance on the target is selectable (unavailable ones
 /// are listed with their reason); no Fork, no context meter.
 pub fn draft_row(providers: &[ProviderDescriptor], target_name: &str, draft: &NewThreadDraft) -> ControlRow {
-    draft_row_in(providers, target_name, draft, None)
+    draft_row_in(providers, target_name, draft, None, &|_| None)
 }
 
-/// The control row of a draft in a project with a default permission tier (P628): while the
+/// The control row of a draft with a default permission tier (its target's or its project's,
+/// P628, target-default-tier): while the
 /// user has not chosen a mode, the mode control shows the tier's mode on the selected instance;
 /// an instance with none starts in its harness default and the row's note says so.
+/// `limited`: why an instance's account cannot take a new thread now ([`crate::limits::limited`]);
+/// such an instance is listed with that reason and is not chosen.
 pub fn draft_row_in(providers: &[ProviderDescriptor], target_name: &str, draft: &NewThreadDraft,
-    project_tier: Option<&hird_protocol::ProjectDefaultTier>) -> ControlRow {
-    let instance = draft
-        .instance
-        .clone()
-        .or_else(|| providers.iter().find(|p| p.status == ProviderStatus::Ready).map(|p| p.instance.clone()));
+    default_tier: Option<hird_protocol::ModeTier>, limited: &dyn Fn(&InstanceId) -> Option<String>) -> ControlRow {
+    // The chosen instance stays shown even at its limit (its group says why and Send is
+    // refused); only the default skips a limited one.
+    let instance = draft.instance.clone().or_else(|| draft_instance(providers, draft, limited));
     let selected_p = instance.as_ref().and_then(|i| providers.iter().find(|p| &p.instance == i));
     let selected_model = draft
         .model
@@ -318,7 +320,7 @@ pub fn draft_row_in(providers: &[ProviderDescriptor], target_name: &str, draft: 
     let groups = providers
         .iter()
         .map(|p| {
-            let reason = unavailable_reason(p, target_name);
+            let reason = unavailable_reason(p, target_name).or_else(|| limited(&p.instance));
             let enabled = reason.is_none();
             let sel = if Some(&p.instance) == instance.as_ref() { selected_model.as_ref() } else { None };
             PickerGroup {
@@ -338,8 +340,8 @@ pub fn draft_row_in(providers: &[ProviderDescriptor], target_name: &str, draft: 
     let effort = model_info
         .filter(|m| !m.efforts.is_empty())
         .map(|m| effort_choice(&m.efforts, draft.effort.as_ref(), m.default_effort.as_ref()));
-    let start = draft.mode.is_none().then(|| selected_p.zip(project_tier)
-        .and_then(|(p, tier)| crate::project_defaults::draft_start(p, tier))).flatten();
+    let start = draft.mode.is_none().then(|| selected_p.zip(default_tier.as_ref())
+        .and_then(|(p, tier)| crate::project_defaults::draft_start_in(p, tier))).flatten();
     let shown_mode = draft.mode.clone().or_else(|| start.as_ref().and_then(|s| s.mode.clone()));
     let mode = selected_p
         .filter(|p| has_capability(&p.capabilities, &Capability::Modes) && !p.modes.is_empty())
@@ -560,12 +562,44 @@ pub fn thread_row(state: &crate::state::AppState, key: &crate::key::ThreadKey) -
     })
 }
 
-/// The control row of a new-thread draft.
-pub fn draft_row_of(state: &crate::state::AppState, id: u64) -> Option<ControlRow> {
+/// The instance a draft starts on: the one the user chose, else the first ready one. Never one
+/// whose account has reached its rate limit (`limited`): a chosen one at its limit gives `None`
+/// (the user picks another; nothing moves the draft silently), and the default skips them.
+pub fn draft_instance(providers: &[ProviderDescriptor], draft: &NewThreadDraft, limited: &dyn Fn(&InstanceId) -> Option<String>) -> Option<InstanceId> {
+    match &draft.instance {
+        Some(chosen) => limited(chosen).is_none().then(|| chosen.clone()),
+        None => providers.iter().find(|p| p.status == ProviderStatus::Ready && limited(&p.instance).is_none()).map(|p| p.instance.clone()),
+    }
+}
+
+/// Why an instance cannot take this draft's new thread at `now`: its account reached its rate
+/// limit. A schedule draft is never limited: it runs later, when the limit may have reset.
+pub fn draft_limited<'a>(state: &'a crate::state::AppState, draft: &'a NewThreadDraft, now: i64) -> impl Fn(&InstanceId) -> Option<String> + 'a {
+    move |i| {
+        if draft.schedule.is_some() {
+            return None;
+        }
+        crate::limits::limited(&state.rate_limits.accounts, draft.target.as_ref()?, i, now)
+    }
+}
+
+/// When a draft has no instance to start on because of rate limits, why — naming the chosen
+/// instance, else the first ready one ("Claude · limit reached · resets in 2h").
+pub fn draft_limit_blocked(providers: &[ProviderDescriptor], draft: &NewThreadDraft, limited: &dyn Fn(&InstanceId) -> Option<String>) -> Option<String> {
+    if draft_instance(providers, draft, limited).is_some() {
+        return None;
+    }
+    let ready = |p: &&ProviderDescriptor| p.status == ProviderStatus::Ready;
+    let chosen = draft.instance.as_ref().and_then(|i| providers.iter().find(|p| &p.instance == i));
+    chosen.into_iter().chain(providers.iter().filter(ready)).find_map(|p| limited(&p.instance).map(|why| format!("{} · {why}", p.display_name)))
+}
+
+/// The control row of a new-thread draft at `now` (seconds).
+pub fn draft_row_of(state: &crate::state::AppState, id: u64, now: i64) -> Option<ControlRow> {
     let d = state.new_threads.iter().find(|d| d.id == id)?;
     let target = d.target.as_ref()?;
     let providers = state.target(target).map(|t| t.providers.as_slice()).unwrap_or_default();
-    Some(draft_row_in(providers, &state.target_name(target), d, crate::project_defaults::draft_tier(state, d)))
+    Some(draft_row_in(providers, &state.target_name(target), d, crate::project_defaults::row_tier(state, d), &draft_limited(state, d, now)))
 }
 
 #[cfg(test)]

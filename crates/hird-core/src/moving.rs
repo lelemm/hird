@@ -540,56 +540,101 @@ pub enum Drop {
     },
 }
 
-/// What dropping `dragged` on `section` does, under `grouping`. Drop on a group = move to that
-/// group's project (and checkout when grouping by worktree), on the same machine only.
+/// What dropping `dragged` on `section` does, under `grouping`. Drop on a project's section
+/// (its heading, a machine of it, or a group) = move to that project's registration **on the
+/// threads' own machine** (cross-machine-projects), and to the group's checkout when grouping
+/// by worktree and the group is on that machine. A thread never changes machine: when the
+/// project has no registration there, the drop is refused in words.
 pub fn drop_on(state: &AppState, grouping: Grouping, section: &Section, dragged: &[ThreadKey]) -> Drop {
-    if !can_drag(grouping) || section.kind != SectionKind::Group || dragged.is_empty() {
+    let droppable = matches!(section.kind, SectionKind::Group | SectionKind::Project(_) | SectionKind::Machine(_));
+    if !can_drag(grouping) || !droppable || dragged.is_empty() {
         return Drop::Nothing;
     }
     let machines: BTreeSet<&TargetId> = dragged.iter().map(|k| &k.target).collect();
     let [machine] = machines.into_iter().collect::<Vec<_>>()[..] else { return Drop::Refused(OTHER_MACHINE.to_owned()) };
     // Every dragged row already in this group: nothing happens.
-    if dragged.iter().all(|k| crate::sidebar::section_of(state, grouping, k).as_deref() == Some(section.id.as_str())) {
+    if section.kind == SectionKind::Group
+        && dragged.iter().all(|k| crate::sidebar::section_of(state, grouping, k).as_deref() == Some(section.id.as_str()))
+    {
         return Drop::Nothing;
     }
+    const NOT_A_PROJECT: &str = "This folder is not a project yet; create a project for it first";
     let action_keys = section.action_keys();
-    let rows: Vec<&ThreadKey> = action_keys.iter().filter(|k| &k.target == machine).collect();
-    if rows.is_empty() {
-        return Drop::Refused(OTHER_MACHINE.to_owned());
-    }
-    let mut projects = BTreeSet::new();
-    for k in &rows {
-        match state.project_of(k) {
-            Some(p) => {
-                projects.insert(p.wire_id.clone());
+    let identity = section.header.as_ref().and_then(|h| h.identity.clone()).filter(|_| grouping.project);
+    let key = match identity {
+        Some(key) if key.starts_with("t:") => return Drop::Refused(NOT_A_PROJECT.to_owned()),
+        Some(key) => key,
+        None => {
+            // Without the project level: the one project the group's threads are in.
+            if section.kind != SectionKind::Group {
+                return Drop::Nothing;
             }
-            None => return Drop::Refused("This folder is not a project yet; create a project for it first".to_owned()),
+            let mut projects = BTreeSet::new();
+            for k in &action_keys {
+                match state.project_of(k) {
+                    Some(p) => {
+                        projects.insert(p.key());
+                    }
+                    None => return Drop::Refused(NOT_A_PROJECT.to_owned()),
+                }
+            }
+            let mut projects = projects.into_iter();
+            match (projects.next(), projects.next()) {
+                (Some(key), None) => key,
+                (None, _) => return Drop::Nothing,
+                (Some(_), Some(_)) => return Drop::Refused("This group holds several projects; drop on one of them".to_owned()),
+            }
         }
-    }
-    if projects.len() != 1 {
-        return Drop::Refused("This group holds several projects; drop on one of them".to_owned());
-    }
-    let Some(pid) = projects.into_iter().next() else { return Drop::Nothing };
-    let Some(p) = project(state, machine, &pid) else { return Drop::Nothing };
-    let mut label = p.name.clone();
+    };
+    let registrations = state.registrations_of_key(&key);
+    let Some(first) = registrations.first() else { return Drop::Nothing };
+    let name = state.project_name(first).to_owned();
+    let Some(p) = registrations.iter().copied().find(|p| &p.target == machine) else {
+        return Drop::Refused(format!("{name} is not on {}. {OTHER_MACHINE}", state.target_name(machine)));
+    };
+    let pid = p.wire_id.clone();
+    let mut label = name;
     let mut worktree = None;
-    if grouping.worktree && p.repo.is_some() {
+    let rows: Vec<&ThreadKey> = action_keys.iter().filter(|k| &k.target == machine).collect();
+    // A worktree group names one checkout, on its machine: another machine's cannot be one of
+    // this thread's.
+    let worktree_group = grouping.worktree && section.kind == SectionKind::Group && p.repo.is_some();
+    // (A worktree group's id carries its worktree, `|b:`; "No worktree" has none.)
+    let elsewhere = grouping.worktree && section.kind == SectionKind::Group && rows.is_empty()
+        && !action_keys.is_empty() && section.id.contains("|b:");
+    if elsewhere {
+        return Drop::Refused(format!("This worktree is on another machine; drop on {label} or its machine"));
+    }
+    // A heading (project, machine) or a group without a checkout of its own names only the
+    // project: a thread already in it stays where it is, in its own checkout.
+    // "No worktree" (no `|b:` in its id), or a group whose rows report no checkout, names no
+    // checkout either.
+    let checkout_group = worktree_group && !rows.is_empty() && section.id.contains("|b:");
+    let mut project_only = !checkout_group;
+    if checkout_group {
         let roots: BTreeSet<Option<String>> = rows.iter().map(|k| state.summary(k).and_then(checkout_of)).collect();
         if roots.len() != 1 {
             return Drop::Refused("This group holds several checkouts; drop on one of them".to_owned());
         }
-        if let Some(Some(root)) = roots.into_iter().next() {
-            let wl = rows.iter().find_map(|k| state.summary(k).and_then(checkout_label)).unwrap_or_else(|| basename(&root).to_owned());
-            label = format!("{label} · {wl}");
-            let own = p.repo.as_ref().map(|r| r.root.clone());
-            worktree = (Some(&root) != own.as_ref()).then_some(root);
+        match roots.into_iter().next() {
+            Some(Some(root)) => {
+                let wl = rows.iter().find_map(|k| state.summary(k).and_then(checkout_label)).unwrap_or_else(|| basename(&root).to_owned());
+                label = format!("{label} · {wl}");
+                let own = p.repo.as_ref().map(|r| r.root.clone());
+                worktree = (Some(&root) != own.as_ref()).then_some(root);
+            }
+            _ => project_only = true,
         }
     }
     let to = Destination { project: pid, worktree };
     let mut keys = Vec::new();
     let mut why = None;
     for k in dragged {
-        if crate::sidebar::section_of(state, grouping, k).as_deref() == Some(section.id.as_str()) || already(state, machine, current(state, k).as_ref(), &to) {
+        let now = current(state, k);
+        if crate::sidebar::section_of(state, grouping, k).as_deref() == Some(section.id.as_str())
+            || already(state, machine, now.as_ref(), &to)
+            || project_only && now.as_ref().is_some_and(|n| n.project == to.project)
+        {
             continue;
         }
         match blocked(state, k) {

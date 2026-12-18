@@ -584,6 +584,7 @@ impl Client {
                     plan_mode: meta.get("planMode").and_then(Value::as_bool).unwrap_or(false),
                     draft,
                     schedule: None,
+                    peers: meta.get("peers").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(|s| hird_protocol::Address(s.to_owned())).collect()).unwrap_or_default(),
                 });
                 DraftRef::New(new_id)
             } else {
@@ -680,6 +681,9 @@ fn new_thread_meta(d: &NewThreadDraft) -> Value {
     }
     if d.plan_mode {
         v["planMode"] = json!(true);
+    }
+    if !d.peers.is_empty() {
+        v["peers"] = json!(d.peers.iter().map(|a| a.0.as_str()).collect::<Vec<_>>());
     }
     v
 }

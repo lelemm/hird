@@ -266,6 +266,7 @@ fn target(id: &str, name: &str, transport: TargetTransport, status: ConnectionSt
         transport,
         enabled,
         state: ConnectionState { status, detail: detail.map(str::to_owned), daemon: None, update: None },
+        default_tier: Some(hird_protocol::attach::TargetDefaultTier::HarnessDefault),
     }
 }
 
@@ -1013,9 +1014,15 @@ impl Fleet {
             folder: TargetPath::new(folder.trim_end_matches('/')),
             repo: None,
             cross_target_key: None,
-            icon_repo_identity: None,
+            // The fleet's repositories have an origin, so one checked out on two machines is
+            // one project there (cross-machine-projects); a scratch folder has none.
+            icon_repo_identity: (name != "spike").then(|| hird_protocol::ProjectIconRepoIdentity::Known {
+                origin: format!("github.com/acme/{name}"),
+                relative_folder: ".".into(),
+            }),
             folder_missing: None,
             created_at,
+            renamed_at: None,
             discovery: Some(hird_protocol::ProjectDiscovery::Enabled),
             default_tier: Some(hird_protocol::ProjectDefaultTier::HarnessDefault),
         };

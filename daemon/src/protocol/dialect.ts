@@ -47,6 +47,8 @@ export class Dialect {
   private threadFamilyDelete = false;
   threadWake = false;
   projectIconRead = false;
+  /** The hub answers cross-machine project questions (cross-machine-projects). */
+  meshProjects = false;
   requestDismiss = false;
 
   constructor(private readonly hash: string) {}
@@ -74,6 +76,7 @@ export class Dialect {
     if (!this.threadFamilyDelete) withheld.push("threadFamilyDelete");
     if (!this.threadWake) withheld.push("threadWake");
     if (!this.projectIconRead) withheld.push("projectIconRead");
+    if (!this.meshProjects) withheld.push("meshProjects");
     if (!this.requestDismiss) withheld.push("requestDismiss");
     return withheld.length ? new FeatureSet(withheld) : FeatureSet.FULL;
   }

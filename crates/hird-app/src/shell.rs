@@ -387,10 +387,12 @@ fn finish_shell(ui: &mut egui::Ui, app: &mut HirdApp, actions: &mut Vec<Action>)
     rename_dialog(ui.ctx(), app, actions);
     create_project_dialog(ui.ctx(), app, actions);
     crate::folder_picker::show(ui.ctx(), app, crate::folder_picker::PickerFor::CreateProject);
+    crate::folder_picker::show(ui.ctx(), app, crate::folder_picker::PickerFor::PermissionFolder);
     new_worktree_dialog(ui.ctx(), app, actions);
     crate::dialogs::fork(ui.ctx(), app, actions);
     crate::dialogs::delete(ui.ctx(), app, actions);
     crate::dialogs::archive(ui.ctx(), app, actions);
+    crate::dialogs::tags(ui.ctx(), app, actions);
     crate::dialogs::bulk_archive(ui.ctx(), app, actions);
     crate::dialogs::move_dialog(ui.ctx(), app, actions);
     crate::dialog_ui::inbox_modal(ui.ctx(), app, actions);
@@ -831,7 +833,7 @@ mod tests {
         assert!(!source(&app), "not offered by a hirdd that cannot clone");
         app.client.state.targets.iter_mut().find(|t| t.entry.id == target).unwrap().entry.state.daemon = Some(hird_protocol::attach::DaemonSummary {
             build: "test".into(), older: false, can_update: false, schema_hash_matches: true, port_forward: false, file_view: false, file_bytes: false,
-            terminal: false, budget_time_limit: false, project_clone: true, worktrees: false, target_browser: false, target_browser_suggest: false, worktree_base: false, schedules: false, schedule_forge_events: false, remote_desktop: false, terminal_unavailable_reason: None,
+            terminal: false, budget_time_limit: false, project_clone: true, projects_folder: false, worktrees: false, target_browser: false, target_browser_suggest: false, worktree_base: false, schedules: false, schedule_forge_events: false, remote_desktop: false, terminal_unavailable_reason: None,
         });
         assert!(source(&app));
 

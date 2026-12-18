@@ -28,7 +28,7 @@ fn project_id(state: &AppState, k: &ThreadKey) -> String {
     state.project_of(k).expect("a project").wire_id.clone()
 }
 
-const BY_PROJECT: Grouping = Grouping { machine: true, project: true, worktree: false, show_dismissed: false, show_older: false };
+const BY_PROJECT: Grouping = Grouping { machine: true, project: true, worktree: false, tag: false, show_dismissed: false, show_older: false };
 
 #[test]
 fn a_row_drops_on_another_project_of_its_machine_and_nowhere_else() {
@@ -49,8 +49,9 @@ fn a_row_drops_on_another_project_of_its_machine_and_nowhere_else() {
     }
     // Its own group: nothing happens.
     assert_eq!(drop_on(st, BY_PROJECT, &group_of(st, BY_PROJECT, &billing), std::slice::from_ref(&billing)), Drop::Nothing);
-    // Another machine's group: refused, with the hint.
-    assert_eq!(drop_on(st, BY_PROJECT, &group_of(st, BY_PROJECT, &search), std::slice::from_ref(&billing)), Drop::Refused(OTHER_MACHINE.into()));
+    // A project that is not on the thread's machine: refused, in words (cross-machine-projects).
+    assert_eq!(drop_on(st, BY_PROJECT, &group_of(st, BY_PROJECT, &search), std::slice::from_ref(&billing)),
+        Drop::Refused(format!("search is not on devbox. {OTHER_MACHINE}")));
     // Fix frame decoder's harness (Codex) moves its folder: the drop asks first.
     assert!(matches!(drop_on(st, BY_PROJECT, &group_of(st, BY_PROJECT, &billing), std::slice::from_ref(&fix)), Drop::Move { confirm: true, .. }));
     // A thread in use in a terminal cannot be moved.
@@ -70,8 +71,8 @@ fn grouped_by_machine_alone_there_is_nothing_to_move_to() {
     let (c, _) = boot();
     let st = &c.state;
     for g in [
-        Grouping { machine: true, project: false, worktree: false, show_dismissed: false, show_older: false },
-        Grouping { machine: false, project: false, worktree: false, show_dismissed: false, show_older: false },
+        Grouping { machine: true, project: false, worktree: false, tag: false, show_dismissed: false, show_older: false },
+        Grouping { machine: false, project: false, worktree: false, tag: false, show_dismissed: false, show_older: false },
     ] {
         assert!(!can_drag(g));
         for s in secs(st, g) {
@@ -79,18 +80,24 @@ fn grouped_by_machine_alone_there_is_nothing_to_move_to() {
         }
     }
     assert!(can_drag(BY_PROJECT));
-    assert!(can_drag(Grouping { machine: false, project: false, worktree: true, show_dismissed: false, show_older: false }));
+    assert!(can_drag(Grouping { machine: false, project: false, worktree: true, tag: false, show_dismissed: false, show_older: false }));
 }
 
 #[test]
-fn without_the_machine_level_a_group_is_still_one_machines_project() {
+fn without_the_machine_level_a_drop_lands_on_the_threads_own_machine() {
     let (c, _) = common::boot_with_independent_threads();
     let st = &c.state;
-    let g = Grouping { machine: false, project: true, worktree: false, show_dismissed: false, show_older: false };
-    // "api" exists on local and on devbox: two groups, each of its own machine.
-    let users_api = group_of(st, g, &threads::users());
-    assert!(matches!(drop_on(st, g, &users_api, &[threads::fix()]), Drop::Refused(w) if w == OTHER_MACHINE));
-    assert!(matches!(drop_on(st, g, &group_of(st, g, &threads::billing()), &[threads::fix()]), Drop::Move { .. }));
+    let g = Grouping { machine: false, project: true, worktree: false, tag: false, show_dismissed: false, show_older: false };
+    // "api" on local and on devbox is one project, one group (cross-machine-projects); a devbox
+    // thread dropped on it lands in devbox's registration.
+    let api = group_of(st, g, &threads::users());
+    assert_eq!(api.id, group_of(st, g, &threads::billing()).id);
+    match drop_on(st, g, &api, &[threads::fix()]) {
+        Drop::Move { to, .. } => assert_eq!(to.project, project_id(st, &threads::billing())),
+        other => panic!("{other:?}"),
+    }
+    // Not on gpu-box: refused in words.
+    assert!(matches!(drop_on(st, g, &api, &[threads::search()]), Drop::Refused(w) if w == format!("api is not on gpu-box. {OTHER_MACHINE}")));
 }
 
 /// Once `hirdd` lists the checkouts (`worktree/list`), a folder an old thread worked in that git
@@ -134,7 +141,7 @@ fn by_worktree_a_drop_names_the_checkout_and_the_selection_moves_together() {
         s.repo = Some(hird_protocol::RepoLocation { repo: "/home/dev/hird/.git".into(), relative: ".".into(), root: root.into(), worktree_name: name.map(str::to_owned) });
     }
     let st = &c.state;
-    let g = Grouping { machine: true, project: true, worktree: true, show_dismissed: false, show_older: false };
+    let g = Grouping { machine: true, project: true, worktree: true, tag: false, show_dismissed: false, show_older: false };
     let wt = group_of(st, g, &fix);
     match drop_on(st, g, &wt, &[threads::billing(), threads::ci()]) {
         Drop::Move { keys, to, label, confirm } => {

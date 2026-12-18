@@ -193,6 +193,15 @@ the cards it has shown, so Previous finds a card read elsewhere meanwhile. When 
 Desktop and Android share the sidebar projection: resource coordinators appear in
 **Resource coordination** above Pinned until Done and read, then move to **Settled**.
 
+## Projects across machines in the thread list
+
+The thread list follows `hird-core`'s grouping, **Project › Machine › Worktree**
+(cross-machine-projects): one section per machine of a project, a project's sections together,
+each named by the project with its machine beside it. Every row names its machine on its second
+line. The new-thread sentence reads "Create a thread for ‹project› on ‹machine› in the worktree
+‹worktree›"; its machine selector opens as a sheet listing the machines the project is on, a
+disconnected one disabled with its reason.
+
 ## Project icons in the thread list
 
 **Confirmed (owner, 2026-12-03), P476.** Android shows project icons in its thread list
@@ -655,6 +664,11 @@ where the hub reads it, and the field says so.
   over Settings, as the icon actions do ([07](07-ui.md#projects)). *Built:* the dialog lists the
   tiers as radio rows with their lines, from the same descriptor as the egui plate; the row's
   status says *Starts in Auto*.
+- **Target defaults (`target-default-tier`).** **Defaults…** on a target row in Settings →
+  Targets opens a panel under its section with the five tiers as radio rows, from the same
+  descriptor as the egui plate. Saving Full access carries the client's own confirmation
+  (*Use Full access*); a submit whose choice differs from the one confirmed is refused. The row's
+  line begins with *Starts in Full access* (or the tier chosen).
 - **Tell me when it finishes (P629).** Built. In a thread's menu (the action sheet shows
   **Notify**, **Call me** and **Turn off** under it); the row shows a bell. Its notification
   or ring reaches a phone in the background at once ([07](07-ui.md#tell-me-when-it-finishes)).

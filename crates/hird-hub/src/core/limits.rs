@@ -26,6 +26,9 @@ pub(crate) struct LimitsState {
     capable: HashSet<TargetId>,
     /// When each target was last asked to refresh.
     asked: HashMap<TargetId, Instant>,
+    /// Targets whose limits are known since the hub started: they answered `provider/rateLimits`
+    /// (with or without reports), the ask failed, or no instance there reports limits.
+    answered: HashSet<TargetId>,
 }
 
 impl LimitsState {
@@ -40,7 +43,11 @@ impl Core {
     }
 
     pub(super) fn limits_result(&self) -> Value {
-        to_value(&self.limits.book.accounts(|id| self.limits_online(id)))
+        let mut result = self.limits.book.accounts(|id| self.limits_online(id));
+        let mut known = self.limits.book.targets();
+        known.extend(self.limits.answered.iter().cloned());
+        result.known = known.into_iter().collect();
+        to_value(&result)
     }
 
     /// Tells the windows; `store`: the book changed (not only who is online).
@@ -56,10 +63,12 @@ impl Core {
     /// A target's provider list arrived: ask for its rate limits when it has any.
     pub(super) fn limits_providers(&mut self, id: &TargetId, providers: &[ProviderDescriptor]) {
         if providers.iter().any(|p| p.capabilities.contains(&Capability::RateLimits)) {
-            self.limits.capable.insert(id.clone());
+            self.limits_capable(id);
             self.limits_ask(id, false);
         } else {
             self.limits.capable.remove(id);
+            // No instance there has limits to report (or an older `hirdd`): they are known.
+            self.limits_known(id);
         }
     }
 
@@ -71,10 +80,42 @@ impl Core {
 
     /// The target's answer to `provider/rateLimits`.
     pub(super) fn limits_answered(&mut self, id: &TargetId, outcome: Result<Value, ErrorObject>) {
-        let Ok(result) = outcome.and_then(|w| self.decode_typed::<ProviderRateLimits>(id, w)) else { return };
+        let Ok(result) = outcome.and_then(|w| self.decode_typed::<ProviderRateLimits>(id, w)) else {
+            // Nothing more will come from this ask: what is known is what there is.
+            self.limits_known(id);
+            return;
+        };
         let ProviderRateLimitsResult { instances } = result;
-        if self.limits.book.replace_target(id, instances) {
-            self.limits_changed(true);
+        let first = self.limits.answered.insert(id.clone());
+        let changed = self.limits.book.replace_target(id, instances);
+        // A first answer makes the target's limits known, even when it changed nothing.
+        if changed || first {
+            self.limits_changed(changed);
+        }
+    }
+
+    /// One provider of a target changed (`provider/updated`): one that now reports limits (a
+    /// harness that came back) makes the target's limits unknown until it is asked.
+    pub(super) fn limits_provider_updated(&mut self, id: &TargetId, provider: &ProviderDescriptor) {
+        if provider.capabilities.contains(&Capability::RateLimits) && !self.limits.capable.contains(id) {
+            self.limits_capable(id);
+            self.limits_ask(id, false);
+        }
+    }
+
+    /// The target has an instance with `rateLimits`. When it had none (its limits were known
+    /// because nothing reported them), they are not known again until it answers: the windows
+    /// are told before they see that instance ready.
+    fn limits_capable(&mut self, id: &TargetId) {
+        if self.limits.capable.insert(id.clone()) && self.limits.answered.remove(id) {
+            self.limits_changed(false);
+        }
+    }
+
+    /// The target's limits are known from now on; the windows are told the first time.
+    fn limits_known(&mut self, id: &TargetId) {
+        if self.limits.answered.insert(id.clone()) {
+            self.limits_changed(false);
         }
     }
 
@@ -97,6 +138,7 @@ impl Core {
     pub(super) fn limits_forget(&mut self, id: &TargetId) {
         self.limits.capable.remove(id);
         self.limits.asked.remove(id);
+        self.limits.answered.remove(id);
         if self.limits.book.remove_target(id) {
             self.limits_changed(true);
         }

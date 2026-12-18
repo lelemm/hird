@@ -8,8 +8,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Address, EffortId, InstanceId, MeshPeer, MessageId, ModeId, ModeInfo, ModelId, OpId, ProjectRef, ProviderDescriptor,
-    Delivery, TargetId, TargetName, TargetPath, ThreadState, Timestamp, TurnId,
+    Address, EffortId, InstanceId, MeshPeer, MessageId, ModeId, ModeInfo, ModelId, OpId, ProjectIconRepoIdentity, ProjectId,
+    ProjectRef, ProviderDescriptor, Delivery, TargetId, TargetName, TargetPath, ThreadState, Timestamp, TurnId,
 };
 use crate::macros::{open_enum, open_union};
 
@@ -72,6 +72,65 @@ pub struct MeshMessage {
     /// Prompt a worker once if this message from its parent starts a turn that ends silently.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_reminder: Option<bool>,
+    /// The sender's project, stamped by the sender's `hirdd` (cross-machine-projects). The
+    /// recipient names it in the frame when it is not the recipient's own project. A label
+    /// only: absent from an older `hirdd`, and for a sender in no registered project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_project: Option<MeshProjectLabel>,
+}
+
+/// A thread's project as other agents are told it (cross-machine-projects).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshProjectLabel {
+    /// The project's name.
+    pub name: String,
+    /// Its P481 repository identity, when known. Two projects are the same when their known
+    /// identities are equal; without one, a project is only itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<ProjectIconRepoIdentity>,
+}
+
+/// Which project a hub-answered query is about (cross-machine-projects). Exactly one of the
+/// two is used: `identity` (a `known` P481 identity) wins over `name`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshProjectSelector {
+    /// The project's P481 repository identity (`known` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<ProjectIconRepoIdentity>,
+    /// The project's name, matched exactly after case folding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// One registration of a project on one target.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshProjectCheckout {
+    /// The target.
+    pub target: TargetId,
+    /// Its name.
+    pub target_name: TargetName,
+    /// Whether the hub is connected to it now.
+    pub reachable: bool,
+    /// The registration on that target.
+    pub project_id: ProjectId,
+    /// Its folder, absolute on that target.
+    pub folder: TargetPath,
+}
+
+/// A project as the hub knows it: every registration that shares one identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshProjectInfo {
+    /// The project's name (the earliest registration's).
+    pub name: String,
+    /// Its identity; absent for a registration without a known one (a project on its own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<ProjectIconRepoIdentity>,
+    /// Its registrations, by target name.
+    pub checkouts: Vec<MeshProjectCheckout>,
 }
 
 open_enum! {
@@ -271,9 +330,15 @@ pub struct SpawnThreadQuery {
     /// project" from `projectKey`; it confirms the directory exists before starting anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<TargetPath>,
-    /// The caller's project cross-target key (normalised remote URL).
+    /// The caller's project cross-target key (normalised remote URL). Kept for an older
+    /// destination, which resolves the checkout from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_key: Option<String>,
+    /// The project's P481 repository identity (`known` only, cross-machine-projects). A
+    /// current destination resolves the checkout from it — its registration of that identity —
+    /// and ignores `projectKey`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_identity: Option<ProjectIconRepoIdentity>,
     /// Title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -311,6 +376,14 @@ pub struct SpawnThreadQuery {
     /// the address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_peer: Option<Box<MeshPeer>>,
+    /// The caller's project, for the frame of the worker's task (a label, like `callerPeer`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_project: Option<MeshProjectLabel>,
+    /// What HIRD tells the worker about its checkout, framed as a notice from HIRD before the
+    /// task (a project cloned from a bundle has no access to `origin` there,
+    /// cross-machine-projects). Plain text, written by `hirdd`, never by an agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_note: Option<String>,
 }
 
 /// `findThreads`: find threads across every target by id or fuzzy title. Answered by the hub
@@ -326,6 +399,10 @@ pub struct FindThreadsQuery {
     /// Only threads in this state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<ThreadState>,
+    /// Only threads of the project with this name (case-folded exact match), on every target
+    /// it is on (cross-machine-projects).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     /// The cursor of a previous page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
@@ -363,6 +440,10 @@ pub struct SearchTextQuery {
     /// Only threads of this target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only_target: Option<TargetId>,
+    /// Only threads of the project with this name (case-folded exact match), on every target
+    /// it is on (cross-machine-projects).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     /// The cursor of a previous page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
@@ -372,7 +453,28 @@ pub struct SearchTextQuery {
 /// `target` is ignored.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct ListTargetsQuery {}
+pub struct ListTargetsQuery {
+    /// Also say where this project is registered, on every target (cross-machine-projects).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<MeshProjectSelector>,
+}
+
+/// `projectThreads`: `list_threads` scope `project` — one project's threads on every target
+/// it is on (cross-machine-projects). Answered by the hub from its thread index (no fan-out);
+/// the query's `target` is ignored.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectThreadsQuery {
+    /// The project.
+    pub project: MeshProjectSelector,
+    /// The filter: `text`, `state`, `includeInactive`, `limit` (default 20, at most 50) and
+    /// `cursor` are used; the rest is ignored.
+    #[serde(default)]
+    pub filter: MeshThreadFilter,
+    /// Only threads of this provider (an instance id or words of its name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
 
 /// `stopThread`: interrupt a thread there. Only for the caller's own workers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -430,8 +532,18 @@ open_union! {
         SearchText(SearchTextQuery) = "searchText",
         /// `list_targets` (answered by the hub).
         ListTargets(ListTargetsQuery) = "listTargets",
+        /// `list_threads` scope `project`, on every target (answered by the hub).
+        ProjectThreads(ProjectThreadsQuery) = "projectThreads",
         /// `connection_diagnostics` (answered by the hub).
         ConnectionDiagnostics(ConnectionDiagnosticsQuery) = "connectionDiagnostics",
+        /// What the destination has for a project it may clone (`meshClone`).
+        CloneCheck(super::CloneCheckQuery) = "cloneCheck",
+        /// Start a clone of the project there (`meshClone`).
+        CloneStart(super::CloneStartQuery) = "cloneStart",
+        /// The next bundle bytes for a clone there (`meshClone`).
+        CloneChunk(super::CloneChunkQuery) = "cloneChunk",
+        /// Where a clone there stands; or cancel it (`meshClone`).
+        CloneStatus(super::CloneStatusQuery) = "cloneStatus",
     }
 }
 
@@ -664,6 +776,29 @@ pub struct TargetCount {
 pub struct ListTargetsReply {
     /// Every target.
     pub targets: Vec<TargetCount>,
+    /// The asked project's registrations, when `project` was asked for: one entry per
+    /// distinct identity that matched (none when nothing did). Absent from an older hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects: Option<Vec<MeshProjectInfo>>,
+}
+
+/// `projectThreads` reply: one page, most recent activity first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectThreadsReply {
+    /// This page.
+    pub threads: Vec<MeshThreadInfo>,
+    /// How many matched in all.
+    pub total: u32,
+    /// The next page, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// The project's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The targets the project is on, by name.
+    #[serde(default)]
+    pub targets: Vec<TargetName>,
 }
 
 /// `readThread` reply.
@@ -762,8 +897,18 @@ open_union! {
         SearchText(SearchTextReply) = "searchText",
         /// `listTargets`.
         ListTargets(ListTargetsReply) = "listTargets",
+        /// `projectThreads`.
+        ProjectThreads(ProjectThreadsReply) = "projectThreads",
         /// `connection_diagnostics` (answered by the hub).
         ConnectionDiagnostics(ConnectionDiagnosticsReply) = "connectionDiagnostics",
+        /// `cloneCheck`.
+        CloneCheck(super::CloneCheckReply) = "cloneCheck",
+        /// `cloneStart`.
+        CloneStart(super::CloneStatusReply) = "cloneStart",
+        /// `cloneChunk`.
+        CloneChunk(super::CloneStatusReply) = "cloneChunk",
+        /// `cloneStatus`.
+        CloneStatus(super::CloneStatusReply) = "cloneStatus",
     }
 }
 

@@ -500,6 +500,17 @@ pub mod names {
     pub const RATE_LIMITS_GET: &str = "hub/rateLimits/get";
     /// Hub → window notification: those accounts changed ([`RateLimitsResult`]).
     pub const RATE_LIMITS_CHANGED: &str = "hub/rateLimits/changed";
+    /// Hub → window notification: something about a project's one name the user is told once —
+    /// a later rename replaced another, or a rename the hub sent is uncertain or was refused
+    /// (cross-machine-projects) ([`HubProjectNameNotice`]).
+    pub const PROJECT_NAME_NOTICE: &str = "hub/projects/nameNotice";
+}
+
+/// `hub/projects/nameNotice` params: one window-wide notice, as a sentence.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubProjectNameNotice {
+    pub text: String,
 }
 
 /// Largest edge the hub will produce for an inline upload preview.
@@ -1691,6 +1702,9 @@ pub struct DaemonSummary {
     /// The daemon can clone a repository into a new project (`project/clone`).
     #[serde(default)]
     pub project_clone: bool,
+    /// The daemon keeps a projects folder (`target/projectsFolder`, cross-machine-projects).
+    #[serde(default)]
+    pub projects_folder: bool,
     /// The daemon lists and creates a project's worktrees (`worktree/list`,
     /// `worktree/create`, P609).
     #[serde(default)]
@@ -1796,6 +1810,44 @@ pub struct TargetEntry {
     pub enabled: bool,
     /// Its connection state now.
     pub state: ConnectionState,
+    /// The permission tier new threads on this target start in (target-default-tier).
+    /// Always sent by a hub that keeps one (`harnessDefault` when none is set); absent from an
+    /// older hub, which then offers no way to set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_tier: Option<TargetDefaultTier>,
+}
+
+open_enum! {
+    /// The permission tier a target's new threads start in (target-default-tier), by tier
+    /// (P437) so that it reads the same for every provider. Unlike a project's default it may be
+    /// `fullAccess`: the user confirms that once, when saving it (the owner's decision,
+    /// 2026-12-17). A worker started by an agent never gets it; schedules never do either.
+    pub enum TargetDefaultTier fallback Other {
+        /// No default: a new thread starts in its harness's own default mode.
+        HarnessDefault = "harnessDefault",
+        /// The `readOnly` tier: it changes nothing.
+        ReadOnly = "readOnly",
+        /// The `ask` tier: anything that changes something asks first.
+        Ask = "ask",
+        /// The `auto` tier: the harness lets some changes proceed and asks about the rest.
+        Auto = "auto",
+        /// The `fullAccess` tier: it never asks.
+        FullAccess = "fullAccess",
+    }
+}
+
+impl TargetDefaultTier {
+    /// The mode tier a new thread starts in; `None` for the harness default or a value this
+    /// build does not know (never read as a more permissive tier).
+    pub fn mode_tier(&self) -> Option<crate::ModeTier> {
+        Some(match self {
+            Self::ReadOnly => crate::ModeTier::ReadOnly,
+            Self::Ask => crate::ModeTier::Ask,
+            Self::Auto => crate::ModeTier::Auto,
+            Self::FullAccess => crate::ModeTier::FullAccess,
+            Self::HarnessDefault | Self::Other(_) => return None,
+        })
+    }
 }
 
 /// `hub/targets/list` params.
@@ -1841,6 +1893,9 @@ pub struct TargetsUpdateParams {
     /// New transport.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport: Option<TargetTransport>,
+    /// New default tier for its new threads; only on a hub whose entries carry `defaultTier`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_tier: Option<TargetDefaultTier>,
 }
 
 /// `hub/targets/remove` params. Removing a target deletes its cache rows.
@@ -2009,9 +2064,21 @@ pub struct AccountRateLimits {
     pub at: crate::Timestamp,
     /// Every target that reported this account.
     pub targets: Vec<TargetId>,
+    /// Every provider instance that reported this account, with its target: a new thread's
+    /// picker keeps an instance whose account has reached its limit out of reach.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instances: Vec<AccountInstance>,
     /// No connected target reports this account now: the values are the last known.
     #[serde(default)]
     pub stale: bool,
+}
+
+/// A provider instance on a target ([`AccountRateLimits::instances`]).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountInstance {
+    pub target: TargetId,
+    pub instance: crate::InstanceId,
 }
 
 /// `hub/rateLimits/get` result and `hub/rateLimits/changed` params.
@@ -2020,6 +2087,12 @@ pub struct AccountRateLimits {
 pub struct RateLimitsResult {
     /// One entry per account that reports at least one window.
     pub accounts: Vec<AccountRateLimits>,
+    /// The targets whose rate limits the hub knows: answered since the hub started (even with no
+    /// reports, or with an error), have no instance with `rateLimits`, or kept from before. A target not listed (not connected yet, or not answered yet) may still turn out to
+    /// be at a limit; a new-thread draft there does not take its default instance as its own
+    /// yet (`new-thread-rate-limit`). Absent from an older hub.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known: Vec<TargetId>,
 }
 
 /// `hub/preview/tunnel`: one TCP connection to `host:port` on the target, carried over this

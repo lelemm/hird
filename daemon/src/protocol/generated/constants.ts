@@ -94,6 +94,7 @@ import type {
   ItemReadResult,
   MeshBudgetParams,
   MeshBudgetResult,
+  MeshCloneCancelParams,
   MeshDeliverParams,
   MeshPolicyParams,
   MeshPolicyResult,
@@ -130,6 +131,7 @@ import type {
   ProjectResult,
   ProjectSetDefaultTierParams,
   ProjectSetDiscoveryParams,
+  ProjectsFolderResult,
   ProviderInstanceAddParams,
   ProviderInstanceListResult,
   ProviderInstanceMaintainParams,
@@ -153,6 +155,7 @@ import type {
   ScheduleResult,
   ScheduleSaveParams,
   ScheduleSetPausedParams,
+  SetProjectsFolderParams,
   SkillsListParams,
   SkillsListResult,
   StreamCreditParams,
@@ -449,6 +452,8 @@ export const METHODS = {
   PROJECT_LIST: "project/list",
   PROJECT_CREATE: "project/create",
   PROJECT_CLONE: "project/clone",
+  TARGET_PROJECTS_FOLDER: "target/projectsFolder",
+  TARGET_SET_PROJECTS_FOLDER: "target/setProjectsFolder",
   PROJECT_RENAME: "project/rename",
   PROJECT_CHANGE_FOLDER: "project/changeFolder",
   PROJECT_SET_DISCOVERY: "project/setDiscovery",
@@ -485,6 +490,7 @@ export const METHODS = {
   MESH_ROSTER: "mesh/roster",
   MESH_POLICY: "mesh/policy",
   MESH_BUDGET: "mesh/budget",
+  MESH_CLONE_CANCEL: "mesh/cloneCancel",
   MESH_USAGE: "mesh/usage",
   FORGE_PRS: "forge/prs",
   FORGE_PREPARE: "forge/prepare",
@@ -507,6 +513,7 @@ export const NOTIFICATIONS = {
   DIALOG_RESULT: "dialog/result",
   PROJECT_ICON_PROGRESS: "projectIcon/progress",
   PROJECT_UPDATED: "project/updated",
+  TARGET_PROJECTS_FOLDER_CHANGED: "target/projectsFolderChanged",
   SCHEDULE_CHANGED: "schedule/changed",
   TARGET_BROWSER_CHANGED: "targetBrowser/changed",
   TARGET_BROWSER_TABS_CHANGED: "targetBrowser/tabsChanged",
@@ -862,6 +869,10 @@ export interface RequestMap {
   "project/create": { params: ProjectCreateParams; result: ProjectResult };
   /** Clone a repository into a new folder and create a project there (`projectClone`). */
   "project/clone": { params: ProjectCloneParams; result: ProjectResult };
+  /** The target's projects folder (`projectsFolder`, cross-machine-projects). */
+  "target/projectsFolder": { params: Empty; result: ProjectsFolderResult };
+  /** Set or clear the target's projects folder (`projectsFolder`). */
+  "target/setProjectsFolder": { params: SetProjectsFolderParams; result: ProjectsFolderResult };
   /** Rename a project. */
   "project/rename": { params: ProjectRenameParams; result: ProjectResult };
   /** Turn thread discovery off or on for one project (P428). */
@@ -934,6 +945,8 @@ export interface RequestMap {
   "mesh/policy": { params: MeshPolicyParams; result: MeshPolicyResult };
   /** Read or continue an orchestration's budget. */
   "mesh/budget": { params: MeshBudgetParams; result: MeshBudgetResult };
+  /** Cancel a clone for a worker (`meshClone` item, cross-machine-projects). */
+  "mesh/cloneCancel": { params: MeshCloneCancelParams; result: Empty };
   /** Target → hub → the root's target: spending counted against a root on another target. */
   "mesh/usage": { params: MeshUsageParams; result: MeshUsageResult };
   /** The pull requests whose head is a thread's branch, and what can be done with them. */
@@ -974,6 +987,8 @@ export interface NotificationMap {
   "projectIcon/progress": ProjectIconOperation;
   /** The project list changed (created, renamed, deleted); carries every project. */
   "project/updated": ProjectListResult;
+  /** The target's projects folder changed (`projectsFolder`). The hub relays it. */
+  "target/projectsFolderChanged": ProjectsFolderResult;
   /** A schedule was saved, ran, was paused or deleted (P627). The hub relays it. */
   "schedule/changed": ScheduleChangedParams;
   /** The target's browsers, profiles or pairings changed (P638); carries the whole list. */
@@ -1178,6 +1193,8 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "project/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "project/create": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/clone": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "target/projectsFolder": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "target/setProjectsFolder": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/rename": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/changeFolder": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/setDiscovery": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
@@ -1214,6 +1231,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "mesh/roster": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/policy": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/budget": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "mesh/cloneCancel": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "mesh/usage": { direction: "both", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "forge/prs": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "forge/prepare": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
@@ -1242,6 +1260,7 @@ export const NOTIFICATION_INFO: { readonly [N in keyof NotificationMap]: Notific
   "dialog/result": { direction: "daemonToChannel", class: "control" },
   "projectIcon/progress": { direction: "daemonToHost", class: "control" },
   "project/updated": { direction: "daemonToHost", class: "control" },
+  "target/projectsFolderChanged": { direction: "daemonToHost", class: "control" },
   "schedule/changed": { direction: "daemonToHost", class: "control" },
   "targetBrowser/changed": { direction: "daemonToHost", class: "control" },
   "targetBrowser/tabsChanged": { direction: "daemonToHost", class: "control" },

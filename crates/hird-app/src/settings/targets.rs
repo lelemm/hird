@@ -54,6 +54,11 @@ pub(super) fn show(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
         let columns = Columns::new(ui, section);
         for row in &section.rows {
             target_row(ui, app, actions, row, &columns);
+            if row.target.is_some() && app.ui.set.target_defaults.as_ref().is_some_and(|d| Some(&d.target) == row.target.as_ref()) {
+                ui.add_space(space::S);
+                defaults_plate(ui, app, &row.name);
+                ui.add_space(space::S);
+            }
         }
         if let Some(note) = &section.note {
             ui.add_space(section.note_gap());
@@ -80,6 +85,31 @@ pub(super) fn show(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
     let focus = ui.memory(|mem| mem.focused());
     ui.data_mut(|data| data.insert_temp(Id::unique("settings.lastTargetFocus"), focus));
     confirmation(ui, app, actions);
+    projects_folder_editor(ui, app);
+}
+
+/// Settings → Targets › Projects folder… (cross-machine-projects): the folder, typed or
+/// chosen with the machine's folder picker; Save sends it (`target/setProjectsFolder`).
+fn projects_folder_editor(ui: &Ui, app: &mut HirdApp) {
+    let Some((target, folder)) = app.ui.projects_folder_edit.clone() else { return };
+    let machine = app.client.state.target_name(&target).to_string();
+    let view = model::projects_folder_dialog(&machine, &folder);
+    for event in ux_dialog::show(ui.ctx(), &app.p, &view) {
+        match event {
+            ux_dialog::Event::Edit(name, text) if name == "folder" => app.ui.projects_folder_edit = Some((target.clone(), text)),
+            ux_dialog::Event::Press(name, _) if name == "browse" => {
+                crate::folder_picker::ensure_home(app, &target);
+                crate::folder_picker::open(app, &target, if folder.trim().is_empty() { "~" } else { &folder }, crate::folder_picker::PickerFor::ProjectsFolderSetting);
+            }
+            ux_dialog::Event::Action(name) if name == "save" => {
+                app.client.set_projects_folder(&target, &folder);
+                app.ui.projects_folder_edit = None;
+            }
+            ux_dialog::Event::Action(name) if name == "cancel" => app.ui.projects_folder_edit = None,
+            _ => {}
+        }
+    }
+    crate::folder_picker::show(ui.ctx(), app, crate::folder_picker::PickerFor::ProjectsFolderSetting);
 }
 
 fn section_header(ui: &mut Ui, app: &mut HirdApp, section: &Section) {
@@ -245,8 +275,14 @@ fn target_row(
     let p = app.p;
     let id = format!("settings.row.{}", row.id);
     let width = ui.available_width();
-    let controls_width: f32 = columns.actions.iter().map(|(_, w)| w).sum();
     let toggle_x = width - control::TOGGLE_W;
+    // Stacked and still too narrow for every button: Defaults… takes a line of its own under the
+    // others, right-aligned with them, so no button leaves the row.
+    let all_width: f32 = columns.actions.iter().map(|(_, w)| w).sum();
+    let has_defaults = row.actions.iter().any(|a| a.id == ActionId::Defaults);
+    let split = columns.stacked && has_defaults && toggle_x - space::L - all_width < 0.0;
+    let line: Vec<(ActionId, f32)> = columns.actions.iter().copied().filter(|(slot, _)| !split || *slot != ActionId::Defaults).collect();
+    let controls_width: f32 = line.iter().map(|(_, w)| w).sum();
     let actions_x = toggle_x - space::L - controls_width;
     let status_x = if columns.stacked {
         width
@@ -266,18 +302,18 @@ fn target_row(
     } else {
         row::ONE
     };
-    let controls_row = if columns.stacked { row::ONE } else { 0.0 };
+    let controls_row = if columns.stacked { row::ONE * if split { 2.0 } else { 1.0 } } else { 0.0 };
     let (full, _) = ui.allocate_exact_size(vec2(width, name_row + controls_row), Sense::hover());
     let toggle_left = full.left() + toggle_x;
     let actions_left = full.left() + actions_x;
     let status_right = full.left() + status_x;
     let status_left = status_right - columns.status;
-    let control_y = full.bottom()
-        - (if columns.stacked {
-            controls_row
-        } else {
-            name_row
-        }) / 2.0;
+    // The first controls line's middle (the only one unless Defaults… was split off).
+    let control_y = if columns.stacked {
+        full.bottom() - controls_row + row::ONE / 2.0
+    } else {
+        full.bottom() - name_row / 2.0
+    };
     let name_top = full.top() + (name_row - name_height - caption_height) / 2.0;
     let name_rect = Rect::from_min_size(pos2(full.left(), name_top), vec2(name_width, name_height));
     let label = single_line(ui, name_rect, &row.name, name_font, p.text, false);
@@ -365,12 +401,19 @@ fn target_row(
         }
     }
     let mut x = actions_left;
-    for &(slot, width) in &columns.actions {
+    let defaults_y = full.bottom() - row::ONE / 2.0;
+    let slots = line.iter().copied().chain(split.then_some((ActionId::Defaults, 0.0)));
+    for (slot, width) in slots {
         if let Some(action) = row.actions.iter().find(|action| {
             action.id.row_slot() == slot
         }) {
             let size = ux::button_size(ui, &button_text(action));
-            let hit = Rect::from_min_size(pos2(x + width - size.x, control_y - size.y / 2.0), size);
+            let hit = if split && slot == ActionId::Defaults {
+                // Its own line, its right edge under the last button's.
+                Rect::from_min_size(pos2(actions_left + controls_width - size.x, defaults_y - size.y / 2.0), size)
+            } else {
+                Rect::from_min_size(pos2(x + width - size.x, control_y - size.y / 2.0), size)
+            };
             let response = action_at(
                 ui,
                 &p,
@@ -407,8 +450,15 @@ fn target_action(
         return;
     }
     match action.id {
+        ActionId::Defaults => {
+            app.ui.set.target_defaults = hird_core::target_defaults::Plate::open(&app.client.state, target);
+        }
         ActionId::Retry => actions.push(Action::Retry(target.clone())),
         ActionId::UpdateDaemon => actions.push(Action::UpdateDaemon(target.clone())),
+        ActionId::ProjectsFolder => {
+            let current = app.client.state.projects_folders.get(target).cloned().flatten().unwrap_or_default();
+            app.ui.projects_folder_edit = Some((target.clone(), current));
+        }
         ActionId::SetUp => {
             if let Some(entry) = app.client.state.target(target)
                 && let TargetTransport::Ssh(transport) = &entry.entry.transport
@@ -892,6 +942,79 @@ pub(crate) fn inline_plate<R>(
         },
     );
     frame
+}
+
+/// **Defaults…** (target-default-tier): the target's **New threads start in** — Harness
+/// default, Read only, Ask, Auto or Full access, by tier, from the descriptor Android's panel also
+/// uses. Saving Full access first asks once, naming the target.
+fn defaults_plate(ui: &mut Ui, app: &mut HirdApp, target_name: &str) {
+    use hird_core::target_defaults as td;
+    let Some(mut plate) = app.ui.set.target_defaults.clone() else { return };
+    let p = app.p;
+    let mut save = false;
+    let mut cancel = false;
+    let mut confirm = false;
+    let blocked = plate.save_blocked(&app.client.state);
+    let title = if plate.confirming { td::confirm_title(target_name) } else { td::TITLE.to_owned() };
+    inline_plate(ui, &p, "settings.targets.defaults", &title, |ui, p| {
+        if plate.confirming {
+            ui.label(egui::RichText::new(td::confirm_body(target_name)).color(p.text));
+        } else {
+            ui.label(td::FIELD);
+            for option in td::options() {
+                let response = ui.radio(plate.key == option.key, option.label);
+                if response.clicked() {
+                    plate.key = option.key;
+                    plate.error = None;
+                }
+                ux_side::record_visible(ui, format!("settings.targets.defaults.{}", option.key),
+                    Anchor { visual: response.rect, hit: Some(response.rect), text: None });
+                ui.label(egui::RichText::new(option.detail).color(p.text2));
+                ui.add_space(space::S);
+            }
+            ui.label(egui::RichText::new(td::NOTE).color(p.text2));
+        }
+        if let Some(error) = &plate.error {
+            ui.label(egui::RichText::new(error).color(p.needs));
+        }
+        ui.add_space(space::L);
+        ui.horizontal(|ui| {
+            if plate.confirming {
+                // Cancel first and focused by default: the dangerous choice is a deliberate act.
+                cancel = ui.button("Cancel").clicked();
+                let r = ui.add(egui::Button::new(egui::RichText::new(td::CONFIRM_FULL_ACCESS).color(p.needs)));
+                ux_side::record_visible(ui, "settings.targets.defaults.confirm", Anchor { visual: r.rect, hit: Some(r.rect), text: None });
+                confirm = r.clicked();
+            } else {
+                let r = ui.add_enabled(blocked.is_none(), egui::Button::new(td::SAVE));
+                ux_side::record_visible(ui, "settings.targets.defaults.submit", Anchor { visual: r.rect, hit: Some(r.rect), text: None });
+                save = r.clicked();
+                if let Some(reason) = blocked {
+                    r.on_disabled_hover_text(reason);
+                }
+                cancel = ui.button("Cancel").clicked();
+            }
+        });
+    });
+    if save && plate.needs_confirmation() {
+        plate.confirming = true;
+    } else if (save || confirm) && let Some(option) = td::option(plate.key) {
+        if app.client.set_target_default_tier(&plate.target, option.tier) {
+            app.ui.set.target_defaults = None;
+            return;
+        }
+        plate.confirming = false;
+        plate.error = Some("This hub cannot keep a target's default mode; update it first.".into());
+    }
+    if cancel || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if plate.confirming {
+            plate.confirming = false;
+        } else {
+            app.ui.set.target_defaults = None;
+            return;
+        }
+    }
+    app.ui.set.target_defaults = Some(plate);
 }
 
 fn reveal_flow(ui: &Ui, rect: Rect) {

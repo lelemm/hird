@@ -260,6 +260,35 @@ Muting is about the user's attention, not the agent's behaviour: nothing about t
 changes for the agents that work with it. Archive uses the harness's own archive where it has
 one, and asks for confirmation first (D111).
 
+### Tags
+
+**Proposed** ([thread-tags](decisions/thread-tags.md)). Tags are the user's own labels for
+threads. Each has a **name** (unique, ignoring case, at most 40 characters), a **colour**
+(`#rrggbb`; the editor offers twelve swatches) and a **description** (what the tag is for, at
+most 500 characters). There is **one list of tags for the whole hub** — not per machine,
+target or project — so a tag means the same on every thread, whatever harness or machine runs
+it. Like pin and mute, tags are **host preferences** (D92): the hub keeps the list and each
+thread's tags in its durable store (`hub/tags/get|put|delete`, `hub/tags/changed`; a thread's
+tags are the `tags` of its `hub/view/*` entry), the daemon never hears of them, and Clear cache
+does not touch them. A tagged thread counts as kept (`thread/keep`), so discovery caps never cut
+it.
+
+- **Finding tags:** both the dialog and Settings → Tags have a **Filter**: the Commander's fuzzy
+  match over names and descriptions (a name match counts double), best first; empty, the list's
+  own order.
+- **Making tags:** Settings → **Tags**: New tag…, Edit, Delete. Deleting a tag asks a second time,
+  saying how many threads wear it; every thread loses it.
+- **Tagging threads:** the thread menu's **Tags…**, or **Tag selected (n)…** for a selection,
+  opens a dialog on its Filter, with the tags it shows as a checklist (each with its colour),
+  **Save**, **Manage tags…** and Cancel. It is driven from the keyboard without leaving the
+  filter: type to narrow, ↑ ↓ move the cursor, **Space** ticks the row under it (with no cursor
+  Space types), **Enter** saves. For several threads a box starts ticked when all of them wear the
+  tag; only the boxes the user changes are applied, so other tags stay as they were on each
+  thread. On Android the filter narrows the boxes as it is typed.
+- **Seeing them:** a row shows its tags as small dots of their colours at the end of its second
+  line (the names on hover; read out on Android). Grouping by tag ([below](#sidebar-grouping))
+  lists a section per tag.
+
 ### Unseen: a turn that finished while nobody looked
 
 **Decided (D114).** When a thread's turn ends — its state moves from running, needs you, or
@@ -954,27 +983,68 @@ turns are indexed live and stay within that slack.
 
 ## Sidebar grouping
 
-Three levels — machine (origin), project, worktree — each independently switchable at any
-time. The desktop list is flat, not a tree: when the machine level is on, its sticky
-header sits above its project/worktree groups. The current group header sticks below it,
-and clicking the machine heading collapses or expands its groups.
+Three levels — project, machine (origin), worktree — each independently switchable at any
+time, always in that order (or Tag on its own, below): **Project › Machine › Worktree** (cross-machine-projects; the
+order is fixed). A project is every registration that shares a P481 repository identity
+(normalised effective fetch `origin` plus the folder relative to the checkout root), on
+whichever machines; a registration without a known identity is a project of its own, and
+`crossTargetKey` is never used to merge. The desktop list is flat, not a tree: with two or
+more levels ticked, every level but the last is a sticky heading above the sections it holds,
+the headings stacking at the top of the list as it scrolls. Clicking a heading folds or opens
+everything under it.
 
 ```
-devbox                                 ← sticky machine header
-hird · feature/protocol
-  ▶ Fix frame decoder                            2m
-  ○ Explain the handshake                        2h
-local
-api · main
-  ▶ Migrate auth module — orchestrator          3 👥
+hird                                   ← sticky project heading (icon, name)
+  devbox                               ← sticky machine sub-heading (connection state)
+  feature/protocol                     ← worktree group (when ticked)
+    ▶ Fix frame decoder                         2m
+      ⎇ devbox · feature/protocol +3
+  local · offline · Retry
+    ○ Explain the handshake                     2h
+      ⎇ local · main
+api
+  devbox
+    ▶ Migrate auth module — orchestrator       3 👥
+      ⎇ devbox · main
 ```
 
-| Origin | Project | Worktree | Desktop result |
+| Project | Machine | Worktree | Desktop result |
 | --- | --- | --- | --- |
-| on | on | on | Collapsible sticky machine heading above the sticky `project · worktree` heading |
-| off | on | on | Sticky `project · worktree · machine` sections without separate machine headings |
-| on | off | off | One sticky section per machine |
+| on | on | on | Sticky project heading › sticky machine sub-heading › sticky worktree groups |
+| on | on | off | Sticky project heading › one sticky group per machine (the default) |
+| on | off | on | Sticky project heading › one sticky group per worktree, the project's machines together |
+| on | off | off | One sticky section per project, its machines together |
+| off | on | on | Sticky machine heading › sticky worktree groups |
+| off | on | off | One sticky section per machine |
+| off | off | on | One sticky section per worktree |
 | off | off | off | No group headers: one list, newest first |
+
+- The **project heading** carries the project's icon and name and holds what applies to the
+  whole project: fold, **Mark all as read**, and **New Thread** (a draft with a machine
+  choice, starting on the project's default machine — see
+  [07](07-ui.md#new-thread)). The name is the registrations' name, kept equal on every
+  target; while two still differ, the earliest registration's.
+- A **machine sub-heading** per machine that has threads of the project is quiet and sticky
+  under the project heading. It carries the connection state (offline, older daemon, Retry)
+  and that registration's own items: thread discovery (P428), **Defaults…** (P628),
+  **Show older**, **Change folder…** and **New Thread** on that machine.
+- **Every thread row and every worker row names its machine** on line 2, after the harness
+  logo, so where it runs is always visible.
+- **Offline (P621):** a project moves under **Offline** only when every machine it is on is
+  disconnected; otherwise only that machine's sub-heading says so.
+- A project's sections stay together, ordered by the project's latest activity; under it,
+  machines by their latest activity.
+- Section ids are `g|p:<project key>|m:<machine>|b:<worktree>` (each part while its level is
+  ticked); a project's key is `@<identity>` or, without one, its registration's window id.
+  Remembered folds from the old order are not migrated.
+- Android, Schedules and the Commander use the same groups (`hird-core`); Android lists them
+  without the headings, a project's sections together. Desktops stay grouped by machine.
+
+**Tag** is a fourth choice of the Group menu, and it stands alone: ticking it unticks machine,
+project and worktree, and ticking any of those unticks it. Grouped by tag, the list has one
+section per tag, in the order of the tag list (a dot of the tag's colour before its name, its
+description on hover), then **No tag**. A thread with several tags is listed under each of
+them; Pinned, Muted, Settled and Archived keep their own sections as with every grouping.
 
 Within any group, threads sort by last activity, which is also the age shown on the row. Last
 activity is a turn starting or ending, a rename, and — so a long turn does not show the age of
@@ -1011,7 +1081,10 @@ Folder       widgets                             ← the repository's name until
 Name         widgets                             ← the folder's name until the user changes it
 ```
 
-The parent is prefilled with the folder that holds the dialog's prefilled folder (`~` when that
+The parent is prefilled with the target's **projects folder** when it has one
+(cross-machine-projects; Settings → Targets › Projects folder…, `target/projectsFolder`) — the
+folder HIRD also clones a project into when an agent needs it on a machine that lacks it
+([10](10-agent-mesh.md#cloning-the-project-onto-another-machine)). Otherwise it is the folder that holds the dialog's prefilled folder (`~` when that
 is the home directory); `~` and `~/…` follow the same rule as the Folder field (P606).
 `project/clone { opId, url, parent, folderName, name }` runs on the
 target: `hirdd` clones into `parent/folderName` (which must not exist, or be an empty folder)
@@ -1062,10 +1135,43 @@ generated icon, replacing or removing the icon on any copy affects every registr
 that shares it. Separate hubs have separate libraries.
 
 **Migration (P601, orchestrator under owner delegation, 2026-12-05).** Existing registrations
-remain per target. The upgrade never merges, renames or moves projects or their threads. Compute
+remain per target. The upgrade never merges, renames or moves projects or their threads (renaming: superseded by [one name per project](#one-name-per-project), 2026-12-17). Compute
 repository identities lazily from existing registration folders. As no pre-upgrade icons exist,
 the first explicit icon choice on any copy supplies the shared icon. Unresolved identities
 retain registration-local icons; if later resolved, conflicting artwork is retained for review.
+
+#### One name per project
+
+**Confirmed (owner, 2026-12-17), [cross-machine-projects](decisions/cross-machine-projects.md).**
+Registrations with the same P481 repository identity (`ProjectIconRepoIdentity::Known`) are
+one project and carry one name. The hub keeps it, using the icon library's bindings of
+registrations to identities (no second binding):
+
+- **Migration, once.** At the first start of a hub with this change, each identity whose
+  registrations carry different names takes the name of its earliest registration (`createdAt`;
+  target id, then project id, break ties), and every other registration is renamed to it with
+  `project/rename`, each with its own operation id. The hub records durably that the migration
+  ran. Registrations on targets that are offline then come from the hub's durable catalog and
+  are renamed when their target reconnects. A target the hub first sees afterwards joins
+  (below). This supersedes P601's "never renames" for names only.
+- **Renaming** any registration — from Settings, from another hub, on any target — renames the
+  project: the hub sends `project/rename` to every other registration of the identity. Each
+  owed rename is queued durably; a target away at the time is renamed when it reconnects.
+- **Renamed while apart.** When two registrations were renamed while their targets were apart,
+  the later rename wins (by the `renamedAt` `hirdd` stamps; from an older `hirdd`, the time
+  the hub saw the new name). The other registration is renamed to it, and the hub shows a
+  notice saying which name replaced which, on which machines.
+  A rename on a target that already had the project's current name always wins: it came
+  after that name, so the clocks of different machines are never compared for it.
+- **Joining.** A registration created later, or one that enters the identity on Change Folder,
+  takes the project's name. The first registration of a new identity names the project.
+- **No blind retries.** The hub marks an owed rename as sent before writing it. If the
+  connection or the hub stops before the answer, the rename is shown as uncertain and never
+  sent again; a refused rename is shown too. A later rename of the project is a new operation.
+- Registrations without a known identity (no origin, an ambiguous or local origin, an older
+  `hirdd`) are projects on their own and are never renamed by the hub. A fork (a different
+  effective origin) is a different project. The name stays on the target, so `hirdd` knows it
+  without the hub.
 
 **Proposed (P481).** The shared key combines the repository's normalised fetch
 `origin` and the project's path relative to the Git checkout root. Use `.` for the root

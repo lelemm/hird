@@ -191,7 +191,7 @@ results and "Search older threads on devbox".
 *Covers: 26, 33, 41, 42, 43, 61, 62, 72.*
 
 - **A row's menu** (touch and hold): Copy thread ID, Rename — Fork, Move…, Take over (when it
-  applies), Pin / Unpin, Mute… / Unmute, Archive… / Unarchive, Create pull request… — Delete… in
+  applies), Pin / Unpin, Tags…, Mute… / Unmute, Archive… / Unarchive, Create pull request… — Delete… in
   the failed colour; Dismiss on a thread outside any project. Unavailable items keep their
   reason.
 - **A group header's menu** (touch and hold, or its ⋮): New Thread, Archive all (N)…, Mute

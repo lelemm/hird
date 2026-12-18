@@ -82,15 +82,24 @@ pub fn order_menu(o: &Ordering, running_key: &str) -> MenuView {
     MenuView { scope: "sidebar.order", entries }
 }
 
-/// The Group menu: the three levels, then Show dismissed and Show older.
+/// The Group menu: the three levels and Tag (which stands alone), then Show dismissed and Show
+/// older.
 pub fn group_menu(g: &Grouping) -> MenuView {
     MenuView {
         scope: "sidebar.group",
         entries: vec![
             MenuEntry::Header { label: "Group by".into() },
-            item("group.machine", "Machine", g.machine, None),
+            // In the grouping's own order: Project › Machine › Worktree (cross-machine-projects).
             item("group.project", "Project", g.project, None),
+            item("group.machine", "Machine", g.machine, None),
             item("group.worktree", "Worktree", g.worktree, None),
+            MenuEntry::Item {
+                id: "group.tag".into(),
+                label: "Tag".into(),
+                checked: g.tag,
+                trailing: None,
+                detail: Some("One section per tag, then threads with no tag. Turns the other groupings off.".into()),
+            },
             MenuEntry::Gap,
             item("group.dismissed", "Show dismissed", g.show_dismissed, None),
             item("group.older", "Show older", g.show_older, None),
@@ -118,9 +127,10 @@ pub fn apply_order(o: &mut Ordering, id: &str) -> bool {
 /// Applies the Group menu's choice `id` (each flips). Whether `id` was one of its choices.
 pub fn apply_group(g: &mut Grouping, id: &str) -> bool {
     match id {
-        "group.machine" => g.machine = !g.machine,
-        "group.project" => g.project = !g.project,
-        "group.worktree" => g.worktree = !g.worktree,
+        "group.machine" => g.toggle(crate::sidebar::Level::Machine),
+        "group.project" => g.toggle(crate::sidebar::Level::Project),
+        "group.worktree" => g.toggle(crate::sidebar::Level::Worktree),
+        "group.tag" => g.toggle(crate::sidebar::Level::Tag),
         "group.dismissed" => g.show_dismissed = !g.show_dismissed,
         "group.older" => g.show_older = !g.show_older,
         _ => return false,
@@ -178,5 +188,28 @@ mod tests {
         assert!(apply_group(&mut g, "group.older") && g.show_older);
         assert!(apply_group(&mut g, "group.older") && !g.show_older);
         assert!(!apply_group(&mut g, "order.az"));
+    }
+
+    #[test]
+    fn grouping_by_tag_stands_alone() {
+        let mut g = Grouping::default();
+        assert!(apply_group(&mut g, "group.tag") && g.tag);
+        assert!(!g.machine && !g.project && !g.worktree);
+        assert!(matches!(group_menu(&g).entries.iter().find(|e| matches!(e, MenuEntry::Item { id, .. } if id == "group.tag")),
+            Some(MenuEntry::Item { checked: true, .. })));
+        assert!(apply_group(&mut g, "group.project") && g.project && !g.tag);
+        assert!(apply_group(&mut g, "group.tag") && g.tag && !g.project);
+        assert!(apply_group(&mut g, "group.tag") && !g.tag && !g.any());
+    }
+
+    #[test]
+    fn a_stored_tag_grouping_clears_the_other_levels() {
+        use crate::prefs::{UiPrefs, keys};
+        let mut prefs = UiPrefs::default();
+        prefs.load(keys::GROUPING, &serde_json::json!({ "machine": true, "project": true, "tag": true }));
+        assert!(prefs.grouping.tag && !prefs.grouping.machine && !prefs.grouping.project);
+        let mut restored = UiPrefs::default();
+        restored.load(keys::GROUPING, &prefs.value(keys::GROUPING));
+        assert_eq!(restored.grouping, prefs.grouping);
     }
 }
