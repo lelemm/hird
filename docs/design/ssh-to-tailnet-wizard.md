@@ -250,7 +250,7 @@ tagged, and the hub sees its node as an online peer of its own login. Each side'
 
 1. **Only one side is a candidate:** that side is the node. Everything on the machine moves
    behind it.
-2. **Both are:** **Windows** by default. It starts the distro on demand through `wsl.exe`. It
+2. **Both are:** **Windows** by default (owner, 2026-12-18). It starts the distro on demand through `wsl.exe`. It
    starts at Windows sign-in. It needs no systemd or linger in the distro. It cannot fight a
    distro listener for 47381 under mirrored networking. The machine's group offers the other
    side as a choice:
@@ -296,7 +296,7 @@ fallback, and nothing in HIRD starts or keeps the distro running.
 
 - **Why Windows as the node is still better when both can be:** with the distro as the node,
   the whole machine (Windows too) is reachable only while the distro happens to run. With Windows as the node, `wsl.exe` starts a distro only when the hub connects to it, and
-  Windows needs nothing running in WSL. That is why rule 2 prefers Windows (open question 13).
+  Windows needs nothing running in WSL. That is why rule 2 prefers Windows (decided, question 13).
 
 
 The four states, and how each row reads:
@@ -773,7 +773,7 @@ runs while no connection to that target exists.
     through WSL interop over the distro's live connection, with the user's consent, as the
     tailnet-transport join already foresees. It is not part of the first version.
 13. **Tailscale signed in on both Windows and the distro: which side is the node?**
-    *Recommended:* Windows by default, with the distro's own Tailscale as an explicit choice on
+    *Decided (owner, 2026-12-18):* Windows by default, with the distro's own Tailscale as an explicit choice on
     the machine's group. Only signed-in sides of the hub's login count, and never two nodes per
     machine.
 14. **Windows behind the distro's node (`{"target":"windows"}` through interop): build it in
