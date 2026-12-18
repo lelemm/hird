@@ -35,7 +35,7 @@ import { RpcError } from "../protocol/rpc.js";
 import { NotActed } from "./ops.js";
 import { ensureDir, readJson, syncDirectory, writeJsonAtomic } from "../util/fsx.js";
 import type { MethodHandler } from "./client.js";
-import { DashboardError, applyUpdates, fits, normaliseUpdates, validateSpec } from "./dashboards-spec.js";
+import { DashboardError, VALUES_MAX_BYTES, applyUpdates, fits, normaliseUpdates, validateSpec, valueBytes } from "./dashboards-spec.js";
 import { DASHBOARD_INSTRUCTIONS } from "../mesh/tools.js";
 
 /** The journal is compacted into values.json past this. */
@@ -50,6 +50,8 @@ export const CHANGED_EVERY_MS = 100;
 /** Operation ids remembered per dashboard (an update applied once). */
 const OPS_KEPT = 512;
 const REASON_MAX = 400;
+/** After the user says no, the same caller may ask this dashboard again only after this. */
+export const ACCESS_RETRY_AFTER_MS = 30 * 60 * 1000;
 
 /** What the mesh knows that the dashboards need: addresses, projects, notices. */
 export interface DashboardsMeshSide {
@@ -77,10 +79,27 @@ interface Stored {
   rev: number;
   settled: boolean;
   access: DashboardGrant[];
+  /** Callers the user said no to, and when (kept in meta.json). */
+  denied?: Record<string, number>;
   ops: Map<string, number>;
   activity: DashboardActivityEntry[];
   journalBytes: number;
+  /** Each value's serialized size, and their sum (at most VALUES_MAX_BYTES). */
+  sizes?: Map<string, number>;
+  valueBytes?: number;
+  /** A compaction is writing values.json in the background. */
+  compacting?: boolean;
 }
+
+/** Recomputes the sizes of every value (after a load, a define or a fork). */
+function measure(d: Stored): void {
+  d.sizes = new Map([...d.values].map(([id, v]) => [id, valueBytes(v)]));
+  d.valueBytes = [...d.sizes.values()].reduce((a, b) => a + b, 0);
+}
+
+const JOURNAL = "updates.jsonl";
+/** The journal being compacted: replayed on load until values.json covers it. */
+const JOURNAL_COMPACTING = "updates.compacting.jsonl";
 
 interface JournalLine {
   rev: number;
@@ -101,12 +120,14 @@ interface Pending {
 /** Two projects are one when their known identities are equal, or they are one registration. */
 export function sameProject(a: DashboardProject | null | undefined, b: DashboardProject | null | undefined): boolean {
   if (!a || !b) return false;
+  // The same registration on the same target.
+  if (a.target === b.target && !!a.id && a.id === b.id) return true;
+  // Across machines, the identities recorded when the user added each project (never one
+  // re-read from git, which an agent can change: `git remote set-url`).
   const x = a.identity, y = b.identity;
-  if (x && y && x.state === "known" && y.state === "known") {
-    return (x as { origin: string }).origin === (y as { origin: string }).origin
-      && (x as { relativeFolder: string }).relativeFolder === (y as { relativeFolder: string }).relativeFolder;
-  }
-  return !!a.id && a.id === b.id && a.target === b.target;
+  return !!x && !!y && x.state === "known" && y.state === "known"
+    && (x as { origin: string }).origin === (y as { origin: string }).origin
+    && (x as { relativeFolder: string }).relativeFolder === (y as { relativeFolder: string }).relativeFolder;
 }
 
 /** A token bucket per caller and dashboard. */
@@ -179,7 +200,7 @@ export class Dashboards implements CoreDashboardHooks {
     const dir = this.folder(thread);
     const specFile = readJson<{ spec: DashboardSpec; rev: number }>(path.join(dir, "spec.json"));
     const compacted = readJson<{ rev: number; values: Record<string, DashboardMetricValue>; activity?: DashboardActivityEntry[] }>(path.join(dir, "values.json"));
-    const meta = readJson<{ settled?: boolean; access?: DashboardGrant[]; ops?: Array<[string, number]> }>(path.join(dir, "meta.json"));
+    const meta = readJson<{ settled?: boolean; access?: DashboardGrant[]; denied?: Record<string, number>; ops?: Array<[string, number]> }>(path.join(dir, "meta.json"));
     const d: Stored = {
       thread,
       spec: specFile?.spec ?? null,
@@ -187,13 +208,15 @@ export class Dashboards implements CoreDashboardHooks {
       rev: Math.max(specFile?.rev ?? 0, compacted?.rev ?? 0),
       settled: meta?.settled === true,
       access: meta?.access ?? [],
+      ...(meta?.denied ? { denied: meta.denied } : {}),
       ops: new Map(meta?.ops ?? []),
       activity: compacted?.activity ?? [],
       journalBytes: 0,
     };
-    const journal = path.join(dir, "updates.jsonl");
     let text = "";
-    try { text = fs.readFileSync(journal, "utf8"); } catch { /* none */ }
+    for (const name of [JOURNAL_COMPACTING, JOURNAL]) {
+      try { text += fs.readFileSync(path.join(dir, name), "utf8"); } catch { /* none */ }
+    }
     d.journalBytes = Buffer.byteLength(text);
     for (const line of text.split("\n")) {
       if (!line.trim()) continue;
@@ -212,6 +235,7 @@ export class Dashboards implements CoreDashboardHooks {
       this.pushActivity(d, { rev: entry.rev, at: entry.at, by: entry.by, ...(entry.byLabel ? { byLabel: entry.byLabel } : {}), metrics: [...new Set(entry.updates.map((u) => u.metric))], define: false });
     }
     if (d.spec) this.keepFitting(d, d.spec);
+    measure(d);
     return d;
   }
 
@@ -238,17 +262,61 @@ export class Dashboards implements CoreDashboardHooks {
     this.core.opts.persistence.assertWritable("dashboard");
     const dir = this.folder(d.thread);
     ensureDir(dir);
-    writeJsonAtomic(path.join(dir, "meta.json"), { settled: d.settled, access: d.access, ops: [...d.ops] });
+    writeJsonAtomic(path.join(dir, "meta.json"), { settled: d.settled, access: d.access, ...(d.denied ? { denied: d.denied } : {}), ops: [...d.ops] });
   }
 
   /** values.json from the state in memory, then an empty journal. */
+  /** The limits, as fields so tests can lower them. */
+  valuesMaxBytes = VALUES_MAX_BYTES;
+  journalCompactBytes = JOURNAL_COMPACT_BYTES;
+
+  /** Bumped by every compaction: a background one that finds it moved does not rename. */
+  private readonly compactions = new Map<string, number>();
+
   private compact(d: Stored): void {
+    this.compactions.set(d.thread, (this.compactions.get(d.thread) ?? 0) + 1);
     this.core.opts.persistence.assertWritable("dashboard");
     const dir = this.folder(d.thread);
     writeJsonAtomic(path.join(dir, "values.json"), { rev: d.rev, values: Object.fromEntries(d.values), activity: d.activity });
-    fs.writeFileSync(path.join(dir, "updates.jsonl"), "");
+    fs.writeFileSync(path.join(dir, JOURNAL), "");
+    fs.rmSync(path.join(dir, JOURNAL_COMPACTING), { force: true });
     syncDirectory(dir);
     d.journalBytes = 0;
+  }
+
+  /**
+   * The journal grew past JOURNAL_COMPACT_BYTES: it is moved aside (new updates go to a fresh
+   * one), values.json is written without blocking the event loop, then the old journal goes.
+   * A crash in between replays both journals over the previous values.json.
+   */
+  private compactInBackground(d: Stored): void {
+    if (d.compacting) return;
+    const dir = this.folder(d.thread);
+    const aside = path.join(dir, JOURNAL_COMPACTING);
+    if (fs.existsSync(aside)) { this.compact(d); return; } // an earlier one did not finish
+    this.core.opts.persistence.assertWritable("dashboard");
+    fs.renameSync(path.join(dir, JOURNAL), aside);
+    syncDirectory(dir);
+    d.journalBytes = 0;
+    d.compacting = true;
+    const generation = (this.compactions.get(d.thread) ?? 0) + 1;
+    this.compactions.set(d.thread, generation);
+    // The values are at most VALUES_MAX_BYTES, so serializing them here is short.
+    const text = `${JSON.stringify({ rev: d.rev, values: Object.fromEntries(d.values), activity: d.activity })}\n`;
+    const file = path.join(dir, "values.json");
+    const tmp = `${file}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+    void (async () => {
+      const fh = await fs.promises.open(tmp, "w", 0o600);
+      try { await fh.writeFile(text); await fh.sync(); } finally { await fh.close(); }
+      // A define or a fork compacted meanwhile, from newer state: theirs stands.
+      if (this.compactions.get(d.thread) !== generation) { await fs.promises.rm(tmp, { force: true }); return; }
+      await fs.promises.rename(tmp, file);
+      await fs.promises.rm(aside, { force: true });
+      syncDirectory(dir);
+    })().catch((e) => {
+      void fs.promises.rm(tmp, { force: true }).catch(() => {});
+      this.log(`dashboard ${d.thread}: compaction failed (the journal is kept): ${(e as Error).message}`);
+    }).finally(() => { d.compacting = false; });
   }
 
   /** Appends one accepted batch and syncs it: only then is it acknowledged. */
@@ -257,7 +325,7 @@ export class Dashboards implements CoreDashboardHooks {
     const dir = this.folder(d.thread);
     ensureDir(dir);
     const text = `${JSON.stringify(line)}\n`;
-    const fd = fs.openSync(path.join(dir, "updates.jsonl"), "a", 0o600);
+    const fd = fs.openSync(path.join(dir, JOURNAL), "a", 0o600);
     try {
       fs.writeSync(fd, text);
       fs.fsyncSync(fd);
@@ -478,6 +546,7 @@ export class Dashboards implements CoreDashboardHooks {
     const before = new Set(d.values.keys());
     const next: Stored = { ...d, values: new Map(d.values), activity: [...d.activity], spec, rev: d.rev + 1 };
     const dropped = this.keepFitting(next, spec);
+    measure(next);
     this.pushActivity(next, { rev: next.rev, at: this.now(), by: caller.address, byLabel: this.label(caller), metrics: Object.keys(spec.metrics), define: true });
     // spec.json first, then the compacted values: a crash between them reloads the old values
     // against the new spec, dropping what no longer fits.
@@ -559,15 +628,30 @@ export class Dashboards implements CoreDashboardHooks {
       if (e instanceof DashboardError) return refuse(e.code, `${e.message}. Nothing was applied.`);
       throw e;
     }
+    if (!d.sizes) measure(d);
+    const sizes = new Map<string, number>();
+    let total = d.valueBytes!;
+    for (const [id, v] of changed) {
+      const size = v ? valueBytes(v) : 0;
+      sizes.set(id, size);
+      total += size - (d.sizes!.get(id) ?? 0);
+    }
+    if (total > this.valuesMaxBytes) {
+      const mib = (n: number) => (n / (1024 * 1024)).toFixed(1);
+      return refuse("too_large", `This update would make the dashboard hold ${mib(total)} MiB of values; a dashboard holds at most ${mib(this.valuesMaxBytes)} MiB. Keep fewer points, items or rows (retain), or clear metrics you no longer need. Nothing was applied.`);
+    }
     const rev = d.rev + 1;
     // Journaled before it is applied and acknowledged (invariant 8).
     this.journal(d, { rev, at, by: stamp.by, byLabel: stamp.byLabel, opId: q.opId, updates });
     d.rev = rev;
-    for (const [id, v] of changed) { if (v) d.values.set(id, v); else d.values.delete(id); }
+    for (const [id, v] of changed) {
+      if (v) { d.values.set(id, v); d.sizes!.set(id, sizes.get(id)!); } else { d.values.delete(id); d.sizes!.delete(id); }
+    }
+    d.valueBytes = total;
     d.ops.set(q.opId, rev);
     if (d.ops.size > OPS_KEPT) d.ops.delete(d.ops.keys().next().value!);
     this.pushActivity(d, { rev, at, by: stamp.by, byLabel: stamp.byLabel, metrics: [...changed.keys()], define: false });
-    if (d.journalBytes > JOURNAL_COMPACT_BYTES) this.compact(d);
+    if (d.journalBytes > this.journalCompactBytes) this.compactInBackground(d);
     this.changed(thread, { metrics: changed.keys() });
     return reply(`Applied ${updates.length} update${updates.length === 1 ? "" : "s"} to ${[...changed.keys()].join(", ")}; revision ${rev}.`, { rev });
   }
@@ -584,6 +668,11 @@ export class Dashboards implements CoreDashboardHooks {
     const rt = this.owner(thread)!;
     const open = [...rt.requests.values()].find((r) => r.state === "pending" && r.requestKind === "dashboardAccess"
       && r.raised?.request.requestKind === "dashboardAccess" && r.raised.request.caller === q.caller.address);
+    const deniedAt = d.denied?.[q.caller.address];
+    if (!open && deniedAt !== undefined && this.now() - deniedAt < ACCESS_RETRY_AFTER_MS) {
+      const minutes = Math.ceil((deniedAt + ACCESS_RETRY_AFTER_MS - this.now()) / 60000);
+      return refuse("rate_limited", `The user said no to your last request for this dashboard. Do not ask again unless the user tells you to; a new request is possible in ${minutes} min.`);
+    }
     if (!open) {
       // Journaled before anything else happens to it (invariant 8).
       await this.core.raiseMeshRequest(thread, `da-${randomUUID()}`, {
@@ -625,6 +714,16 @@ export class Dashboards implements CoreDashboardHooks {
       }
       granted = true;
     }
+    if (d) {
+      // A no holds the caller off this dashboard for a while (no new request in that time);
+      // old entries are dropped.
+      const now = this.now();
+      const denied = Object.fromEntries(Object.entries(d.denied ?? {}).filter(([c, at]) => c !== asked.caller && now - at < ACCESS_RETRY_AFTER_MS));
+      if (!r.allow) denied[asked.caller] = now;
+      const before = JSON.stringify(d.denied ?? {});
+      if (Object.keys(denied).length) d.denied = denied; else delete d.denied;
+      if (JSON.stringify(d.denied ?? {}) !== before) this.writeMeta(d);
+    }
     this.mesh?.notice(owner, asked.caller, granted
       ? `The user allowed you to update the dashboard "${title}" (${owner}). You can now call dashboard_update.`
       : r.allow
@@ -640,6 +739,7 @@ export class Dashboards implements CoreDashboardHooks {
       const dir = this.folder(dest.id);
       ensureDir(dir);
       writeJsonAtomic(path.join(dir, "spec.json"), { spec: d.spec, rev: 1 });
+      measure(copy);
       this.compact(copy);
       this.writeMeta(copy);
       this.dashboards.set(dest.id, copy);

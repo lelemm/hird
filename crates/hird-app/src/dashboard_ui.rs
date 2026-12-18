@@ -271,7 +271,7 @@ fn page(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, room: Rect) -> Result<(
     if page.ready && let Some(view) = view {
         match page.sent.next(view, &theme, std::time::Instant::now()) {
             dashboard::Push::Now(message) => {
-                page.view.tab.send(hird_preview::wire::Action::DashboardPush(message.to_string()));
+                page.view.tab.send(hird_preview::wire::Action::DashboardPush(message));
                 // Another pass sees whether more is waiting (a theme, then the values).
                 ui.ctx().request_repaint();
             }

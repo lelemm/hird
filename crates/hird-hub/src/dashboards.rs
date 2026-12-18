@@ -78,11 +78,14 @@ fn same_name(a: &str, b: &str) -> bool {
 /// Whether two registrations are the same project: the same known repository identity, or the
 /// same registration on the same target.
 pub fn same_project(a: &DashboardProject, b: &DashboardProject) -> bool {
-    let known = |p: &DashboardProject| p.identity.clone().filter(|i| matches!(i, ProjectIconRepoIdentity::Known { .. }));
-    if let (Some(x), Some(y)) = (known(a), known(b)) {
-        return x == y;
+    // The same registration on the same target.
+    if a.target == b.target && a.id.is_some() && a.id == b.id {
+        return true;
     }
-    a.target == b.target && a.id.is_some() && a.id == b.id
+    // Across machines, the identities each hirdd recorded when the user added the project
+    // (never re-read from git, which an agent in the checkout can change).
+    let known = |p: &DashboardProject| p.identity.clone().filter(|i| matches!(i, ProjectIconRepoIdentity::Known { .. }));
+    matches!((known(a), known(b)), (Some(x), Some(y)) if x == y)
 }
 
 fn caller_writes(caller: &DashboardCaller, summary: &DashboardSummary) -> bool {
@@ -190,7 +193,9 @@ mod tests {
     fn same_project_by_identity_or_by_registration() {
         let a = project("a", "p1", "Hird", Some("o"));
         assert!(same_project(&a, &project("b", "p7", "x", Some("o"))));
-        assert!(!same_project(&a, &project("a", "p1", "Hird", Some("other"))), "known identities decide");
+        assert!(same_project(&a, &project("a", "p1", "Hird", Some("other"))), "the registration decides on its own target");
+        assert!(!same_project(&a, &project("b", "p7", "x", Some("other"))), "other machines need equal recorded identities");
+        assert!(!same_project(&project("b", "p7", "x", None), &a), "no recorded identity: another project");
         assert!(same_project(&project("a", "p1", "Hird", None), &a), "same registration");
         assert!(!same_project(&project("b", "p1", "Hird", None), &a), "same id on another target is another project");
         let mut no_id = project("a", "p1", "Hird", None);

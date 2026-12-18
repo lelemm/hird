@@ -986,9 +986,14 @@ whom HIRD asks.
 New MCP tools (`dashboard_*`) let agents write data that the window draws in a CEF view.
 
 - **Who writes.** `hirdd` takes the caller's project from its ticket; an agent cannot claim
-  another project or another sender (invariant 13). A thread outside the dashboard's project
-  writes only after the user allows that thread in a journaled `dashboardAccess` request that
-  no agent can answer. Grants end when the dashboard is unpublished or revoked.
+  another project or another sender (invariant 13). "Same project" is the same registration on
+  the owner's machine, and across machines the repository identity recorded when the user
+  added the project — not the one re-read from git, which an agent in its checkout can change
+  with `git remote set-url` to pass as another project. A caller's project counts only when it
+  is on the caller's own target. A thread outside the dashboard's project writes only after
+  the user allows that thread in a journaled `dashboardAccess` request that no agent can
+  answer; one open request per caller, and none for 30 minutes after a Deny. Grants end when
+  the dashboard is unpublished or revoked.
 - **What the renderer can reach.** The renderer is bundled with the window and served from the
   private `hird-dashboard://` scheme in an isolated request context with an unreachable proxy;
   the resource filter allows only its own files (plus `about:srcdoc` frames and `data:`
@@ -1001,9 +1006,10 @@ New MCP tools (`dashboard_*`) let agents write data that the window draws in a C
   shared with other widgets. Values reach it only by `postMessage` from the renderer. Text
   values are rendered as text; Markdown is rendered without raw HTML and with links that open
   only after the same **Open in your browser?** confirmation as isolated HTML tabs.
-- **Abuse.** Spec ≤ 64 KiB, update batch ≤ 256 KiB, per-caller rate limit, bounded retention
-  per metric, and `updates.jsonl` compaction keep a misbehaving agent from filling the disk or
-  the window's memory. Reading is open to every agent of the mesh: a dashboard is not a place
+- **Abuse.** Spec ≤ 64 KiB, update batch ≤ 256 KiB, all values of a dashboard ≤ 8 MiB,
+  per-caller rate limit, bounded retention per metric, and background `updates.jsonl`
+  compaction keep a misbehaving agent from filling the disk, blocking `hirdd`'s event loop or
+  the window's memory and UI thread. Reading is open to every agent of the mesh: a dashboard is not a place
   for secrets, and the owner's mesh paragraph says so.
 
 ## Accepted risks (not findings)

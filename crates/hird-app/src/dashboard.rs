@@ -8,7 +8,7 @@ use hird_core::dashboards::{self, DashboardChanges, DashboardView};
 use hird_core::state::AppState;
 use hird_protocol::ThreadSurface;
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::theme::Palette;
@@ -34,19 +34,31 @@ pub(crate) enum Mode {
 
 /// The renderer messages for the watched dashboard (docs/19): the whole state, the published
 /// flag, or the changed metrics' whole values (`null`: removed).
-pub(crate) fn state_message(view: &DashboardView, theme: Option<&Map<String, Value>>) -> Value {
-    let mut m = json!({ "kind": "state", "spec": view.spec, "values": view.values, "rev": view.rev, "published": view.published });
-    if let Some(theme) = theme {
-        m["theme"] = Value::Object(theme.clone());
+pub(crate) fn state_message(view: &DashboardView, theme: Option<&Map<String, Value>>) -> String {
+    // Serialized straight from the view: no copy of the values on the UI thread (invariant 7);
+    // they are at most 8 MiB (VALUES_MAX_BYTES in hirdd).
+    #[derive(serde::Serialize)]
+    struct State<'a> {
+        kind: &'static str,
+        spec: &'a Option<hird_protocol::DashboardSpec>,
+        values: &'a std::collections::BTreeMap<String, hird_protocol::DashboardMetricValue>,
+        rev: u64,
+        published: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        theme: Option<&'a Map<String, Value>>,
     }
-    m
+    serde_json::to_string(&State { kind: "state", spec: &view.spec, values: &view.values, rev: view.rev, published: view.published, theme })
+        .unwrap_or_default()
 }
 
-fn delta_message(view: &DashboardView, metrics: &BTreeSet<String>) -> Value {
-    let values: Map<String, Value> = view.values_of(metrics)
-        .map(|(id, v)| (id.clone(), v.and_then(|v| serde_json::to_value(v).ok()).unwrap_or(Value::Null)))
-        .collect();
-    json!({ "kind": "delta", "rev": view.rev, "values": values })
+fn delta_message(view: &DashboardView, metrics: &BTreeSet<String>) -> String {
+    #[derive(serde::Serialize)]
+    struct Delta<'a> {
+        kind: &'static str,
+        rev: u64,
+        values: BTreeMap<&'a String, Option<&'a hird_protocol::DashboardMetricValue>>,
+    }
+    serde_json::to_string(&Delta { kind: "delta", rev: view.rev, values: view.values_of(metrics).collect() }).unwrap_or_default()
 }
 
 /// What the page has, so the next push carries only what changed.
@@ -63,7 +75,8 @@ pub(crate) struct Sent {
 /// The next message for the page, or how long to wait before it may be sent.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Push {
-    Now(Value),
+    /// A message for `hirdDashboard.receive`, serialized.
+    Now(String),
     After(Duration),
     Nothing,
 }
@@ -87,7 +100,7 @@ impl Sent {
         }
         if &self.theme != theme {
             self.theme.clone_from(theme);
-            return Push::Now(json!({ "kind": "theme", "theme": theme }));
+            return Push::Now(json!({ "kind": "theme", "theme": theme }).to_string());
         }
         if self.pending.all {
             self.pending = DashboardChanges::default();
@@ -97,7 +110,7 @@ impl Sent {
         }
         if self.published != Some(view.published) {
             self.published = Some(view.published);
-            return Push::Now(json!({ "kind": "published", "published": view.published }));
+            return Push::Now(json!({ "kind": "published", "published": view.published }).to_string());
         }
         self.pending.meta = false;
         if self.pending.metrics.is_empty() {
@@ -271,6 +284,7 @@ mod tests {
         assert_eq!(sent.next(&mut v, &theme, t0), Push::Nothing, "nothing before the snapshot");
         let mut v = view(&key("a"), 1, 3);
         let Push::Now(first) = sent.next(&mut v, &theme, t0) else { panic!() };
+        let first: Value = serde_json::from_str(&first).unwrap();
         assert_eq!(first["kind"], "state");
         assert_eq!(first["values"]["open"]["value"], 3);
         assert_eq!(sent.next(&mut v, &theme, t0), Push::Nothing);
@@ -280,16 +294,18 @@ mod tests {
         assert_eq!(wait, Duration::from_millis(70));
         v.apply_delta(delta(3, json!({ "ci": null }), true));
         let Push::Now(d) = sent.next(&mut v, &theme, t0 + PUSH_INTERVAL) else { panic!() };
+        let d: Value = serde_json::from_str(&d).unwrap();
         assert_eq!(d["kind"], "delta");
         assert_eq!(d["values"]["open"]["value"], 4);
         assert!(d["values"]["ci"].is_null());
         assert_eq!(sent.next(&mut v, &theme, t0 + PUSH_INTERVAL * 2), Push::Nothing);
         // Settling unpublishes: one message.
         v.apply_delta(delta(4, json!({}), false));
-        assert_eq!(sent.next(&mut v, &theme, t0 + PUSH_INTERVAL * 3), Push::Now(json!({ "kind": "published", "published": false })));
+        assert_eq!(sent.next(&mut v, &theme, t0 + PUSH_INTERVAL * 3), Push::Now(json!({ "kind": "published", "published": false }).to_string()));
         // Another dashboard starts over with its whole state.
         let mut other = view(&key("b"), 1, 1);
         let Push::Now(o) = sent.next(&mut other, &theme, t0 + PUSH_INTERVAL * 4) else { panic!() };
+        let o: Value = serde_json::from_str(&o).unwrap();
         assert_eq!(o["kind"], "state");
     }
 
@@ -302,6 +318,7 @@ mod tests {
         let mut v = view(&key("a"), 1, 3);
         sent.next(&mut v, &light, t0);
         let Push::Now(theme) = sent.next(&mut v, &dark, t0) else { panic!() };
+        let theme: Value = serde_json::from_str(&theme).unwrap();
         assert_eq!(theme["kind"], "theme");
         assert_eq!(theme["theme"]["--hird-series-1"], "#338ced");
     }
@@ -322,5 +339,26 @@ mod tests {
     fn hird_preview_names() -> &'static [&'static str] {
         &["--hird-bg", "--hird-surface", "--hird-fg", "--hird-muted", "--hird-accent", "--hird-border", "--hird-ok",
           "--hird-warn", "--hird-error", "--hird-info", "--hird-font", "--hird-font-size", "--hird-mono", "--hird-radius"]
+    }
+
+    /// The whole state of a dashboard at its value budget (8 MiB) is serialized on the UI
+    /// thread when it opens or gets a new spec. Timing only: `--ignored`.
+    #[test]
+    #[ignore = "timing; run with --ignored"]
+    fn an_eight_mib_state_serializes_within_a_frame_or_two() {
+        let mut v = view(&key("a"), 1, 3);
+        let row = "x".repeat(1000);
+        for m in 0..16 {
+            let items: Vec<Value> = (0..500).map(|i| json!({ "text": row, "at": i })).collect();
+            v.values.insert(format!("m{m}"), serde_json::from_value(json!({ "value": items, "updatedAt": 1, "updatedBy": "t/w" })).unwrap());
+        }
+        let t = Instant::now();
+        let s = state_message(&v, None);
+        let took = t.elapsed();
+        eprintln!("{} bytes in {took:?}", s.len());
+        assert!(s.len() > 7 * 1024 * 1024);
+        if std::env::var_os("CI").is_none() {
+            assert!(took < Duration::from_millis(40), "{took:?}");
+        }
     }
 }

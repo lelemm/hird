@@ -2115,8 +2115,8 @@ export type DashboardOp = "set" | "append" | "upsert" | "remove" | "clear";
 
 /**
  * The project a dashboard or a caller belongs to, for the same-project rule: two are the same
- * project when their known repository identities are equal, or when they are the same
- * registration on the same target.
+ * project when they are the same registration on the same target, or, across targets, when
+ * their recorded repository identities are equal.
  */
 export interface DashboardProject {
   /**
@@ -2124,7 +2124,8 @@ export interface DashboardProject {
    */
   id?: ProjectId | null;
   /**
-   * Its repository identity, when known.
+   * Its repository identity as recorded when the user added the project or changed its
+   * folder (never re-read from git later), when known.
    */
   identity?: ProjectIconRepoIdentity | null;
   /**

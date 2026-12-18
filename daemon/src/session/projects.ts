@@ -115,6 +115,12 @@ function wire(p: Project): Project {
 
 interface StoreFile {
   projects: Project[];
+  /**
+   * Each project's repository identity as read when the user created it or changed its folder
+   * (docs/19-dashboards.md, Who may write). Never refreshed from git afterwards, so an agent that
+   * edits a checkout's remote cannot change it. Not part of the wire `Project`.
+   */
+  recordedIdentities?: Record<string, ProjectIconRepoIdentity>;
 }
 
 export class ProjectStore {
@@ -180,6 +186,14 @@ export class ProjectStore {
     });
   }
 
+  /**
+   * The identity recorded when the user created the project or changed its folder; `undefined`
+   * for a project registered before identities were recorded (it matches only itself).
+   */
+  recordedIdentity(id: string): ProjectIconRepoIdentity | undefined {
+    return this.data.recordedIdentities?.[id];
+  }
+
   get(id: unknown): Project | undefined {
     return typeof id === "string" ? this.data.projects.find((p) => p.id === id) : undefined;
   }
@@ -195,7 +209,10 @@ export class ProjectStore {
       const p: Project = { id: randomId("pj_", 9), name, folder: path.resolve(folder), createdAt: nowIso() };
       if (repo) p.repo = repo;
       if (crossTargetKey) p.crossTargetKey = crossTargetKey;
-      if (iconRepoIdentity) p.iconRepoIdentity = iconRepoIdentity;
+      if (iconRepoIdentity) {
+        p.iconRepoIdentity = iconRepoIdentity;
+        (draft.recordedIdentities ??= {})[p.id] = iconRepoIdentity;
+      }
       draft.projects.push(p);
       return { changed: true, value: wire(p) };
     });
@@ -223,6 +240,8 @@ export class ProjectStore {
       if (repo) p.repo = repo; else delete p.repo;
       if (key) p.crossTargetKey = key; else delete p.crossTargetKey;
       p.iconRepoIdentity = identity;
+      // The user chose this folder: its identity is recorded again.
+      (draft.recordedIdentities ??= {})[p.id] = identity;
       return { changed: true, value: wire(p) };
     });
   }
@@ -250,13 +269,15 @@ export class ProjectStore {
     return this.update((draft) => {
       this.require(id, draft);
       draft.projects = draft.projects.filter((p) => p.id !== id);
+      if (draft.recordedIdentities) delete draft.recordedIdentities[id];
       return { changed: true, value: undefined };
     });
   }
 
   private update<T>(edit: (draft: StoreFile) => { changed: boolean; value: T }): Promise<T> {
     const updated = this.tail.then(async () => {
-      const draft = { projects: this.data.projects.map((project) => ({ ...project })) };
+      const draft: StoreFile = { projects: this.data.projects.map((project) => ({ ...project })),
+        ...(this.data.recordedIdentities ? { recordedIdentities: { ...this.data.recordedIdentities } } : {}) };
       const result = edit(draft);
       if (result.changed) {
         await this.persistence.replaceStream(this.file, "projects.json", projectSnapshot(draft));
@@ -276,5 +297,7 @@ function* projectSnapshot(data: StoreFile): Generator<string> {
     yield separator + JSON.stringify(project);
     separator = ",";
   }
-  yield "]}\n";
+  yield "]";
+  if (data.recordedIdentities && Object.keys(data.recordedIdentities).length) yield ',"recordedIdentities":' + JSON.stringify(data.recordedIdentities);
+  yield "}\n";
 }

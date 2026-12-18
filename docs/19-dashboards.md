@@ -200,7 +200,7 @@ On the standard `hird` MCP server ([10](10-agent-mesh.md#the-tools)), on every t
 target that advertises `dashboards`. Errors are ordinary tool errors with a code and a
 sentence, written `code: sentence`: `not_a_dashboard`, `invalid_spec` and `invalid_update`
 (naming the JSON path), `not_found`, `dashboard_unpublished`, `needs_approval`,
-`rate_limited` (with the wait), `invalid_params`. `dashboard_get` answers JSON.
+`rate_limited` (with the wait), `too_large` (the 8 MiB value budget), `invalid_params`. `dashboard_get` answers JSON.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
@@ -214,7 +214,13 @@ sentence, written `code: sentence`: `not_a_dashboard`, `invalid_spec` and `inval
 
 - The owner thread and any thread of the **same project** (on any machine,
   [cross-machine-projects](decisions/cross-machine-projects.md)) write without asking. The
-  project is the caller's ticket's, stamped by `hirdd`; an agent cannot claim another.
+  project is the caller's ticket's, stamped by `hirdd`; an agent cannot claim another. On the
+  owner's machine "same project" is the same registration. Across machines it is the
+  repository identity each `hirdd` **recorded when the user created the project or changed
+  its folder** — never the identity re-read from the checkout's git config, which an agent can
+  change (`git remote set-url`). A project registered before identities were recorded matches
+  only itself until the user changes its folder. A caller's project is accepted only from its
+  own target.
 - A thread of **another project**, or of none, gets `needs_approval` and must call
   `dashboard_request_access`. The request is journaled before anything else (invariant 8),
   shown in the owner thread as a needs-you item — *"build-bot" in project "infra" on devbox
@@ -222,7 +228,8 @@ sentence, written `code: sentence`: `not_a_dashboard`, `invalid_spec` and `inval
   by the user (invariant 13): no agent message, not even the owner's or a parent's, answers
   it. Allow grants that thread (not its project) until the dashboard is unpublished or the user
   revokes it from the dashboard's **Access** list. The caller is told the outcome as a notice
-  from HIRD.
+  from HIRD. A caller has at most one open request per dashboard; after **Deny** it cannot ask
+  that dashboard again for 30 minutes (`rate_limited`, kept across restarts).
 - Reading (`dashboard_list`, `dashboard_get`) is open to every agent of the mesh.
 
 ### Attribution and limits
@@ -234,6 +241,9 @@ sentence, written `code: sentence`: `not_a_dashboard`, `invalid_spec` and `inval
 - Each caller may make 10 updates a second to one dashboard, bursting to 30; past that,
   `rate_limited` with the wait. HIRD never retries an update (invariant 10): an uncertain
   outcome is reported to the agent as such, with the revision to check.
+- All the values of one dashboard together, serialized, are at most **8 MiB**; an update that
+  would pass it is refused whole with `too_large`, naming the size. This keeps the watch
+  snapshot, the compaction and the window's copy small.
 
 ## Storage and protocol
 
@@ -241,7 +251,9 @@ sentence, written `code: sentence`: `not_a_dashboard`, `invalid_spec` and `inval
   rev }`), an append-only `updates.jsonl` (one accepted batch per line, normalised — `t` and
   `at` filled — and stamped with the writer; written and synced before the tool answers),
   `values.json` (the compacted values, revision and **Activity**; the journal is compacted
-  into it past 4 MiB, and at once on every define, so the journal only holds updates checked
+  into it past 4 MiB — in the background: the journal is moved aside to
+  `updates.compacting.jsonl` and replayed on load until `values.json` covers it — and at once
+  on every define, so the journal only holds updates checked
   against the current spec) and `meta.json` (Settled, the **Access** grants, the last 512
   operation ids: an update with an id already applied answers its revision again). Nothing is
   lost while the host is away (invariant 8): agents on the owner's target keep updating;
@@ -278,7 +290,7 @@ sentence, written `code: sentence`: `not_a_dashboard`, `invalid_spec` and `inval
   `dashboard_list` (`dashboardList`) is answered from it without asking any target: published
   dashboards only; with `all` every project, with `project` the projects of that name
   (case-folded), else the caller's own project (nothing when it has none). Same project: the
-  same known repository identity, or the same registration on the same target; `write` is
+  same registration on the same target, or the same recorded repository identity; `write` is
   "same project as the caller". Targets offline or without the feature are named in
   `unreachable`. `dashboardGet`, `dashboardUpdate` and `dashboardRequestAccess` are routed to
   the owner's target (refused with `capability_missing` there if it lacks the feature); only

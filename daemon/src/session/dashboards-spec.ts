@@ -22,6 +22,11 @@ export const SECTIONS_MAX = 32;
 export const HTML_MAX_BYTES = 32 * 1024;
 export const TEXT_MAX_BYTES = 4 * 1024;
 export const TABLE_ROWS_MAX = 500;
+/**
+ * All the values of one dashboard together, serialized (docs/19, Attribution and limits): keeps
+ * its snapshot, its compaction and the window's copy small whatever the agents write.
+ */
+export const VALUES_MAX_BYTES = 8 * 1024 * 1024;
 export const SERIES_RETAIN = { min: 1, max: 2000, default: 500 };
 export const LIST_RETAIN = { min: 1, max: 500, default: 100 };
 const ID = /^[a-z][a-z0-9_]{0,47}$/;
@@ -488,4 +493,9 @@ export function applyUpdates(spec: DashboardSpec, values: ReadonlyMap<string, Da
     }
   });
   return out;
+}
+
+/** The serialized size of one stored value, as it counts against [`VALUES_MAX_BYTES`]. */
+export function valueBytes(v: DashboardMetricValue): number {
+  return Buffer.byteLength(JSON.stringify(v));
 }

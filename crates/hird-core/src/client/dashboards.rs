@@ -28,9 +28,22 @@ impl Client {
     }
 
     /// Watch `key`'s dashboard, replacing any other. Watching the one already watched does
-    /// nothing.
+    /// nothing, except after an error: once its target is connected again (and a few seconds
+    /// have passed), the watch is sent again, so a dashboard opened while its machine was
+    /// offline comes back by itself.
     pub fn dashboard_watch(&mut self, key: &ThreadKey) {
-        if self.state.dashboard.as_ref().is_some_and(|d| &d.key == key) {
+        if let Some(view) = self.state.dashboard.as_ref().filter(|d| &d.key == key) {
+            let retry = view.error.is_some()
+                && view.retry_after.is_none_or(|at| std::time::Instant::now() >= at)
+                && self.state.target(&key.target).is_some_and(|t| t.connected());
+            if !retry {
+                return;
+            }
+            if let Some(view) = self.state.dashboard.as_mut() {
+                view.loading = true;
+                view.retry_after = None;
+            }
+            self.send_dashboard_watch(key);
             return;
         }
         self.dashboard_unwatch();
@@ -99,6 +112,7 @@ impl Client {
         {
             view.loading = false;
             view.error = Some(error.message.clone());
+            view.retry_after = Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
         }
     }
 

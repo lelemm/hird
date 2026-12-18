@@ -279,8 +279,8 @@ pub struct DashboardGrant {
 }
 
 /// The project a dashboard or a caller belongs to, for the same-project rule: two are the same
-/// project when their known repository identities are equal, or when they are the same
-/// registration on the same target.
+/// project when they are the same registration on the same target, or, across targets, when
+/// their recorded repository identities are equal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardProject {
@@ -291,7 +291,8 @@ pub struct DashboardProject {
     pub id: Option<ProjectId>,
     /// Its name.
     pub name: String,
-    /// Its repository identity, when known.
+    /// Its repository identity as recorded when the user added the project or changed its
+    /// folder (never re-read from git later), when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<ProjectIconRepoIdentity>,
 }

@@ -38,6 +38,8 @@ pub struct DashboardView {
     pub activity: Option<Vec<DashboardActivityEntry>>,
     /// What changed since [`DashboardView::take_changes`] was last called.
     pub pending: DashboardChanges,
+    /// After an error, when the watch may be sent again (once its target is connected).
+    pub retry_after: Option<std::time::Instant>,
 }
 
 /// What changed in the watched dashboard since the renderer last took it.
@@ -72,6 +74,7 @@ impl DashboardView {
             access: Vec::new(),
             activity: None,
             pending: DashboardChanges::default(),
+            retry_after: None,
         }
     }
 
@@ -95,6 +98,8 @@ impl DashboardView {
         self.spec = Some(s.spec);
         self.rev = s.rev;
         self.pending.all = true;
+        // The hub is sending again: whatever failed before has passed.
+        self.error = None;
     }
 
     /// Changed metrics (`hub/dashboard/delta`): each is the metric's whole new value; `None`
@@ -107,6 +112,7 @@ impl DashboardView {
             self.values.clear();
             self.pending.all = true;
         }
+        self.error = None;
         for (metric, value) in d.values {
             match value {
                 Some(v) => { self.values.insert(metric.clone(), v); }
@@ -188,5 +194,21 @@ mod tests {
         view.apply_delta(old);
         assert!(view.published);
         assert!(view.take_changes().is_empty());
+    }
+
+    #[test]
+    fn a_watch_that_failed_recovers_when_the_hub_sends_again() {
+        let key = ThreadKey::new(hird_protocol::TargetId::new("t1"), hird_protocol::ThreadId::new("th_release"));
+        let mut view = DashboardView::loading(key);
+        view.loading = false;
+        view.error = Some("the target is offline".into());
+        let delta: HubDashboardDelta = serde_json::from_value(fixture("dashboard-delta.json")).unwrap();
+        view.apply_delta(delta);
+        assert_eq!(view.error, None, "a delta means the watch is alive");
+        view.error = Some("again".into());
+        let snapshot: hird_protocol::DashboardSnapshot = serde_json::from_value(fixture("dashboard-snapshot.json")).unwrap();
+        view.apply_spec(HubDashboardSpec { target: hird_protocol::TargetId::new("t1"), thread: hird_protocol::ThreadId::new("th_release"),
+            rev: 100, spec: snapshot.spec.unwrap() });
+        assert_eq!(view.error, None, "so does a new spec");
     }
 }

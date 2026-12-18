@@ -130,6 +130,9 @@ test("the same project is the same known identity, or the same registration", ()
   assert.ok(sameProject({ target: "t1", id: "p1", name: "a" }, { target: "t1", id: "p1", name: "a" }));
   assert.ok(!sameProject({ target: "t1", id: "p1", name: "a" }, { target: "t2", id: "p1", name: "a" }));
   assert.ok(!sameProject({ target: "t1", id: "p1", name: "a" }, null));
+  // On its own target the registration decides, whatever identity is said.
+  assert.ok(sameProject({ target: "t1", id: "p1", name: "a", identity: id }, { target: "t1", id: "p1", name: "a", identity: { ...id, origin: "x" } }));
+  assert.ok(!sameProject({ target: "t1", id: "p1", name: "a", identity: id }, { target: "t2", id: "p9", name: "b" }), "no recorded identity: another project");
 });
 
 // ── Through hirdd ─────────────────────────────────────────────────────────────────────────
@@ -308,6 +311,63 @@ test("another project's thread asks; only the user's answer allows it; revoking 
   const second = requests().find((r) => r.state === "pending")!;
   await s.c.request("request/respond", { opId: opId(), threadId: owner, requestId: second.requestId, response: { requestKind: "dashboardAccess", allow: false } });
   await until(() => s.notices(outsider).find((n) => /did not allow/.test(n)), "the deny notice");
+  // After a no, the same caller cannot ask again at once (a cooldown, kept across a restart).
+  const retry = await s.tool(outsider, "dashboard_request_access", { dashboard: dash, reason: "please, again" });
+  assert.match(retry.text, /^rate_limited: The user said no/);
+  assert.equal(requests().filter((r) => r.state === "pending").length, 0, "no new request was raised");
+  await s.restart();
+  const afterRestart = await (s.d as any).dashboards.requestAccess(owner, { caller: { address: s.address(outsider), title: "outsider", machine: "here" }, reason: "and again" });
+  assert.match(afterRestart.text, /^rate_limited: The user said no/);
+});
+
+test("a forged git remote does not make another project's thread a writer", async (t) => {
+  const s = await setup(t);
+  const app = await s.project("app", "https://github.com/acme/app.git");
+  const infra = await s.project("infra", "https://github.com/acme/infra.git");
+  const owner = await s.thread(app.folder, { surface: "dashboard" });
+  const outsider = await s.thread(infra.folder);
+  await s.tool(owner, "dashboard_define", { spec: SPEC });
+  const dash = s.address(owner);
+  // The agent in infra points its checkout at app's remote; hirdd re-reads the identity.
+  git(infra.folder, "remote", "set-url", "origin", "https://github.com/acme/app.git");
+  await s.c.request("project/list", {});
+  await until(() => {
+    const a = s.d.core.projects.get(app.id)?.iconRepoIdentity, b = s.d.core.projects.get(infra.id)?.iconRepoIdentity;
+    return a?.state === "known" && JSON.stringify(a) === JSON.stringify(b);
+  }, "the re-read identities to match", 15000);
+  const r = await s.tool(outsider, "dashboard_update", { dashboard: dash, updates: [{ metric: "open_prs", op: "set", value: 9 }] });
+  assert.match(r.text, /^needs_approval:/, "the identity recorded when the user added infra still decides");
+  // What this hirdd tells other machines about its threads is the recorded identity too.
+  const said = (s.d.mesh as any).dashboardCaller(s.d.core.thread(outsider)!).project;
+  assert.equal(said.identity.origin.includes("infra"), true, JSON.stringify(said));
+});
+
+test("a dashboard holds at most its value budget, and compacts in the background", async (t) => {
+  const s = await setup(t);
+  const app = await s.project("app");
+  const owner = await s.thread(app.folder, { surface: "dashboard" });
+  await s.tool(owner, "dashboard_define", { spec: SPEC });
+  const dash = s.address(owner);
+  const dashboards = (s.d as any).dashboards;
+  dashboards.valuesMaxBytes = 4096;
+  dashboards.journalCompactBytes = 2048;
+  const note = (n: number) => ({ metric: "notes", op: "set", value: `${n} `.padEnd(1500, "x") });
+  for (let i = 0; i < 8; i++) {
+    const r = await s.tool(owner, "dashboard_update", { dashboard: dash, updates: [note(i)] });
+    assert.equal(r.isError, false, r.text);
+  }
+  const big = await s.tool(owner, "dashboard_update", { dashboard: dash, updates: [note(99), { metric: "blockers", op: "append", rows: [{ id: 1, what: "y".repeat(900) }, { id: 2, what: "z".repeat(900) }, { id: 3, what: "w".repeat(900) }] }] });
+  assert.match(big.text, /^too_large: .*at most 0\.0 MiB/);
+  assert.match(big.text, /Nothing was applied/);
+  const dir = path.join(s.home, "dashboards", owner);
+  await until(() => !fs.existsSync(path.join(dir, "updates.compacting.jsonl")) && JSON.parse(fs.readFileSync(path.join(dir, "values.json"), "utf8")).rev > 2, "a background compaction", 10000);
+  const before = await s.c.request("dashboard/get", { thread: owner });
+  assert.match(before.values.notes.value, /^7 /);
+  await s.restart();
+  const after = await s.c.request("dashboard/get", { thread: owner });
+  assert.equal(after.rev, before.rev);
+  assert.equal(after.values.notes.value, before.values.notes.value);
+  assert.equal(after.values.blockers, undefined, "the refused update left nothing");
 });
 
 test("a caller is rate limited, and a watching host gets the changed values", async (t) => {

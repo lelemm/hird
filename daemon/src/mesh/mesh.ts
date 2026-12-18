@@ -4804,7 +4804,10 @@ export class Mesh implements CoreMeshHooks {
           address: this.normalise(caller),
           title: typeof c.title === "string" ? c.title.slice(0, 200) : caller,
           machine: typeof c.machine === "string" ? c.machine.slice(0, 200) : this.targetNameOf(this.split(caller)?.target ?? ""),
-          ...(c.project && typeof c.project === "object" ? { project: c.project as DashboardProject } : {}),
+          // A project is the caller's own target's: a caller cannot say it is in a registration
+          // of another machine.
+          ...(c.project && typeof c.project === "object" && (c.project as DashboardProject).target === this.split(caller)?.target
+            ? { project: c.project as DashboardProject } : {}),
         };
         if (q.tool === "dashboardGet") {
           return { tool: q.tool, ...dashboards.get(owner.id, { caller: info, values: q.values === true, ...(Array.isArray(q.metrics) ? { metrics: (q.metrics as unknown[]).filter((m): m is string => typeof m === "string") } : {}) }) };
@@ -4833,10 +4836,15 @@ export class Mesh implements CoreMeshHooks {
     };
   }
 
+  /**
+   * A thread's project for the same-project write rule. Its identity is the one recorded when
+   * the user added the project, never the one re-read from the checkout's git config, which an
+   * agent there can change (docs/threat-model.md, Dashboards).
+   */
   private dashboardProjectOf(rt: ThreadRuntime): DashboardProject | null {
     const p = this.projectOf(rt);
     if (!p) return null;
-    const identity = knownIdentity(p.iconRepoIdentity);
+    const identity = knownIdentity(this.core.projects.recordedIdentity(p.id));
     return { target: this.selfId(), id: p.id, name: p.name, ...(identity ? { identity } : {}) };
   }
 
