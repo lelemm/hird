@@ -1511,7 +1511,7 @@ export class ClaudeProvider implements HarnessProvider {
 
   /** Work Claude Code started on its own (a background task finishing, say) gets a turn of its own. */
   private ensureTurn(live: Live, turnId?: string): TurnState {
-    return live.turn ?? this.beginTurn(live, turnId ?? `auto-${randomUUID()}`, "external");
+    return live.turn ?? this.beginTurn(live, turnId ?? `auto-${randomUUID()}`, "harness");
   }
 
   private finishTurn(live: Live, status: TurnStatus, error: string | null, usage: TokenUsage | null): void {

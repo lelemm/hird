@@ -832,6 +832,9 @@ export class FakeProvider implements HarnessProvider {
           case "externalTurn":
             afterTurn.push(() => this.later(50, () => void this.runExternalTurn(native, step.text, step.ms)));
             break;
+          case "harnessTurn":
+            afterTurn.push(() => this.later(step.ms, () => void this.runHarnessTurn(native, step.text)));
+            break;
           case "outsideThread":
             this.addOutsideThread(step.title);
             break;
@@ -1392,6 +1395,18 @@ export class FakeProvider implements HarnessProvider {
     live.done = run;
     await run;
     this.later(holdMs, () => this.setExternal(native, { external: false }));
+  }
+
+  /** The harness starts a turn of its own, with no prompt (a background task it ran finished). */
+  async runHarnessTurn(native: NativeId, text: string, extra: Step[] = []): Promise<void> {
+    const t = this.thread(native);
+    t.turns += 1;
+    const turnId = `turn-${t.turns}`;
+    const live: LiveTurn = { turnId, abort: new AbortController(), steered: [], done: Promise.resolve() };
+    this.live.set(native, live);
+    const run = this.runTurn(native, live, [...extra, { k: "say", text }], "harness");
+    live.done = run;
+    await run;
   }
 
   /** Someone else (a terminal) answers a pending request. */

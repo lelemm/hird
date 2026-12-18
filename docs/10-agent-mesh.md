@@ -34,8 +34,8 @@ each such choice is listed in [pending.md](pending.md) for review.
 Archive, restore and delete follow verified worker relationships (P498). The durable
 spawn ledger and the target's native subagent relationships define ownership. Peers and
 fork references remain separate. Workers holding live or pending work remain visible and
-block the family mutation. Passive notices, including completed-turn reports, cannot
-wake an agent and do not block Archive or Restore; they remain in the durable mailbox.
+block the family mutation. Passive notices, including completed-turn reports other than
+waking ones (worker-self-turn-wake), cannot wake an agent and do not block Archive or Restore; they remain in the durable mailbox.
 Messages, results, waking report reminders and unsettled work still block. Delete
 continues to protect all accepted mailbox records. For Archive and Restore, the coordinating hub verifies each
 remote ownership edge with the participating target. Unknown or cross-hub membership
@@ -868,6 +868,13 @@ A first-task result takes the place of the notice. If delivery to the parent's h
 refused or becomes uncertain, HIRD sends the passive notice and leaves the result's delivery
 receipt intact. For example, a harness can hold the result for its own review. The passive
 notice never starts another parent turn.
+
+One report wakes the parent (*Confirmed*,
+[worker-self-turn-wake](decisions/worker-self-turn-wake.md)): the report of a turn the
+worker's harness started on its own (turn origin `harness`, such as Claude Code continuing
+after a background task or monitor finishes), when the worker sent its parent no message
+during that turn. Its id starts with `m_turn_report_wake_`; an older target relays it as
+a passive notice.
 
 The worker's daemon stores the message before closing the turn. The message id is derived
 from the worker and turn id so restart and relay can deduplicate it. For a parent on another
