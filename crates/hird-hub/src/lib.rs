@@ -36,6 +36,7 @@ pub mod client;
 pub mod config;
 mod conn;
 mod core;
+pub mod dashboards;
 pub mod drafts;
 pub mod find;
 pub mod host_update;

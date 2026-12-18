@@ -42,6 +42,7 @@ import { RateLimits } from "./ratelimits.js";
 import { HubHost, type HubHostOptions } from "./hub-host.js";
 import { ResourceCoordinator } from "./resource-coordinator.js";
 import { Schedules, type ScheduleClock } from "./schedules.js";
+import { Dashboards } from "./dashboards.js";
 import { TailnetService, defaultServiceDeps, type ServiceDeps } from "../tailnet/service.js";
 import { METHODS } from "../protocol/generated/constants.js";
 import { RpcError } from "../protocol/rpc.js";
@@ -352,6 +353,7 @@ export class Daemon implements FrozenCoreHost {
   readonly rateLimits: RateLimits;
   /** Schedules (P627): saved prompts that start threads by themselves. */
   readonly schedules: Schedules;
+  readonly dashboards: Dashboards;
   readonly socketPath: string;
   /** Extra request handlers by method name (for later packages, e.g. the mesh). */
   readonly extraMethods = new Map<string, MethodHandler>();
@@ -494,6 +496,12 @@ export class Daemon implements FrozenCoreHost {
     this.schedules.notice = (threadId, text) => this.mesh.hirdNotice(threadId, text);
     this.schedules.forge = this.forge;
     this.core.scheduleProposalAnswerer = (rt, rec, response, client) => this.schedules.answerProposal(rt, rec, response, client);
+    // Dashboards (docs/19-dashboards.md): the dashboard/* methods, the dashboard_* tools.
+    this.dashboards = new Dashboards(this.core, config.home, (l) => this.log(l));
+    for (const [method, handler] of this.dashboards.methods()) this.extraMethods.set(method, handler);
+    this.dashboards.mesh = this.mesh.dashboardSide();
+    this.mesh.dashboards = this.dashboards;
+    this.core.dashboards = this.dashboards;
     this.load = monitorLoad((line) => this.log(line), (lines) => { void this.dumpLoad(lines); });
   }
 
@@ -583,6 +591,7 @@ export class Daemon implements FrozenCoreHost {
       }
       await daemon.mesh.start();
       await daemon.schedules.start();
+      daemon.dashboards.start();
       await daemon.resourceCoordinator?.restore();
       if (server) await daemon.startChannels();
       const startupError = startupErrorPath(config.home);
@@ -910,6 +919,7 @@ export class Daemon implements FrozenCoreHost {
       this.resourceCoordinator?.stopAdmission();
       this.mesh.stopDispatching();
       this.schedules.close();
+      this.dashboards.close();
       const connections = [...this.connections];
       let interrupted = true;
       if (this.idleTimer) clearTimeout(this.idleTimer);

@@ -12,6 +12,8 @@ import { Catalog, parseCatalogEdit } from "./catalog.js";
 import type { CatalogSkillChangeParams, CatalogSkillChangeResult, CatalogSkillsResult } from "../protocol/generated/types.js";
 import type { BrowserCallParams } from "../protocol/generated/types.js";
 import { PR_TOOL_NAMES } from "../forge/tools.js";
+import { sameProject, type CallerInfo, type Dashboards, type DashboardsMeshSide } from "../session/dashboards.js";
+import type { DashboardListReply, DashboardProject, DashboardToolReply } from "../protocol/generated/types.js";
 import { PrToolError, type PrTools } from "../forge/pr-tools.js";
 import type { Schedules } from "../session/schedules.js";
 import * as fs from "node:fs";
@@ -763,6 +765,7 @@ export class Mesh implements CoreMeshHooks {
       target: this.selfName(),
       // A worker being spawned has no record yet: its parent comes with the request (P442).
       parent: this.identityParent(req.spawnedBy ?? (rt ? this.parentOf(rt) : null)),
+      dashboard: rt?.record.surface === "dashboard",
     });
     const call = (c: MeshToolCall) => this.callWithTicket(t, c);
     return {
@@ -856,6 +859,8 @@ export class Mesh implements CoreMeshHooks {
   prTools: PrTools | null = null;
   /** The target's schedules, for `propose_schedule` (P627). */
   schedules: Schedules | null = null;
+  /** The target's dashboards (docs/19-dashboards.md), for the `dashboard_*` tools. */
+  dashboards: Dashboards | null = null;
 
   private resourceIncident: string | undefined;
   private readonly processLoad = new ProcessLoadSampler();
@@ -1338,6 +1343,9 @@ export class Mesh implements CoreMeshHooks {
         case "stop_all":
           text = await this.stopAllTool(rt);
           break;
+        case "dashboard_define": case "dashboard_list": case "dashboard_get": case "dashboard_update": case "dashboard_request_access":
+          text = await this.dashboardTool(rt, call.tool, a);
+          break;
         default:
           const browser = BROWSER_TOOLS.find(t => t.name === call.tool);
           if (browser) {
@@ -1445,7 +1453,8 @@ export class Mesh implements CoreMeshHooks {
     const hub = this.hub;
     if (!hub || hub.isClosed) throw new RpcError("not_initialized", "the hub is not reachable");
     const params: MeshQueryParams = { caller: this.normalise(caller), target, query };
-    const readOnly = query.tool !== "spawnThread" && query.tool !== "stopThread" && query.tool !== "workerPlanExit";
+    const readOnly = query.tool !== "spawnThread" && query.tool !== "stopThread" && query.tool !== "workerPlanExit"
+      && query.tool !== "dashboardUpdate" && query.tool !== "dashboardRequestAccess";
     return (await hub.requestHost("mesh/query", params, readOnly ? HUB_READ_TIMEOUT_MS : 30_000)) as Record<string, unknown>;
   }
 
@@ -3626,7 +3635,7 @@ export class Mesh implements CoreMeshHooks {
     const tm = this.store.peekThread(rt.id);
     const intro =
       !tm?.introduced && rt.record.originKind !== "hird"
-        ? identityBlock({ timeZone: this.userTimeZone, address: this.addressOf(rt.id), title: this.core.summaryOf(rt).title, provider: this.providerName(rt.record.instance), target: this.selfName(), project: this.projectOf(rt)?.name ?? null, parent: this.identityParent(this.parentOf(rt)) })
+        ? identityBlock({ timeZone: this.userTimeZone, address: this.addressOf(rt.id), title: this.core.summaryOf(rt).title, provider: this.providerName(rt.record.instance), target: this.selfName(), project: this.projectOf(rt)?.name ?? null, parent: this.identityParent(this.parentOf(rt)), dashboard: rt.record.surface === "dashboard" })
         : null;
     const inputs = recs.map((r) => this.inputOf(r));
     const items = recs.filter((r) => !reportNotice(r.message)).map((r) => this.receivedItem(r, ""));
@@ -4393,7 +4402,7 @@ export class Mesh implements CoreMeshHooks {
 
   requestRaised(rt: ThreadRuntime, rec: RequestRecord): void {
     // HIRD's own requests: a schedule proposal does not block the worker, and a permission prompt is the mesh's.
-    if (rec.requestKind === "meshPermission" || rec.requestKind === "scheduleProposal") return;
+    if (rec.requestKind === "meshPermission" || rec.requestKind === "scheduleProposal" || rec.requestKind === "dashboardAccess") return;
     const tm = this.store.peekThread(rt.id);
     if (!tm?.spawnedBy) return;
     const request = rec.raised?.request;
@@ -4781,9 +4790,140 @@ export class Mesh implements CoreMeshHooks {
         if (q.tool === "cloneChunk") return { tool: q.tool, ...(await host.chunk(q)) };
         return { tool: q.tool, ...host.status(q) };
       }
+      case "dashboardGet":
+      case "dashboardUpdate":
+      case "dashboardRequestAccess": {
+        const dashboards = this.dashboards;
+        if (!dashboards) throw new RpcError("capability_missing", `${this.selfName()} keeps no dashboards`);
+        const owner = this.localOf(String(q.dashboard ?? ""));
+        if (!owner) return { tool: q.tool, text: "not_found: There is no dashboard with that id. dashboard_list lists them.", error: "not_found" };
+        const c = (q.caller ?? {}) as Partial<CallerInfo>;
+        // The caller's address is the hub's (verified to be of the sending target); the rest
+        // its own hirdd stamped from its ticket.
+        const info: CallerInfo = {
+          address: this.normalise(caller),
+          title: typeof c.title === "string" ? c.title.slice(0, 200) : caller,
+          machine: typeof c.machine === "string" ? c.machine.slice(0, 200) : this.targetNameOf(this.split(caller)?.target ?? ""),
+          ...(c.project && typeof c.project === "object" ? { project: c.project as DashboardProject } : {}),
+        };
+        if (q.tool === "dashboardGet") {
+          return { tool: q.tool, ...dashboards.get(owner.id, { caller: info, values: q.values === true, ...(Array.isArray(q.metrics) ? { metrics: (q.metrics as unknown[]).filter((m): m is string => typeof m === "string") } : {}) }) };
+        }
+        if (q.tool === "dashboardUpdate") {
+          if (typeof q.opId !== "string" || !q.opId || q.opId.length > 128) throw new RpcError("invalid_params", "opId is required");
+          return { tool: q.tool, ...dashboards.update(owner.id, { caller: info, updates: q.updates, opId: q.opId }) };
+        }
+        return { tool: q.tool, ...(await dashboards.requestAccess(owner.id, { caller: info, reason: q.reason })) };
+      }
       default:
         throw new RpcError("invalid_params", `this target does not answer ${q.tool}`);
     }
+  }
+
+  // ── Dashboards (docs/19-dashboards.md) ──────────────────────────────────────────────
+
+  /** What the dashboards need from the mesh. */
+  dashboardSide(): DashboardsMeshSide {
+    return {
+      selfTarget: () => this.selfId(),
+      selfName: () => this.selfName(),
+      addressOf: (id) => this.addressOf(id),
+      projectOf: (rt) => this.dashboardProjectOf(rt),
+      notice: (about, to, text) => this.notice(this.normalise(about), this.normalise(to), text),
+    };
+  }
+
+  private dashboardProjectOf(rt: ThreadRuntime): DashboardProject | null {
+    const p = this.projectOf(rt);
+    if (!p) return null;
+    const identity = knownIdentity(p.iconRepoIdentity);
+    return { target: this.selfId(), id: p.id, name: p.name, ...(identity ? { identity } : {}) };
+  }
+
+  private dashboardCaller(rt: ThreadRuntime): CallerInfo {
+    const project = this.dashboardProjectOf(rt);
+    return { address: this.addressOf(rt.id), title: this.core.summaryOf(rt).title, machine: this.selfName(), ...(project ? { project } : {}) };
+  }
+
+  private dashboardText(r: DashboardToolReply): string {
+    if (r.error) throw new ToolError(r.text);
+    return r.text;
+  }
+
+  private async dashboardTool(rt: ThreadRuntime, tool: string, a: Record<string, unknown>): Promise<string> {
+    const dashboards = this.dashboards;
+    if (!dashboards) throw new ToolError("Dashboards are not available on this machine.");
+    const caller = this.dashboardCaller(rt);
+    const { address: _address, ...stamped } = caller;
+    if (tool === "dashboard_define") {
+      if (a.spec === undefined) throw new ToolError("Give the dashboard's spec.");
+      return this.dashboardText(dashboards.define(rt, a.spec, caller));
+    }
+    if (tool === "dashboard_list") return this.dashboardList(caller, a);
+    if (typeof a.dashboard !== "string" || !a.dashboard.trim()) throw new ToolError("Name the dashboard by its id (its owner thread's address), from dashboard_list.");
+    const where = this.split(a.dashboard.trim());
+    if (!where) throw new ToolError(`${a.dashboard} is not a dashboard id. dashboard_list lists them.`);
+    const metrics = Array.isArray(a.metrics) ? a.metrics.filter((m): m is string => typeof m === "string") : undefined;
+    if (this.isSelfTarget(where.target)) {
+      if (tool === "dashboard_get") return this.dashboardText(dashboards.get(where.thread, { caller, values: a.values === true, ...(metrics ? { metrics } : {}) }));
+      if (tool === "dashboard_update") return this.dashboardText(dashboards.update(where.thread, { caller, updates: a.updates, opId: randomId("du-", 12) }));
+      return this.dashboardText(await dashboards.requestAccess(where.thread, { caller, reason: a.reason }));
+    }
+    const target = this.targetIdOf(where.target) ?? where.target;
+    const dashboard = `${target}/${where.thread}`;
+    const query = tool === "dashboard_get"
+      ? { tool: "dashboardGet" as const, dashboard, caller: stamped, values: a.values === true, ...(metrics ? { metrics } : {}) }
+      : tool === "dashboard_update"
+        ? { tool: "dashboardUpdate" as const, dashboard, caller: stamped, updates: a.updates, opId: randomId("du-", 12) }
+        : { tool: "dashboardRequestAccess" as const, dashboard, caller: stamped, reason: a.reason };
+    try {
+      return this.dashboardText(await this.hubQuery(caller.address, target, query as never) as unknown as DashboardToolReply);
+    } catch (e) {
+      // An update is never re-sent (invariant 10): its outcome is the agent's to check.
+      if (tool !== "dashboard_get" && e instanceof RpcError && ["timeout", "connection_closed"].includes(e.code)) {
+        throw new ToolError(`The outcome is unknown: ${this.targetNameOf(target)} did not confirm it. Do not repeat it blindly; read the revision with dashboard_get first.`);
+      }
+      if (e instanceof RpcError && ["connection_closed", "not_initialized"].includes(e.code)) {
+        throw new ToolError(`${this.targetNameOf(target)} cannot be reached: the HIRD hub is not reachable.`);
+      }
+      throw e;
+    }
+  }
+
+  private async dashboardList(caller: CallerInfo, a: Record<string, unknown>): Promise<string> {
+    const project = typeof a.project === "string" && a.project.trim() ? a.project.trim() : undefined;
+    const all = a.all === true;
+    if (!all && !project && !caller.project) {
+      return "This thread is in no project, so it has no project's dashboards. Pass all: true for every dashboard, or project: <name>.";
+    }
+    const render = (rows: Array<{ id: string; title: string; description?: string; owner: string; machine: string; project?: string; metrics: number; write: boolean }>, note: string) => {
+      if (rows.length === 0) return `No published dashboards${all ? "" : ` in project "${project ?? caller.project?.name}"`}.${note}`;
+      return rows.map((r) => `- ${r.id} — "${r.title}"${r.description ? `: ${r.description}` : ""} (owner "${r.owner}" on ${r.machine}${r.project ? `, project "${r.project}"` : ""}; ${r.metrics} metrics; access: ${r.write ? "write" : "needsApproval"})`).join("\n") + note;
+    };
+    const { address: _address, ...stamped } = caller;
+    const hub = this.hub;
+    if (hub && !hub.isClosed) {
+      try {
+        const out = await this.hubQuery(caller.address, this.selfId(), { tool: "dashboardList", caller: stamped, ...(project ? { project } : {}), all } as never) as unknown as DashboardListReply;
+        const rows = (out.dashboards ?? []).map((l) => ({
+          id: l.summary.id, title: l.summary.title, ...(l.summary.description ? { description: l.summary.description } : {}),
+          owner: l.summary.ownerTitle, machine: l.machine, ...(l.summary.project ? { project: l.summary.project.name } : {}),
+          metrics: l.summary.metricCount, write: l.write,
+        }));
+        const note = out.unreachable?.length ? `\n(Not asked, offline or without dashboards: ${out.unreachable.join(", ")}.)` : "";
+        return render(rows, note);
+      } catch (e) {
+        this.opts.log(`mesh: dashboard_list through the hub failed: ${(e as Error).message}`);
+      }
+    }
+    const rows = this.dashboards!.list().filter((s) => s.published)
+      .filter((s) => all || (project ? s.project?.name.trim().toLowerCase() === project.toLowerCase() : sameProject(s.project, caller.project)))
+      .map((s) => ({
+        id: s.id, title: s.title, ...(s.description ? { description: s.description } : {}), owner: s.ownerTitle, machine: this.selfName(),
+        ...(s.project ? { project: s.project.name } : {}), metrics: s.metricCount,
+        write: this.dashboards!.canWrite(s.thread, caller),
+      }));
+    return render(rows, `\n(Only ${this.selfName()}: the HIRD hub is not reachable, so other machines were not asked.)`);
   }
 
   private async onUsage(p: Record<string, unknown>): Promise<unknown> {

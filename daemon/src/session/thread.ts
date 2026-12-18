@@ -22,6 +22,7 @@ import type {
   QueuedMessage,
   ThreadEffective,
   ThreadHold,
+  ThreadSurface,
   TurnId,
   TurnOrigin,
   WorktreeRef,
@@ -98,6 +99,8 @@ export interface ThreadRecord {
   resourceIncident?: string;
   /** The schedule that started this thread, or that continues it (P627). */
   schedule?: string;
+  /** The thread's main view: `dashboard` for a dashboard thread (docs/19-dashboards.md). */
+  surface?: ThreadSurface;
   /** Existing children linked by a fork. Their original ownership stays with their parent. */
   linkedChildren?: string[];
   /**
