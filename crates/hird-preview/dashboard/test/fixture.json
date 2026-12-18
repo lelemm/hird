@@ -1,0 +1,70 @@
+{
+  "spec": {
+    "title": "Release health",
+    "description": "What ships today and what blocks it",
+    "metrics": {
+      "open_prs":   { "type": "number", "label": "Open PRs", "staleAfter": 3600 },
+      "ci":         { "type": "status", "label": "CI on main" },
+      "build_secs": { "type": "series", "label": "Build time", "unit": "s", "retain": 200, "series": ["linux", "windows"] },
+      "deploys":    { "type": "series", "label": "Deploys per hour" },
+      "release":    { "type": "progress", "label": "0.2 checklist" },
+      "blockers":   { "type": "table", "label": "Blockers", "key": "id",
+                      "columns": [ { "id": "id", "label": "#" }, { "id": "what", "label": "What" },
+                                   { "id": "owner", "label": "Owner" }, { "id": "age", "label": "Age (h)", "align": "right" } ] },
+      "log":        { "type": "list", "label": "Recent events", "retain": 50 },
+      "notes":      { "type": "text", "label": "Notes", "format": "markdown" },
+      "coverage":   { "type": "number", "label": "Coverage", "unit": "%", "decimals": 1, "staleAfter": 60 }
+    },
+    "layout": [
+      { "title": "Now", "widgets": [
+        { "type": "stat", "metric": "open_prs", "width": 3, "trend": "deploys" },
+        { "type": "status", "metric": "ci", "width": 3 },
+        { "type": "progress", "metric": "release", "width": 3 },
+        { "type": "stat", "metric": "coverage", "width": 3 } ] },
+      { "widgets": [
+        { "type": "chart", "kind": "line", "metric": "build_secs", "width": 8, "height": 2 },
+        { "type": "list", "metric": "log", "width": 4, "height": 2 },
+        { "type": "chart", "kind": "bar", "metric": "deploys", "width": 6, "height": 2 },
+        { "type": "chart", "kind": "area", "metric": "build_secs", "title": "Build time (area)", "width": 6, "height": 2 },
+        { "type": "table", "metric": "blockers", "width": 12, "height": 2 },
+        { "type": "markdown", "metric": "notes", "width": 6, "height": 2 },
+        { "type": "html", "width": 6, "height": 2, "title": "Custom", "metrics": ["open_prs", "ci"],
+          "html": "<style>.big{font-size:42px;font-weight:700;color:var(--hird-accent)} p{color:var(--hird-muted);margin:4px 0}</style><div class=big id=x>…</div><p id=y></p><p id=net>network: checking</p><script>hird.onValues(v => { x.textContent = v.open_prs; y.textContent = 'CI: ' + (v.ci && v.ci.level); }); fetch('https://example.com/').then(() => net.textContent = 'network: REACHABLE (bad)', () => net.textContent = 'network: blocked'); var i = new Image(); i.onerror = () => {}; i.src = 'https://example.com/x.png';</script>" } ] }
+    ]
+  },
+  "values": {
+    "open_prs": { "value": 14, "updatedAt": -120000, "updatedBy": { "title": "build-bot", "machine": "arch" } },
+    "coverage": { "value": 81.43, "updatedAt": -7200000, "updatedBy": { "title": "test-runner", "machine": "devbox" } },
+    "ci": { "value": { "level": "warn", "text": "2 flaky tests on windows" }, "updatedAt": -300000, "updatedBy": { "title": "ci-watch", "machine": "arch" } },
+    "release": { "value": { "value": 7, "max": 12 }, "updatedAt": -900000, "updatedBy": "tcadadcac6b0f07345f094192/hird-be54967b" },
+    "notes": { "value": "## Before the cut\n\n- [x] Changelog\n- [ ] **Sign** the Windows installer\n- [ ] Check `hird-preview` adapter on Windows\n\nSee [the checklist](https://example.com/checklist) — <b>raw HTML stays text</b>.", "updatedAt": -3600000, "updatedBy": { "title": "Release owner", "machine": "arch" } },
+    "blockers": { "value": [
+      { "id": 171, "what": "Tailnet enrol fails behind captive portal", "owner": "lelemm", "age": 30 },
+      { "id": 174, "what": "Updates envelope flickers", "owner": "codex", "age": 4 },
+      { "id": 160, "what": "Android clone UI unchecked", "owner": "claude", "age": 52 } ], "updatedAt": -600000, "updatedBy": { "title": "triage", "machine": "devbox" } },
+    "log": { "value": [
+      { "text": "main is green on linux", "level": "ok", "at": -60000 },
+      { "text": "windows: 2 flaky tests", "level": "warn", "at": -300000 },
+      { "text": "nightly build failed: disk full", "level": "error", "at": -5400000 },
+      { "text": "release branch cut", "level": "info", "at": -7200000 },
+      { "text": "PR #174 merged", "at": -9000000 } ], "updatedAt": -60000, "updatedBy": { "title": "build-bot", "machine": "arch" } }
+  },
+  "theme": {
+    "light": {
+      "--hird-bg": "#f6f6f4", "--hird-surface": "#ffffff", "--hird-fg": "#1d1d1f", "--hird-muted": "#6b6b70",
+      "--hird-accent": "#2f6fdf", "--hird-border": "#e2e2e0", "--hird-ok": "#1f8a3b", "--hird-warn": "#b7791f",
+      "--hird-error": "#d03b3b", "--hird-info": "#2f6fdf", "--hird-font": "system-ui, sans-serif",
+      "--hird-font-size": "14px", "--hird-mono": "ui-monospace, monospace", "--hird-radius": "8px",
+      "--hird-series-1": "#257de0", "--hird-series-2": "#f47230", "--hird-series-3": "#00b894", "--hird-series-4": "#f2a600",
+      "--hird-series-5": "#ee7fac", "--hird-series-6": "#008a17", "--hird-series-7": "#6a4ce2", "--hird-series-8": "#ec4647"
+    },
+    "dark": {
+      "--hird-bg": "#151517", "--hird-surface": "#1e1e21", "--hird-fg": "#e8e8ea", "--hird-muted": "#9a9aa2",
+      "--hird-accent": "#5b93f0", "--hird-border": "#2e2e33", "--hird-ok": "#3fb950", "--hird-warn": "#d29922",
+      "--hird-error": "#f85149", "--hird-info": "#58a6ff", "--hird-font": "system-ui, sans-serif",
+      "--hird-font-size": "14px", "--hird-mono": "ui-monospace, monospace", "--hird-radius": "8px",
+      "--hird-series-1": "#338ced", "--hird-series-2": "#e76624", "--hird-series-3": "#00a888", "--hird-series-4": "#d28e05",
+      "--hird-series-5": "#e24d8b", "--hird-series-6": "#0aac23", "--hird-series-7": "#9887ef", "--hird-series-8": "#eb6263"
+    }
+  }
+}

@@ -1,0 +1,33 @@
+<!doctype html>
+<!-- Standalone check of the dashboard renderer in a plain browser:
+     python3 -m http.server -d crates/hird-preview/dashboard 8099, then open
+     http://localhost:8099/test/fixture.html (?theme=dark, ?state=empty|settled|unavailable). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard fixture</title>
+<link rel="stylesheet" href="../dashboard.css">
+<style>
+  #bar { position: sticky; top: 0; z-index: 20; display: flex; gap: 6px; padding: 6px 20px;
+         background: var(--hird-surface); border-bottom: 1px solid var(--hird-border); font-size: 12px; }
+  #bar button { font-size: 12px; }
+  #bar output { margin-left: auto; color: var(--hird-muted); }
+</style>
+</head>
+<body>
+<div id="bar">
+  <button class="btn" data-theme="light">Light</button>
+  <button class="btn" data-theme="dark">Dark</button>
+  <button class="btn" data-state="full">Full</button>
+  <button class="btn" data-state="empty">Empty</button>
+  <button class="btn" data-state="settled">Settled</button>
+  <button class="btn" id="stream">Stream deltas</button>
+  <output id="out"></output>
+</div>
+<main id="root" aria-live="polite"></main>
+<div id="tip" role="tooltip" hidden></div>
+<script src="../dashboard.js"></script>
+<script src="fixture.js"></script>
+</body>
+</html>
