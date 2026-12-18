@@ -21,7 +21,8 @@ Read in order the first time; each doc stands alone afterwards.
 16. [External dialogs](16-external-dialogs.md) — *Confirmed*: a local channel for apps to request user input
 17. [Updates](17-updates.md) — *Confirmed*: one update experience for every UI and hub
 18. [Remote desktop](18-desktop.md) — *Proposed*: an RDP desktop the target reaches, in a tab, signing in the way the server accepts
-19. [Installing HIRD](install.md) — Linux desktop and hub, and the Windows per-user setup
+19. [Dashboards](19-dashboards.md) — *Proposed*: a dashboard agent whose live dashboard other agents feed through MCP
+20. [Installing HIRD](install.md) — Linux desktop and hub, and the Windows per-user setup
 
 Reference:
 

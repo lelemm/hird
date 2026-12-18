@@ -981,6 +981,28 @@ whom HIRD asks.
 - What the user does inside the remote session is the user's; HIRD never answers the
   server's own prompts ("another user is signed in") and never types for the user.
 
+### Dashboards ([dashboard-agent](decisions/dashboard-agent.md))
+
+New MCP tools (`dashboard_*`) let agents write data that the window draws in a CEF view.
+
+- **Who writes.** `hirdd` takes the caller's project from its ticket; an agent cannot claim
+  another project or another sender (invariant 13). A thread outside the dashboard's project
+  writes only after the user allows that thread in a journaled `dashboardAccess` request that
+  no agent can answer. Grants end when the dashboard is unpublished or revoked.
+- **What the renderer can reach.** The renderer is bundled with the window and served from the
+  private `hird-dashboard://` scheme in an isolated request context with an unreachable proxy;
+  the resource filter allows only its own files. Its message channel to the window accepts
+  three kinds (`openChat`, `copy`, `size`) and nothing that acts on threads or targets.
+- **Agent-written HTML.** The `html` widget runs in a sandboxed `srcdoc` iframe (opaque origin,
+  `allow-scripts` only) under `default-src 'none'`: no network, no parent access, no storage
+  shared with other widgets. Values reach it only by `postMessage` from the renderer. Text
+  values are rendered as text; Markdown is rendered without raw HTML and with links that open
+  only after the same **Open in your browser?** confirmation as isolated HTML tabs.
+- **Abuse.** Spec ≤ 64 KiB, update batch ≤ 256 KiB, per-caller rate limit, bounded retention
+  per metric, and `updates.jsonl` compaction keep a misbehaving agent from filling the disk or
+  the window's memory. Reading is open to every agent of the mesh: a dashboard is not a place
+  for secrets, and the owner's mesh paragraph says so.
+
 ## Accepted risks (not findings)
 
 - **Relaying the tailnet proofs** ([tailnet-hub-secret](decisions/tailnet-hub-secret.md)). An

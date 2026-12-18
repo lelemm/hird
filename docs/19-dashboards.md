@@ -1,0 +1,235 @@
+# 19 — Dashboards
+
+A **dashboard thread** is an agent whose main view is a live dashboard instead of the chat. The
+user tells it what they want to see; it designs the dashboard in a small declarative language;
+other agents of the same project — on any machine — feed it values through new tools on the
+standard `hird` MCP server. The chat stays one toggle away.
+
+Status: ***Proposed*** ([dashboard-agent](decisions/dashboard-agent.md)). The owner asked for
+the feature on 2026-12-18 and chose: a JSON spec plus an isolated `html` widget; writes by any
+agent of the project, and by agents of other projects only after the user approves; desktop
+first, Android later.
+
+```
+owner agent ── dashboard_define ──▶ hirdd (owner's target): spec + values, journaled
+other agents ─ dashboard_update ──▶ their hirdd ──hub──▶ owner's hirdd   (same project: allowed;
+             ─ dashboard_list/get ─┘                                        other project: on approval)
+window ◀── hub/dashboard/* ── hub ◀── dashboard/changed ── owner's hirdd
+   └─ CEF off-screen view: bundled renderer (HTML/JS/CSS, no build), theme as CSS variables
+```
+
+## The four parts
+
+| Part | Who | How |
+| --- | --- | --- |
+| Visualization | the window | the bundled renderer draws the spec and values in place of the transcript |
+| Design | the owner agent only | `dashboard_define` replaces the spec |
+| Update | any agent of the project; others on approval | `dashboard_update` |
+| Query | any agent | `dashboard_list`, `dashboard_get` |
+
+## A dashboard thread
+
+- **New ▸ Dashboard** (beside Thread and Project, [07](07-ui.md)) opens the new-thread composer
+  with the dashboard surface chosen. Everything else — target, project, instance, model, mode —
+  is chosen as for a thread. The menu row is enabled when some target advertises the
+  `dashboards` feature and has an instance with the mesh tools.
+- It is an ordinary provider conversation (invariant 2). Its record in `hirdd` carries
+  `surface: "dashboard"`; nothing else about the thread differs. Forking a dashboard thread
+  gives a dashboard thread with a copy of the spec and no values.
+- Its mesh block ([10](10-agent-mesh.md#how-an-agent-knows)) adds one paragraph: it owns the
+  dashboard shown to the user in place of the chat; it designs it with `dashboard_define`; it
+  learns what to show from the user; it can ask other agents of the project (`send_message`)
+  to feed metrics with `dashboard_update`, naming the dashboard id and the metric ids.
+- The dashboard id is the owner thread's address (`<target>/<thread>`). One dashboard per
+  dashboard thread.
+
+### Published
+
+A dashboard is **published** — listed by `dashboard_list`, readable by `dashboard_get`,
+writable by `dashboard_update` — from its first `dashboard_define` while its thread is not
+settled, archived or deleted. **Settling the thread unpublishes it** (owner's requirement):
+the tools then answer `dashboard_unpublished`, the window keeps showing the last values,
+frozen, with *Settled — no longer updated*. Reopening the thread (a user message,
+[reopen-on-user-message](decisions/reopen-on-user-message.md)) publishes it again. Archiving
+or deleting the thread removes the dashboard and its values.
+
+## The view
+
+- The thread's main area shows the dashboard; the header has a two-way switch **Dashboard |
+  Chat**. The composer stays under both, so the user talks to the owner agent while watching.
+  The choice is remembered per thread in the UI state; a new dashboard thread starts on
+  **Chat** until the first `dashboard_define`, then switches to **Dashboard** once.
+- Needs-you items (questions, approvals, access requests) show as a bar over the dashboard;
+  pressing it switches to Chat at the item.
+- Before the first define, the dashboard area says *No dashboard yet — tell the agent what you
+  want to see.*
+- Each widget shows on hover who last wrote its metric and when ("build-bot on arch, 2 min
+  ago"). A metric not written for longer than its `staleAfter` is drawn muted.
+
+### Rendering (desktop)
+
+The renderer is a page bundled with the window — `index.html`, `dashboard.js`,
+`dashboard.css`, no build step, no third-party code — drawn by an **isolated** CEF off-screen
+browser, the same adapter as the [web preview](11-preview.md):
+
+- It is served only from the private scheme `hird-dashboard://app/`. The request context has
+  the deliberately unreachable proxy of isolated HTML tabs; the resource filter allows the
+  renderer's own files and nothing else (no network, no `file:`).
+- The window pushes `{ spec, values, theme }` and later deltas into the page through the CEF
+  message router; the page sends back only `{ kind: "openChat" }`, `{ kind: "copy", text }`
+  and `{ kind: "size" }`. It cannot call anything else.
+- **Theme.** The window passes the active palette as CSS variables (`--hird-bg`,
+  `--hird-surface`, `--hird-fg`, `--hird-muted`, `--hird-accent`, `--hird-border`,
+  `--hird-ok`, `--hird-warn`, `--hird-error`, `--hird-info`, `--hird-font`,
+  `--hird-font-size`, `--hird-mono`, `--hird-radius`) and the categorical series colours
+  `--hird-series-1` … `--hird-series-8`. A theme change re-sends them; the page never picks a
+  colour of its own.
+- **Footprint** (invariant 7). The browser exists only while a dashboard is visible and is
+  closed a few seconds after it is hidden. Deltas are coalesced to at most 10 pushes a second;
+  the window repaints only when CEF hands it a new frame.
+- Without a CEF adapter the area says so and offers **Open chat**; nothing else changes.
+
+Android (WebView, same bundled renderer) is later.
+
+## The language
+
+The spec is a JSON object, at most 64 KiB, validated by `hirdd`; errors name the JSON path.
+
+```json
+{
+  "title": "Release health",
+  "description": "What ships today and what blocks it",
+  "metrics": {
+    "open_prs":   { "type": "number", "label": "Open PRs", "staleAfter": 3600 },
+    "ci":         { "type": "status", "label": "CI on main" },
+    "build_secs": { "type": "series", "label": "Build time", "unit": "s", "retain": 200,
+                    "series": ["linux", "windows"] },
+    "release":    { "type": "progress", "label": "0.2 checklist" },
+    "blockers":   { "type": "table", "label": "Blockers", "key": "id",
+                    "columns": [ { "id": "id", "label": "#" }, { "id": "what", "label": "What" },
+                                 { "id": "owner", "label": "Owner" } ] },
+    "log":        { "type": "list", "label": "Recent events", "retain": 50 },
+    "notes":      { "type": "text", "label": "Notes", "format": "markdown" }
+  },
+  "layout": [
+    { "title": "Now", "widgets": [
+      { "type": "stat", "metric": "open_prs", "width": 3 },
+      { "type": "status", "metric": "ci", "width": 3 },
+      { "type": "progress", "metric": "release", "width": 6 } ] },
+    { "widgets": [
+      { "type": "chart", "kind": "line", "metric": "build_secs", "width": 8, "height": 2 },
+      { "type": "list", "metric": "log", "width": 4, "height": 2 },
+      { "type": "table", "metric": "blockers", "width": 12 },
+      { "type": "markdown", "metric": "notes", "width": 12 },
+      { "type": "html", "width": 12, "height": 2, "metrics": ["open_prs", "ci"],
+        "html": "<div id=x></div><script>hird.onValues(v => x.textContent = v.open_prs)</script>" } ] }
+  ]
+}
+```
+
+### Metrics
+
+Every metric has `type`, `label`, and optionally `description` (shown to agents by
+`dashboard_get`, ≤ 500 characters), `unit`, `staleAfter` (seconds). At most 128 metrics; ids
+match `[a-z][a-z0-9_]{0,47}`.
+
+| Type | Value | Extra fields |
+| --- | --- | --- |
+| `number` | a finite number, or `null` | `min`, `max`, `decimals` |
+| `text` | a string ≤ 4 KiB | `format`: `plain` (default) or `markdown` |
+| `status` | `{ level, text? }`, `level` ∈ `ok` `warn` `error` `info` `unknown` | — |
+| `progress` | `{ value, max }`, `0 ≤ value ≤ max` | — |
+| `series` | points `{ t, v }` (one series) or `{ t, values: { <name>: number } }` | `series` (names; omitted = one unnamed series), `retain` (points kept, 1–2000, default 500) |
+| `table` | rows: objects keyed by column id, cells string or number | `columns` (1–16 `{ id, label, align? }`), `key` (column id; needed for `upsert` and `remove`), at most 500 rows |
+| `list` | items `{ text, level?, at? }` | `retain` (1–500, default 100; newest kept) |
+
+`t` and `at` are Unix milliseconds; `hirdd` fills them with its clock when omitted.
+
+### Layout
+
+`layout` is a list of sections (`title?`, `widgets`). Widgets sit on a 12-column grid: `width`
+1–12 (default 4), `height` 1–4 rows (default 1); a narrow view stacks them. At most 64
+widgets. Every widget may have `title` (default: the metric's label).
+
+| Widget | Shows | Metric types |
+| --- | --- | --- |
+| `stat` | big value with unit; with `trend: <series metric>` a sparkline | `number`, `text` |
+| `status` | coloured dot, level and text | `status` |
+| `progress` | bar and `value / max` | `progress`, `number` with `max` |
+| `chart` | `kind`: `line`, `area` or `bar`, over time | `series` |
+| `table` | sortable columns | `table` |
+| `list` | newest first, coloured by level | `list` |
+| `markdown` | `text` (static) or a `text` metric | `text` |
+| `html` | the owner's own HTML (≤ 32 KiB), for what the rest cannot show | any listed in `metrics` |
+
+### The `html` widget
+
+Drawn in a sandboxed `<iframe srcdoc>` (`sandbox="allow-scripts"`, opaque origin) with the CSP
+`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:`.
+It cannot reach the network, the parent page, other widgets or HIRD. The renderer injects the
+theme variables and a tiny `hird` object: `hird.onValues(cb)` calls `cb` with the current
+values of the listed metrics (same shapes as `dashboard_get`) on load and on each change;
+`hird.theme` holds the variables. Only the dashboard's owner writes it; other agents can only
+change values.
+
+## The tools
+
+On the standard `hird` MCP server ([10](10-agent-mesh.md#the-tools)), on every thread of a
+target that advertises `dashboards`. Errors are ordinary tool errors with a code and a
+sentence.
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `dashboard_define` | `spec` | Replaces the caller's own spec (only a dashboard thread; else `not_a_dashboard`). Values of metrics that keep their id and type are kept; the rest are dropped and named in the answer. Publishes the dashboard. |
+| `dashboard_list` | `project?` (name), `all?` | Published dashboards: `id`, `title`, `description`, owner title, machine, project, metric count, `access` (`write`, `needsApproval`). Default: the caller's project on every machine; `project` another one; `all` every project. Without the hub, the caller's target only, and the answer says so. |
+| `dashboard_get` | `dashboard`, `values?` (default false), `metrics?` (ids) | `title`, `description`, `access`, and each metric's id, type, label, unit, description and constraints; with `values`, each value with `updatedAt` and `updatedBy`. The layout is not returned: other agents feed metrics, they do not design. |
+| `dashboard_update` | `dashboard`, `updates`: 1–64 of `{ metric, op, … }` | Applied atomically, all or none. `op`: `set` (`value`), `append` (`points` for series, `items` for lists, `rows` for tables), `upsert` (`rows`, by `key`), `remove` (`keys`, tables), `clear`. At most 256 KiB. Returns the revision. |
+| `dashboard_request_access` | `dashboard`, `reason` (≤ 400 characters) | For a caller outside the dashboard's project. Raises a `dashboardAccess` request in the owner thread and returns at once: "Asked the user …; you will be told what they decide." |
+
+### Who may write
+
+- The owner thread and any thread of the **same project** (on any machine,
+  [cross-machine-projects](decisions/cross-machine-projects.md)) write without asking. The
+  project is the caller's ticket's, stamped by `hirdd`; an agent cannot claim another.
+- A thread of **another project**, or of none, gets `needs_approval` and must call
+  `dashboard_request_access`. The request is journaled before anything else (invariant 8),
+  shown in the owner thread as a needs-you item — *"build-bot" in project "infra" on devbox
+  wants to update this dashboard: <reason>* — with **Allow** and **Deny**, and answered only
+  by the user (invariant 13): no agent message, not even the owner's or a parent's, answers
+  it. Allow grants that thread (not its project) until the dashboard is unpublished or the user
+  revokes it from the dashboard's **Access** list. The caller is told the outcome as a notice
+  from HIRD.
+- Reading (`dashboard_list`, `dashboard_get`) is open to every agent of the mesh.
+
+### Attribution and limits
+
+- `hirdd` stamps every update with the caller's address (invariant 13); values carry
+  `updatedBy` and `updatedAt`. The owner's transcript is not flooded: updates are not
+  messages. The dashboard's **Activity** (in the view's menu) lists the last 200 updates —
+  who, when, which metrics.
+- Each caller may make 10 updates a second to one dashboard, bursting to 30; past that,
+  `rate_limited` with the wait. HIRD never retries an update (invariant 10): an uncertain
+  outcome is reported to the agent as such, with the revision to check.
+
+## Storage and protocol
+
+- `hirdd` on the owner's target keeps `<data>/dashboards/<thread>/spec.json` and an
+  append-only `updates.jsonl` (every accepted update, journaled before it is acknowledged),
+  compacted into `values.json` past 4 MiB. Nothing is lost while the host is away
+  (invariant 8): agents on the owner's target keep updating; agents on other targets need the
+  hub to reach it.
+- Daemon methods (host → daemon): `dashboard/list`, `dashboard/get { thread, values? }`,
+  `dashboard/update { thread, caller, updates, operationId }`, `dashboard/access/answer`;
+  notification `dashboard/changed { thread, rev, published }`. Cross-target tool calls go
+  through the hub like other mesh queries; the hub stamps the caller.
+- Hub (attach protocol): `hub/dashboard/watch { thread }` → snapshot `{ spec, values, rev,
+  published, access }`, then `hub/dashboard/delta { thread, rev, values }` (changed metrics
+  only) and `hub/dashboard/spec { thread, rev, spec }`; `hub/dashboard/unwatch`. The window
+  watches only the dashboard it shows.
+- The `initialize` result advertises `dashboards` in `features`; the dialect folds an older
+  daemon into a missing feature, and nothing about dashboards is shown for that target.
+
+## Not here (yet)
+
+Android; dashboards not owned by a thread; metrics that `hirdd` polls by itself (a command or
+URL on a timer); alerts; exporting a dashboard.
