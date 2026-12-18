@@ -126,9 +126,14 @@ fn view_preferences_live_in_the_hub_persist_reach_every_window_and_keep_threads_
     assert_eq!(r["view"]["muted"], false);
     assert!(r["view"].get("mutedUntil").is_none(), "{r}");
     assert!(c.call("hub/view/set", json!({ "target": "nope", "threadId": "t9", "pinned": true })).is_err());
-    // Removing the target removes its entries.
+    // Removing the target keeps its entries (settled, pinned, muted) under its id, so the same
+    // target coming back finds them (docs/02-architecture.md; tailnet-transport defect 4).
+    let before = c.call("hub/view/get", json!({})).unwrap()["views"].as_array().unwrap().len();
+    assert!(before > 0);
     c.call(hird_protocol::attach::names::TARGETS_REMOVE, json!({ "id": a })).unwrap();
-    wait_until("the target's entries removed", || c.call("hub/view/get", json!({})).unwrap()["views"].as_array().unwrap().is_empty());
+    let views = c.call("hub/view/get", json!({})).unwrap()["views"].as_array().unwrap().clone();
+    assert_eq!(views.len(), before, "a removed target's view state is kept");
+    assert!(views.iter().all(|v| v["target"] == a.as_str()), "{views:?}");
 }
 
 #[test]
