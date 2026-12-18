@@ -886,7 +886,9 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             app.client.browser_interaction(thread.as_ref());
             match &draft {
                 DraftRef::Thread(k) => {
-                    if let Some(edit) = app.client.state.queue_edits.get_mut(k) {
+                    if app.client.state.queue_edits.contains_key(k)
+                        && let Some(edit) = app.client.state.queue_edits.get_mut(k)
+                    {
                         edit.text = text.to_owned();
                         app.ui.view_text.borrow_mut().record(&draft, Some(&edit.queue_id), text, p);
                         return Ok(());
@@ -896,23 +898,22 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
                         follow_caret(app, &draft, p);
                         return Ok(());
                     }
-                    let draft = app.client.state.drafts.entry(k.clone()).or_default();
-                    draft.text = text.to_owned();
+                    // Typing moves no sidebar revision (as in the window's composer), so
+                    // the sidebar is not built again for a keystroke (sidebar-typing).
+                    app.client.state.mutate_non_sidebar(|s| {
+                        s.drafts.entry(k.clone()).or_default().text = text.to_owned();
+                    });
                 }
                 DraftRef::New(id) => {
                     // Read-only while it starts: the text on its way is the text sent.
                     if app.client.draft_start(*id) == Some(DraftStart::Starting) {
                         return Ok(());
                     }
-                    if let Some(d) = app
-                        .client
-                        .state
-                        .new_threads
-                        .iter_mut()
-                        .find(|d| d.id == *id)
-                    {
-                        d.draft.text = text.to_owned();
-                    }
+                    app.client.state.mutate_non_sidebar(|s| {
+                        if let Some(d) = s.new_threads.iter_mut().find(|d| d.id == *id) {
+                            d.draft.text = text.to_owned();
+                        }
+                    });
                 }
             }
             app.ui.view_text.borrow_mut().record(&draft, None, text, p);
@@ -1383,6 +1384,24 @@ mod tests {
                 break;
             }
         }
+    }
+
+    #[test]
+    fn typing_moves_no_sidebar_revision() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.ui.platform = hird_core::input::Platform::Android;
+        let key = threads::fix();
+        app.client.open(&key);
+        settle(&mut app);
+        edit(&mut app, "composer.edit", "a", 1);
+        let before = app.client.state.sidebar_revision();
+        for text in ["ab", "abc", "abcd"] {
+            edit(&mut app, "composer.edit", text, text.len());
+        }
+        edit(&mut app, "composer.caret", "abcd", 2);
+        assert_eq!(app.client.state.drafts[&key].text, "abcd");
+        assert_eq!(app.client.state.sidebar_revision(), before, "a keystroke rebuilt the sidebar");
     }
 
     fn edit(app: &mut HirdApp, name: &str, text: &str, caret: usize) {
