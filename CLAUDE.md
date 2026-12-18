@@ -68,7 +68,9 @@ harnesses and on different machines messaging, spawning, and waiting for each ot
     up. It never copies, installs, or removes the user's own keys, and Revoke removes only what
     HIRD added. Once the move wizard is built, a hub move copies no key: the new hub generates
     its own for each server (tailnet-transport). Until then a move copies HIRD's own keys
-    (never the user's).
+    (never the user's). The per-target secret HIRD generates for a tailnet target follows the
+    same rules: user-only, never shown, proved and never sent after enrolment
+    ([tailnet-hub-secret](docs/decisions/tailnet-hub-secret.md)).
 
 ## Working here
 

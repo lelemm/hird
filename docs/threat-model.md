@@ -200,6 +200,13 @@ A change that breaks one is a finding unless the same change adds a decision tha
   boundary.
   `hubs.json` changes only through the add session, an approved join, or an operation from a
   hub it already lists.
+- **The per-target secret ([tailnet-hub-secret](decisions/tailnet-hub-secret.md)).** `whois`
+  names a machine, not an OS user. Before stage 0, both sides prove a secret that HIRD
+  generated at enrolment, with HMAC-SHA256 over both nonces and both node ids. The listener
+  proves first. This shuts out another local user who holds port 47381 on the target while
+  `hirdd listen` is down, and another account or container on the hub's PC. The secret is
+  `0600` on both ends and never crosses the network after enrolment. A target or entry without
+  a secret does not connect, and nothing falls back to the login-only check.
 - **The hub's side of a tailnet target** (`hird_transport::tailnet`). The hub dials only the
   addresses its own Tailscale reports for the target's stable node id, and never a machine
   Tailscale says is offline; `host` is never dialled. It sends no credential. Its header carries
