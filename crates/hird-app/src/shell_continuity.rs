@@ -2310,6 +2310,9 @@ fn shell_back_history_menu_opens_its_second_previous_entry() {
     for thread in [threads::users(), threads::billing(), threads::fix()] {
         app.open(&thread, None);
     }
+    // Back drawn in the bar: with a thread waiting, the envelope and Needs you take its room
+    // and it folds into `⋯` (tested by the narrow-bar test).
+    no_one_waits(&mut app);
     settle(&ctx, &mut app);
     assert_eq!(app.client.state.selected_thread(), Some(&threads::fix()));
     click(&ctx, &mut app, hit(&ctx, "sidebar.bar.back").center(), PointerButton::Secondary);

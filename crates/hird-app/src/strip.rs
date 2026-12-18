@@ -90,9 +90,20 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now
     // Desktops has no cell of its own: the strip keeps its height on short windows, and the
     // drawer's switch and Go to Desktops in the Commander reach it.
     y += CELL;
-    // The envelope, while Updates has a card (an unread thread, or one waiting for the user).
+    // The foot's measures (drawn below): the envelope's cell must leave the list room.
+    let panel = crate::limits_ui::panel(ui, app, now).unwrap_or_default();
+    let usage = crate::limits_ui::usage(&panel);
+    let needs = app.needs_count(map, now);
+    let status_height = CELL + USAGE_H * usage.len() as f32;
+    // The envelope, while Updates has a card (an unread thread, or one waiting for the user),
+    // and only while the list under it keeps at least three cells (a section's vertical label
+    // fits): a short window keeps the strip's list usable, as it does by giving Desktops no
+    // cell (Needs you stays in the foot).
     let updates = if app.startup_stale() { 0 } else { hird_core::sidebar::updates_count(&app.client.state, map) };
-    if updates > 0 {
+    let foot_top = side.bottom() - row::INSET - CELL - status_height - if needs > 0 { CELL } else { 0.0 };
+    let below = CELL * if compact_agents.is_some() { 3.0 } else { 2.0 };
+    let room = foot_top - (y + CELL + below) >= 3.0 * CELL;
+    if updates > 0 && room {
         crate::sidebar::mark_all_read_button(ui, app, cell(y), updates, "strip.markRead", actions);
         y += CELL;
     }
@@ -108,10 +119,6 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now
     });
     // The foot, bottom up: Settings, the usage bars with the hub mark, the needs-you count.
     let mut foot = side.bottom() - row::INSET - CELL;
-    let panel = crate::limits_ui::panel(ui, app, now).unwrap_or_default();
-    let usage = crate::limits_ui::usage(&panel);
-    let needs = app.needs_count(map, now);
-    let status_height = CELL + USAGE_H * usage.len() as f32;
     let notice_bottom = if notice_in_chat {
         side.bottom() - row::INSET
     } else {
