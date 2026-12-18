@@ -317,6 +317,12 @@ this PC…*) or `badRequest` (not a WSL distro). The hub's `TailnetTransport` ha
 Targets row reads *Windows on ‹PC› · through ‹distro-node› · Tailscale*, and a distro's `hirdd`
 advertises `tailnetWindowsBridge` so the wizard knows it can serve it. Not built here: the
 wizard's probe, plan and reroute that pick this route ([02](../02-architecture.md#tailnet)).
+Verified 2026-12-18 in a Windows 11 VM (WSL 3.0.5, an Ubuntu 24.04 WSL2 distro, HIRD
+0.1.0+1067 from Windows Setup): this listener code in the distro, with only `tailscale` faked,
+proved the secret, ran `hird.exe local-daemon` through interop, and the Windows `hirdd` answered
+`initialize`; interop off, `hird.exe` missing, `InstallLocation` missing and `reg.exe` off `PATH`
+each behaved as above. Not verified: two real tailnet nodes, and the listener as the distro's
+systemd user service.
 
 **While the distro is stopped** (its node offline on the tailnet), the distro's targets and the
 Windows target behind it are simply *Offline*, as any machine that is off. Turns on Windows keep
