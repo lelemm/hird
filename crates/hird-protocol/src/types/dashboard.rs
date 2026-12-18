@@ -480,6 +480,19 @@ pub struct DashboardAccessAnswerParams {
     pub request_id: Option<RequestId>,
 }
 
+/// `dashboard/settled` (hub → hirdd): the owner thread's hub-owned **Settled** flag, sent when it
+/// changes (settle, unsettle, reopen on a user message, auto settle) and, for every dashboard
+/// of the target, when the target connects. A settled owner's dashboard is unpublished; `hirdd`
+/// keeps the last value it was told while the hub is away.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DashboardSettledParams {
+    /// The owner thread.
+    pub thread: ThreadId,
+    /// Whether it is settled now.
+    pub settled: bool,
+}
+
 /// `dashboard/changed` (hirdd → host): a dashboard changed. Every change carries `summary`
 /// (absent once the dashboard was removed). For a dashboard the host watches
 /// (`dashboard/watch`), it also carries what changed — `spec` after a define, `values` of the

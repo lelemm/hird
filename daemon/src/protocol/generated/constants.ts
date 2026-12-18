@@ -37,6 +37,7 @@ import type {
   DashboardChangedParams,
   DashboardListParams,
   DashboardListResult,
+  DashboardSettledParams,
   DashboardSnapshot,
   DashboardThreadParams,
   DesktopEndpointsResult,
@@ -479,6 +480,7 @@ export const METHODS = {
   DASHBOARD_WATCH: "dashboard/watch",
   DASHBOARD_UNWATCH: "dashboard/unwatch",
   DASHBOARD_ACTIVITY: "dashboard/activity",
+  DASHBOARD_SETTLED: "dashboard/settled",
   DASHBOARD_ACCESS_ANSWER: "dashboard/access/answer",
   TARGET_BROWSER_LIST: "targetBrowser/list",
   TARGET_BROWSER_PAIR: "targetBrowser/pair",
@@ -923,6 +925,8 @@ export interface RequestMap {
   "dashboard/unwatch": { params: DashboardThreadParams; result: Empty };
   /** A dashboard's last 200 accepted updates (**Activity**). */
   "dashboard/activity": { params: DashboardThreadParams; result: DashboardActivityResult };
+  /** The owner thread's **Settled** flag (hub-owned): settled unpublishes, unsettled publishes. */
+  "dashboard/settled": { params: DashboardSettledParams; result: Empty };
   /** The user changes a dashboard's **Access** list (revoke, or allow a thread). */
   "dashboard/access/answer": { params: DashboardAccessAnswerParams; result: Empty };
   /** The target's browsers and profiles, with the extension's state in each. */
@@ -1241,6 +1245,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "dashboard/watch": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "dashboard/unwatch": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "dashboard/activity": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "dashboard/settled": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "dashboard/access/answer": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "targetBrowser/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "targetBrowser/pair": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },

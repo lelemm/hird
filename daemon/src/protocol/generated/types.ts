@@ -2138,6 +2138,23 @@ export interface DashboardSection {
 }
 
 /**
+ * `dashboard/settled` (hub → hirdd): the owner thread's hub-owned **Settled** flag, sent when it
+ * changes (settle, unsettle, reopen on a user message, auto settle) and, for every dashboard
+ * of the target, when the target connects. A settled owner's dashboard is unpublished; `hirdd`
+ * keeps the last value it was told while the hub is away.
+ */
+export interface DashboardSettledParams {
+  /**
+   * Whether it is settled now.
+   */
+  settled: boolean;
+  /**
+   * The owner thread.
+   */
+  thread: ThreadId;
+}
+
+/**
  * The whole of a dashboard, for a window that starts watching it.
  */
 export interface DashboardSnapshot {

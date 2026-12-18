@@ -732,6 +732,9 @@ catalogue! {
         /// A dashboard's last 200 accepted updates (**Activity**).
         DashboardActivity = "dashboard/activity" as DASHBOARD_ACTIVITY:
             t::DashboardThreadParams => t::DashboardActivityResult, HostToDaemon, request Control, response Control;
+        /// The owner thread's **Settled** flag (hub-owned): settled unpublishes, unsettled publishes.
+        DashboardSettled = "dashboard/settled" as DASHBOARD_SETTLED:
+            t::DashboardSettledParams => t::Empty, HostToDaemon, request Control, response Control;
         /// The user changes a dashboard's **Access** list (revoke, or allow a thread).
         DashboardAccessAnswer = "dashboard/access/answer" as DASHBOARD_ACCESS_ANSWER:
             t::DashboardAccessAnswerParams => t::Empty, HostToDaemon, request Control, response Control, op;
