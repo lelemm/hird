@@ -117,6 +117,7 @@ impl Row {
                 warnings: Vec::new(),
                 through: None,
                 user,
+                running_turns: 0,
             },
         }
     }
@@ -695,7 +696,10 @@ impl Core {
                         _ => None,
                     })
                     .collect();
-                let machines = decide(&targets, &own, &hub, &existing, &run.choices);
+                let mut machines = decide(&targets, &own, &hub, &existing, &run.choices);
+                for row in machines.iter_mut().flat_map(|m| m.rows.iter_mut()) {
+                    row.running_turns = self.running_turns(&row.id);
+                }
                 HubTailnetPlanResult { hub: Some(hub), login: Some(own.login), unavailable: None, machines }
             }
             Some((hub, _)) => HubTailnetPlanResult { hub: hub.ok(), login: None, unavailable: Some(unavailable()), machines: Vec::new() },

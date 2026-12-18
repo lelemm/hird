@@ -22,6 +22,8 @@ pub(crate) enum OpKind {
     Switch,
     Add,
     Remove,
+    /// **Back to SSH**.
+    Revert,
 }
 
 /// An operation under way, as recorded.
@@ -82,6 +84,10 @@ fn interrupted_text(kind: OpKind, name: &str, step: &str) -> String {
             "Adding {name} over Tailscale was interrupted when the hub stopped. {name} may have HIRD's service now, but it was not added. Add it again to finish."
         ),
         (OpKind::Remove, _) => format!("Removing {name} was interrupted when the hub stopped. {name} may still list this hub."),
+        (OpKind::Revert, "start" | "release") => format!(
+            "Back to SSH on {name} was interrupted when the hub stopped. {name} may no longer serve this hub over Tailscale, but it still uses Tailscale here."
+        ),
+        (OpKind::Revert, _) => format!("Back to SSH on {name} was interrupted when the hub stopped. Check its route in Settings → Targets."),
     }
 }
 
@@ -194,5 +200,6 @@ mod tests {
         assert!(interrupted_text(OpKind::Switch, "box", "key").contains("may still be there"));
         assert!(interrupted_text(OpKind::Add, "box", "signIn").contains("was not added"));
         assert!(interrupted_text(OpKind::Remove, "box", "release").contains("may still list this hub"));
+        assert!(interrupted_text(OpKind::Revert, "box", "release").contains("still uses Tailscale here"));
     }
 }

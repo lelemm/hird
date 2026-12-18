@@ -7744,6 +7744,7 @@ mod voice_tests {
             enabled: true,
             state: ConnectionState { status: ConnectionStatus::Connected, detail: None, daemon: None, update: None },
             default_tier: None,
+            previous_ssh: None,
         });
         client.state.set_targets(entries);
         client.state.apply_providers(&TargetId::new(id), providers, true);

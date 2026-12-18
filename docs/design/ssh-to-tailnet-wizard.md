@@ -4,11 +4,18 @@
   **Built (part 2a):** the read-only check: `tailnet/probe` on the daemon (feature
   `tailnetProbe`, item 1) and `hub/tailnet/plan` on the hub with `hub/hello` `tailnetMigrate`
   (items 2 and 14 without the card), including the node-per-machine decision of
-  *Tailscale on Windows and in the distro* (the choice is `choices` on the plan). Not built yet:
-  the move (`hub/tailnet/migrate`), the run record, Back to SSH, the reroute of distros, the
-  reverse bridge, and every window and phone page. Known limit of the plan: a PC side that already serves this hub is
-  recognised by its node (a distro's probe) or by its Tailscale HostName being the PC's name; one
-  renamed on Tailscale is not, since the hub records no PC on a tailnet target. Builds on
+  *Tailscale on Windows and in the distro* (the choice is `choices` on the plan).
+  **Built (part 2b), on the hub:** the move (`hub/tailnet/migrate`, `…/continue`, `…/stop`,
+  `hub/tailnet/migration` and `…/get`, `…/close`; item 3), the run record
+  (`<data>/tailnet/migration.json`; item 4), `previousSsh`, **Back to SSH**
+  (`hub/tailnet/revert`) and **Forget SSH route** (`hub/tailnet/forgetSsh`; item 8), the reroute
+  of a distro through its PC inside the move (item 9; no separate `hub/tailnet/reroute`: the
+  single-target case is a move of that one target), the send hold and the running-turn count on
+  plan rows (item 10). Not built yet: Windows behind a distro's node (the reverse bridge, item
+  9b; such a row stays on SSH and says so), **Change node…**, and every window and phone page. Known limit of the plan: a PC side that
+  already serves this hub is recognised by its node (a distro's probe) or by its Tailscale
+  HostName being the PC's name; one renamed on Tailscale is not, since the hub records no PC on
+  a tailnet target. Builds on
   [tailnet-transport](../decisions/tailnet-transport.md) and
   [tailnet-hub-secret](../decisions/tailnet-hub-secret.md), and on what #164 and #171 built
   (`crates/hird-hub/src/core/tailnet_targets.rs`, `daemon/src/tailnet/`, the window's
@@ -792,3 +799,25 @@ Every question below is decided. Each answer follows the proposal's recommendati
     the first version?** *Decided (owner, 2026-12-18): yes, in the first version.*
     A stopped distro is treated as a machine that is off: its targets, and Windows behind it,
     are *Offline*. HIRD neither wakes nor keeps it running.
+
+## Choices made while building the move (part 2b) — *Proposed*
+
+These fill gaps the questions above did not settle. They stand until the owner confirms or
+changes them.
+
+1. **What counts as a failure on the first machine.** Any of its targets ending *Stayed on SSH*,
+   *Not known* or *Not connected yet* pauses the run, including a target that the re-probe found
+   no longer *Ready*. A target that is *Offline* at its turn is *Not started* and does not pause.
+2. **Moving a *Needs a fix* row anyway.** The hub moves only *Ready* and *Choose one* rows, plus
+   the *Needs a fix* rows the window lists in `anyway` (the user answered *Move anyway?*). Every
+   other *Needs a fix* row stays on SSH with its fixes as the reason.
+3. **No separate `hub/tailnet/reroute`.** The reroute of a distro is a step of the move; moving
+   one distro alone is a move of that one target (it needs its PC to be a tailnet target of this
+   hub already).
+4. **The notification carries the whole run** (`hub/tailnet/migration { migration? }`), small
+   enough to resend on every change, and without `migration` once the run is closed, so every
+   client agrees without diffing.
+5. **A *Not connected yet* target that connects later** becomes *Moved* in the kept run (HIRD's
+   key stays, as the switch kept it).
+6. **The hold** applies to requests routed to the target (`hub/request`) that change state; reads
+   still fail at once as *not connected*, as during any reconnect.

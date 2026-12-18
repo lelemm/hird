@@ -820,7 +820,8 @@ connection is reported as unknown, never sent again.
      and says why, with *Nothing was switched*.
   4. The hub keeps the secret in `<data>/tailnet/secrets.json` under the machine's node,
      replacing an earlier one; the machine's other running tailnet targets reconnect with it. The target's transport becomes `{ kind: "tailnet", node, host }` under the
-     **same id**, so its threads and their view state stay. The SSH connection is closed.
+     **same id**, so its threads and their view state stay; its SSH route is kept as
+     `previousSsh` for **Back to SSH** (below). The SSH connection is closed.
   5. The hub connects over Tailscale and **waits for the target to answer there**
      (`initialize`), at most a minute. The answer says whether it did (`connected`). It carries
      the machine's `needs` (for example `linger`, with the command the user can run), which the
@@ -903,8 +904,52 @@ connection is reported as unknown, never sent again.
      node → *Choose one*, or *Cannot move* when the node already has a host tailnet target.
      Windows sign-in, macOS and another hub in `hubs.json` are warnings.
 
-  The move itself (`hub/tailnet/migrate`), **Back to SSH** and the reroute of WSL distros are
-  not built yet.
+- **Move to Tailscale: the move** (`hub/tailnet/migrate`;
+  [design](design/ssh-to-tailnet-wizard.md#step-4--move)). The run belongs to the hub, not to a
+  window: closing the window does not stop it, and every client sees it
+  (`hub/tailnet/migration`, `…/get` for one attaching mid-run). The hub:
+  1. checks the chosen targets as the plan does (same probe, same rules, the window's node
+     choices) and orders them: **one machine at a time**, machines with no running turns first;
+     within a machine its own target (host, or a distro with its own node) before the distros
+     behind it;
+  2. for each machine: with *Wait until a machine has no running turns* it waits until the
+     machine is idle (it never stops a turn); probes the machine's targets **again**, just
+     before; and moves each target that is still *Ready* (or *Choose one*, or *Needs a fix* the
+     user chose to move anyway). A host goes through the steps of **Use Tailscale** above, with
+     its own operation id derived from the run's. A WSL distro reached over SSH (its own `sshd`,
+     or a `via` route) whose PC is now a tailnet target of this hub is **rerouted**: its
+     transport becomes `tailnet { node: PC, host, wsl: { distro, user } }` under the same id, the
+     user being the Linux user the probe saw. Nothing is enrolled in the distro: the PC's
+     `hubs.json` entry and secret already cover it. HIRD's key on the distro's `sshd` goes over
+     the new connection, as for a switch. Windows behind a distro's node is not moved yet (it
+     needs the reverse bridge) and says so;
+  3. after the **first** machine, if any of its targets did not move, pauses and asks
+     (`continue` / `stop`); later failures do not pause. **Stop** finishes the machine under way;
+     the rest stay *Not started*;
+  4. writes the run to `<data>/tailnet/migration.json` (`0600` in `0700`, no secret) before each
+     step and after each answer. An answer lost with a dropped connection makes that target *Not
+     known*; nothing is sent to it again and the run goes on. When the hub starts with a run
+     still under way in that file, the run is *Interrupted*: the step under way is *Not known*
+     (only a probe under way counts as *Not started*), the rest *Not started*, and nothing
+     continues by itself. A finished run is kept until a window closes it or starts another.
+- **The kept SSH route.** Every switch to Tailscale (Use Tailscale, the move, a reroute) keeps
+  the target's SSH route (`host`, `port`, `user`, `via`; the SSH record of HIRD's key is found by
+  the same host, port and user) as `previousSsh` in the target's settings, until **Forget SSH
+  route** (`hub/tailnet/forgetSsh`). HIRD never drops it on its own. Older builds keep it as a
+  field they do not know.
+- **Back to SSH** (`hub/tailnet/revert`) on a tailnet target with `previousSsh`: when it is the
+  machine's last tailnet target of this hub and not a distro behind its PC, `tailnet/release`
+  over the **live tailnet connection** first (not connected: the machine is not told and the
+  answer says it still lists this hub); then the transport becomes the kept SSH route under the
+  same id; the machine's secret goes with its last tailnet target; the SSH record's link to the
+  tailnet target is cleared; the tailnet connection is closed, and only then does the SSH
+  connection start (invariant 1). If HIRD's key was removed, the answer says so (`setupNeeded`)
+  and the row needs SSH **Set up…** (one sign-in).
+- **The send hold.** From the moment a target's route changes (switch, reroute, Back to SSH)
+  until it connects again, at most the switch's wait, new state-changing requests routed to it
+  wait in the hub and then go out on the new connection; if it does not connect in time, they
+  fail as not sent. A request already on the wire when the old connection closed is shown as not
+  known, never re-sent.
 
 Removing any target keeps its threads' view state (settled, pinned, muted) in the drafts store
 under the target id, so the same id coming back finds it again.
