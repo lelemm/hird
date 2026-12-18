@@ -336,6 +336,13 @@ impl Client {
             // Closed (here or in another window): the wizard goes with it.
             self.state.tailnet.wizard = None;
         }
+        // What a moved machine still needs stays as warnings on its row, as after Use
+        // Tailscale.
+        if let Some(r) = &run {
+            for t in r.targets.iter().filter(|t| t.state == attach::HubTailnetMoveState::Moved && !t.needs.is_empty()) {
+                self.state.tailnet.warnings.insert(t.id.clone(), t.needs.clone());
+            }
+        }
         self.state.tailnet.run = run;
     }
 

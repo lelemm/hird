@@ -1617,13 +1617,21 @@ fn tailnet_op_flow(op: &crate::tailnet_targets::TailnetOp) -> Flow {
         Some(O::Reverted { note, setup_needed }) => {
             let mut flow = Flow::new(Step::Ready, "Back on SSH");
             flow.statuses.push(Status::new(format!("{name} uses SSH again. Its threads are the same."), Tone::Connected));
-            if *setup_needed {
-                let mut status = Status::new(format!("HIRD's SSH key was removed from {name}, so SSH needs one sign-in."), Tone::Warning);
-                status.detail = Some(format!("Use Set up… on {name}'s row: your own SSH setup, Tailscale SSH, a password or a key file, used once."));
-                flow.statuses.push(status);
-            }
-            if let Some(note) = note {
-                flow.statuses.push(Status::new(note, Tone::Warning));
+            // The hub's note says what it could not do (and, from this hub, that SSH needs
+            // setting up again); without one, the window says it.
+            let setup = format!("Use Set up… on {name}'s row: your own SSH setup, Tailscale SSH, a password or a key file, used once.");
+            match note {
+                Some(note) => {
+                    let mut status = Status::new(note, Tone::Warning);
+                    status.detail = setup_needed.then_some(setup);
+                    flow.statuses.push(status);
+                }
+                None if *setup_needed => {
+                    let mut status = Status::new(format!("HIRD's SSH key was removed from {name}, so SSH needs one sign-in."), Tone::Warning);
+                    status.detail = Some(setup);
+                    flow.statuses.push(status);
+                }
+                None => {}
             }
             flow.actions = vec![primary(ActionId::Done, "Done")];
             flow

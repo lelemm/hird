@@ -3218,6 +3218,10 @@ impl HirdApp {
                     if open {
                         self.ui.history.visit(Place::Settings(self.ui.settings_page), None);
                         self.wsl_section_opened();
+                        // Move to Tailscale's card: the quiet check, at most once an hour.
+                        if self.ui.settings_page == Page::Targets && self.ui.platform != hird_core::input::Platform::Android {
+                            crate::settings::targets::wizard::quiet_check(self);
+                        }
                     } else {
                         // Leaving Settings goes back to where the user was.
                         let exists = |p: &Place| self.place_exists(p) && !matches!(p, Place::Settings(_));

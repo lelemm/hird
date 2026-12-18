@@ -137,9 +137,12 @@ fn the_wizard_checks_then_moves_the_chosen_targets_with_one_operation_id_and_nev
     c.pump();
     assert_eq!(c.state.tailnet.wizard.as_ref().unwrap().page, Page::Run);
     assert_eq!(c.state.tailnet.run.as_ref().unwrap().op_id.as_str(), op);
-    notify(&wire, attach::names::TAILNET_MIGRATION, json!({ "migration": run(&op, "finished") }));
+    let mut done = run(&op, "finished");
+    done["targets"][0]["needs"] = json!([{ "kind": "linger", "message": "Linger is off.", "command": "sudo loginctl enable-linger me" }]);
+    notify(&wire, attach::names::TAILNET_MIGRATION, json!({ "migration": done }));
     c.pump();
     assert!(crate::tailnet_wizard::over(c.state.tailnet.run.as_ref().unwrap()));
+    assert_eq!(c.state.tailnet.warnings[&TargetId::new("devbox")][0].message, "Linger is off.", "kept on the moved row");
     assert_eq!(sent(&wire, attach::names::TAILNET_MIGRATE), 1);
 }
 
