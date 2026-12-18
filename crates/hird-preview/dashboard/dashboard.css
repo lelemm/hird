@@ -6,7 +6,6 @@
   --pad: 14px;
   --soft: color-mix(in srgb, var(--hird-fg) 7%, var(--hird-surface));
   --grid: color-mix(in srgb, var(--hird-fg) 12%, var(--hird-surface));
-  color-scheme: light dark;
 }
 * { box-sizing: border-box; }
 html, body {

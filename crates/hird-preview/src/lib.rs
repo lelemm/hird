@@ -106,3 +106,4 @@ pub use client::*;
 mod widget;
 pub use widget::{PageState, Preview};
 mod diagnostics;
+pub mod dashboard;

@@ -585,6 +585,12 @@
     "window.hird={theme:__THEME__,onValues:function(cb){if(typeof cb==='function'){cbs.push(cb);if(last)try{cb(last)}catch(e){console.error(e)}}}};" +
     "window.addEventListener('message',function(e){if(e.source!==window.parent||!e.data||e.data.kind!=='values')return;" +
     "last=e.data.values;cbs.forEach(function(cb){try{cb(last)}catch(err){console.error(err)}})});})();";
+  function darkBackground() {
+    const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(getComputedStyle(document.body).backgroundColor || "");
+    if (!m) return false;
+    const [r, g, b] = m.slice(1, 4).map(Number);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
+  }
   function themeCss() {
     return Object.entries(state.theme).map(([k, v]) => `${k}:${v};`).join("");
   }
@@ -599,7 +605,7 @@
     const theme = JSON.stringify(state.theme).replace(/</g, "\\u003c");
     frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8">` +
       `<meta http-equiv="Content-Security-Policy" content="${CSP}">` +
-      `<style>:root{${themeCss().replace(/</g, "")}}html,body{margin:0;background:transparent;color:var(--hird-fg);` +
+      `<style>:root{${themeCss().replace(/</g, "")}color-scheme:${state.scheme || "light"}}html,body{margin:0;background:transparent;color:var(--hird-fg);` +
       `font-family:var(--hird-font);font-size:var(--hird-font-size)}</style>` +
       `<script>${BRIDGE.replace("__THEME__", theme)}</` + `script></head><body>${html}</body></html>`;
     frame.addEventListener("load", () => postValues(frame, w));
@@ -770,6 +776,10 @@
     for (const k of Object.keys(state.theme)) if (!(k in clean)) document.documentElement.style.removeProperty(k);
     for (const [k, v] of Object.entries(clean)) document.documentElement.style.setProperty(k, v);
     state.theme = clean;
+    // Scrollbars and controls follow the theme; the html widget's frames use the same scheme,
+    // or Chromium would paint them opaque.
+    state.scheme = darkBackground() ? "dark" : "light";
+    document.documentElement.style.colorScheme = state.scheme;
   }
 
   // Relative times and staleness move with the clock; touch the DOM only when text changes.

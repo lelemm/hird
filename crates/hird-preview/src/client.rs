@@ -194,6 +194,13 @@ impl BrowserHost {
         self.open_tab(Action::Open { url: url.into(), socks, snapshot, html }, false, wake)
     }
 
+    /// Opens a dashboard view (docs/19): the bundled renderer in an isolated context with no
+    /// network. Push `{ kind: "state", … }` with [`Tab::send`]`(Action::DashboardPush(json))`;
+    /// the page answers with `Event::Dashboard`.
+    pub fn open_dashboard(&mut self, wake: impl Fn() + Send + Sync + 'static) -> Tab {
+        self.open_tab(Action::OpenDashboard { files: crate::dashboard::files() }, false, wake)
+    }
+
     fn open_tab(
         &mut self,
         action: Action,
@@ -366,7 +373,11 @@ impl Tab {
         // process lifetime. Public input commands cannot invalidate a borrowed slice.
         if matches!(
             action,
-            Action::Consumed { .. } | Action::Open { .. } | Action::OpenCall | Action::Shutdown
+            Action::Consumed { .. }
+                | Action::Open { .. }
+                | Action::OpenDashboard { .. }
+                | Action::OpenCall
+                | Action::Shutdown
         ) {
             return;
         }
