@@ -3445,6 +3445,7 @@ impl Core {
         let worktree_base = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::WorktreeBase));
         let schedules = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Schedules));
         let schedule_forge_events = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ScheduleForgeEvents));
+        let dashboards = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Dashboards));
         let remote_desktop = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::RemoteDesktop));
         let tailnet_enroll = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TailnetEnroll));
         let port_forward = self.preview_check(id).is_ok();
@@ -3471,6 +3472,7 @@ impl Core {
                 worktree_base,
                 schedules,
                 schedule_forge_events,
+                dashboards,
                 remote_desktop,
                 tailnet_enroll,
                 terminal_unavailable_reason: info.terminal_unavailable_reason.clone(),

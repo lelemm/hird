@@ -643,9 +643,13 @@ pub struct HubDashboardDelta {
     pub rev: u64,
     /// Whether it is published now.
     pub published: bool,
-    /// Changed metrics; `null`: cleared or dropped.
+    /// Changed metrics: each the metric's whole new value; `null`: cleared or dropped.
     #[serde(default)]
     pub values: BTreeMap<String, Option<DashboardMetricValue>>,
+    /// `values` is the whole set: drop every value not in it (after the owner's target
+    /// reconnected and the hub watched it again).
+    #[serde(default)]
+    pub reset: bool,
     /// The **Access** list, when it changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<Vec<DashboardGrant>>,

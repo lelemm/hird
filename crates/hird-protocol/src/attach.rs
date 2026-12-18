@@ -1759,6 +1759,10 @@ pub struct DaemonSummary {
     /// The daemon runs schedules on forge events (P627).
     #[serde(default)]
     pub schedule_forge_events: bool,
+    /// The daemon keeps dashboards (feature `dashboards`, docs/19-dashboards.md): **New ▸
+    /// Dashboard** may start a dashboard thread there.
+    #[serde(default)]
+    pub dashboards: bool,
     /// The daemon finds and probes RDP endpoints (`desktop/endpoints`, `desktop/probe`, docs/18-desktop.md).
     #[serde(default)]
     pub remote_desktop: bool,

@@ -32,6 +32,7 @@ pub mod commands;
 pub mod copies;
 pub mod components;
 pub mod controls;
+pub mod dashboards;
 pub mod demo;
 pub mod design;
 pub mod desktop_media;

@@ -3,6 +3,7 @@
   "thread": "th_release",
   "rev": 43,
   "published": true,
+  "reset": false,
   "values": {
     "open_prs": {
       "value": 6,
