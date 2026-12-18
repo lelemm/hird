@@ -62,7 +62,15 @@ impl Client {
         self.tailnet_op(target, TailnetOpKind::Remove)
     }
 
-    fn tailnet_op(&mut self, target: &TargetId, kind: TailnetOpKind) -> bool {
+    /// **Back to SSH** of a moved target that keeps its SSH route, confirmed by the user.
+    pub fn tailnet_revert(&mut self, target: &TargetId) -> bool {
+        if !self.state.target(target).is_some_and(|t| t.entry.previous_ssh.is_some()) {
+            return false;
+        }
+        self.tailnet_op(target, TailnetOpKind::Revert)
+    }
+
+    pub(super) fn tailnet_op(&mut self, target: &TargetId, kind: TailnetOpKind) -> bool {
         if !self.state.hub.tailnet_targets || self.state.tailnet.busy() {
             return false;
         }
@@ -78,6 +86,11 @@ impl Client {
                 attach::names::TAILNET_REMOVE,
                 serde_json::to_value(HubTailnetRemoveParams { op_id: op_id.clone(), id: target.clone() }),
                 Call::TailnetRemove(op_id.clone()),
+            ),
+            TailnetOpKind::Revert => (
+                attach::names::TAILNET_REVERT,
+                serde_json::to_value(attach::HubTailnetRevertParams { op_id: op_id.clone(), id: target.clone() }),
+                Call::TailnetRevert(op_id.clone()),
             ),
         };
         self.state.tailnet.add = None;
@@ -257,6 +270,17 @@ impl Client {
                 };
                 self.tailnet_finish(&op, outcome);
             }
+            Call::TailnetRevert(op) => {
+                let outcome = match serde_json::from_value::<attach::HubTailnetRevertResult>(result) {
+                    Ok(r) => {
+                        self.state.tailnet.warnings.remove(&r.target.id);
+                        self.tailnet_entry(r.target);
+                        TailnetOutcome::Reverted { note: r.note, setup_needed: r.setup_needed }
+                    }
+                    Err(_) => TailnetOutcome::Failed { message: "The hub's answer could not be read.".into(), uncertain: true },
+                };
+                self.tailnet_finish(&op, outcome);
+            }
             Call::TailnetRemove(op) => {
                 let (note, released) = match serde_json::from_value::<HubTailnetRemoveResult>(result) {
                     Ok(r) => (r.note, r.released),
@@ -310,12 +334,13 @@ impl Client {
         let uncertain = error.code == ErrorCode::OutcomeUnknown;
         match call {
             Call::TailnetMachines => self.state.tailnet.machines = Some(Err(error.message.clone())),
-            Call::TailnetSwitch(op) | Call::TailnetRemove(op) => {
+            Call::TailnetSwitch(op) | Call::TailnetRemove(op) | Call::TailnetRevert(op) => {
                 let Some(current) = self.state.tailnet.op.as_ref().filter(|o| o.op_id == op) else { return };
                 let message = if uncertain {
                     let what = match current.kind {
                         TailnetOpKind::Switch => "switched to Tailscale",
                         TailnetOpKind::Remove => "removed",
+                        TailnetOpKind::Revert => "switched back to SSH",
                     };
                     format!("The connection to the hub was lost before it answered: whether {} was {what} is not known. Check its row before trying again.", current.name)
                 } else {
@@ -380,7 +405,7 @@ impl Client {
     }
 
     /// The hub's answer carries the target as it is now: show it before `hub/targets/changed`.
-    fn tailnet_entry(&mut self, entry: TargetEntry) {
+    pub(super) fn tailnet_entry(&mut self, entry: TargetEntry) {
         let before = self.tailnet_roster();
         let mut entries: Vec<TargetEntry> = self.state.targets.iter().map(|t| t.entry.clone()).collect();
         match entries.iter_mut().find(|e| e.id == entry.id) {

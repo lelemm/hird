@@ -61,10 +61,20 @@ pub enum ActionId {
     Back,
     /// **Dismiss** under the tailnet operations the hub's stop cut short.
     DismissInterrupted,
+    /// **Move to Tailscale…** in the SSH section's header: opens the wizard.
+    MoveToTailscale,
+    /// **Back to SSH** on a moved tailnet row that keeps its SSH route (opens its confirmation).
+    BackToSsh,
+    /// The confirmation's **Back to SSH** (`hub/tailnet/revert`).
+    RevertTailnet,
+    /// **Forget SSH route** on a moved tailnet row (opens its confirmation).
+    ForgetSsh,
+    /// The confirmation's **Forget SSH route** (`hub/tailnet/forgetSsh`).
+    ForgetSshConfirmed,
 }
 
 impl ActionId {
-    pub const ROW_SLOTS: [Self; 6] = [Self::ProjectsFolder, Self::Retry, Self::Revoke, Self::UpdateDaemon, Self::Defaults, Self::Remove];
+    pub const ROW_SLOTS: [Self; 8] = [Self::ProjectsFolder, Self::Retry, Self::Revoke, Self::BackToSsh, Self::ForgetSsh, Self::UpdateDaemon, Self::Defaults, Self::Remove];
 
     pub fn row_slot(self) -> Self {
         match self {
@@ -85,7 +95,9 @@ impl ActionId {
             | Self::RetryRevoke
             | Self::RemovedByHand
             | Self::SwitchTailnet
-            | Self::RemoveTailnet => true,
+            | Self::RemoveTailnet
+            | Self::RevertTailnet
+            | Self::ForgetSshConfirmed => true,
             Self::AddSsh
             | Self::Import
             | Self::ImportHost
@@ -114,7 +126,10 @@ impl ActionId {
             | Self::ChooseMachine
             | Self::ReachMachine
             | Self::Back
-            | Self::DismissInterrupted => false,
+            | Self::DismissInterrupted
+            | Self::MoveToTailscale
+            | Self::BackToSsh
+            | Self::ForgetSsh => false,
         }
     }
 
@@ -164,6 +179,11 @@ impl ActionId {
             Self::ReachMachine => "reachMachine",
             Self::Back => "back",
             Self::DismissInterrupted => "dismissInterrupted",
+            Self::MoveToTailscale => "moveToTailscale",
+            Self::BackToSsh => "backToSsh",
+            Self::RevertTailnet => "revertTailnet",
+            Self::ForgetSsh => "forgetSsh",
+            Self::ForgetSshConfirmed => "forgetSshConfirmed",
         }
     }
 }
@@ -799,6 +819,14 @@ pub fn targets_page(
                     let revoke = revoke_action(A::Revoke, &row.name);
                     actions.push(if state.tailnet.busy() { revoke.unavailable(super::TAILNET_BUSY) } else { revoke });
                 }
+                // Moved by Use Tailscale or Move to Tailscale: the kept SSH route (desktop only;
+                // the phone drops these two).
+                let kept = state.target(&row.id).is_some_and(|t| t.entry.previous_ssh.is_some());
+                if kept && state.hub.tailnet_migrate {
+                    let back = back_to_ssh_action(&row.name);
+                    actions.push(if state.tailnet.busy() { back.unavailable(super::TAILNET_BUSY) } else { back });
+                    actions.push(forget_ssh_action(&row.name));
+                }
                 actions.push(if view.tailnet_targets {
                     let remove = tailnet_remove_action(&row.name);
                     if state.tailnet.busy() { remove.unavailable(super::TAILNET_BUSY) } else { remove }
@@ -810,11 +838,14 @@ pub fn targets_page(
                     &row.address,
                     row.daemon.iter().map(String::as_str).chain(detail),
                 );
-                let warnings = row
+                let mut warnings: Vec<Status> = row
                     .warnings
                     .into_iter()
                     .map(|need| Status { text: need.message, tone: Tone::Warning, detail: need.command })
                     .collect();
+                if let Some((_, why)) = state.tailnet.forget_failed.as_ref().filter(|(t, _)| *t == row.id) {
+                    warnings.push(Status::new(format!("The SSH route was not forgotten: {why}"), Tone::Warning));
+                }
                 Row {
                     id: format!("tailnet:{}", row.id),
                     target: Some(row.id),
@@ -874,6 +905,9 @@ pub fn targets_page(
                     SshAction::RevokeUnavailable(reason) => {
                         ActionView::new(A::Revoke, "Revoke").unavailable(reason)
                     }
+                    // With the wizard, the row opens it with this one target (no confirmation:
+                    // the wizard's Review is the confirmation).
+                    SshAction::UseTailscale if state.hub.tailnet_migrate => ActionView::new(A::UseTailscale, "Use Tailscale…"),
                     SshAction::UseTailscale => use_tailscale_action(&row.name),
                     SshAction::UseTailscaleUnavailable(reason) => {
                         ActionView::new(A::UseTailscale, "Use Tailscale…").unavailable(reason)
@@ -911,6 +945,7 @@ pub fn targets_page(
     } else {
         super::LEGEND
     };
+    let has_ssh = !rows.is_empty();
     let mut ssh_actions = vec![
         ActionView::new(A::AddSsh, "Add SSH server"),
         ActionView::new(A::Import, "Import from SSH config"),
@@ -920,6 +955,16 @@ pub fn targets_page(
             .into_iter()
             .map(|a| a.unavailable(SSH_BUSY))
             .collect();
+    }
+    // Move to Tailscale (docs/design/ssh-to-tailnet-wizard.md): beside Add…, whenever there is
+    // an SSH target and the hub has the wizard. Unavailable with the hub's reason when it cannot
+    // say which machine it is on the tailnet.
+    if state.hub.tailnet_migrate && has_ssh {
+        let mv = ActionView::new(A::MoveToTailscale, crate::tailnet_wizard::BUTTON);
+        ssh_actions.insert(0, match &view.tailnet_unavailable {
+            Some(why) => mv.unavailable(why.clone()),
+            None => mv,
+        });
     }
     sections.push(Section {
         id: SectionId::Ssh,
@@ -1074,6 +1119,26 @@ fn tailnet_remove_action(name: &str) -> ActionView {
             ActionView::new(A::RemoveTailnet, "Remove").styled(ActionStyle::Danger),
             cancel("Cancel"),
         ],
+    )
+}
+
+/// **Back to SSH** on a moved row: what it does (docs/design/ssh-to-tailnet-wizard.md).
+pub fn back_to_ssh_action(name: &str) -> ActionView {
+    use ActionId as A;
+    ActionView::new(A::BackToSsh, "Back to SSH").confirm(
+        "Back to SSH",
+        format!("HIRD stops serving this hub over Tailscale on {name} and reconnects over SSH. The threads stay the same."),
+        vec![ActionView::new(A::RevertTailnet, "Back to SSH").styled(ActionStyle::Primary), cancel("Cancel")],
+    )
+}
+
+/// **Forget SSH route** on a moved row: HIRD never drops it on its own.
+fn forget_ssh_action(name: &str) -> ActionView {
+    use ActionId as A;
+    ActionView::new(A::ForgetSsh, "Forget SSH route").confirm(
+        "Forget SSH route",
+        format!("HIRD forgets how it reached {name} over SSH. Back to SSH is then no longer offered; adding the SSH server again still works."),
+        vec![ActionView::new(A::ForgetSshConfirmed, "Forget SSH route").styled(ActionStyle::Danger), cancel("Cancel")],
     )
 }
 
@@ -1477,6 +1542,7 @@ fn tailnet_op_flow(op: &crate::tailnet_targets::TailnetOp) -> Flow {
     let (verb, failed_title) = match op.kind {
         K::Switch => ("Use Tailscale", "Could not use Tailscale"),
         K::Remove => ("Remove target", "Could not remove"),
+        K::Revert => ("Back to SSH", "Could not go back to SSH"),
     };
     let mut flow = match &op.outcome {
         None => {
@@ -1484,6 +1550,7 @@ fn tailnet_op_flow(op: &crate::tailnet_targets::TailnetOp) -> Flow {
             let text = op.progress.clone().unwrap_or_else(|| match op.kind {
                 K::Switch => format!("Asking the hub to switch {name} to Tailscale…"),
                 K::Remove => format!("Asking the hub to remove {name}…"),
+                K::Revert => format!("Asking the hub to switch {name} back to SSH…"),
             });
             flow.statuses.push(Status::new(text, Tone::Working));
             flow
@@ -1545,6 +1612,20 @@ fn tailnet_op_flow(op: &crate::tailnet_targets::TailnetOp) -> Flow {
             }
             flow.note = Some(REMOVE_KEEPS.into());
             flow.actions = vec![cancel("Close")];
+            flow
+        }
+        Some(O::Reverted { note, setup_needed }) => {
+            let mut flow = Flow::new(Step::Ready, "Back on SSH");
+            flow.statuses.push(Status::new(format!("{name} uses SSH again. Its threads are the same."), Tone::Connected));
+            if *setup_needed {
+                let mut status = Status::new(format!("HIRD's SSH key was removed from {name}, so SSH needs one sign-in."), Tone::Warning);
+                status.detail = Some(format!("Use Set up… on {name}'s row: your own SSH setup, Tailscale SSH, a password or a key file, used once."));
+                flow.statuses.push(status);
+            }
+            if let Some(note) = note {
+                flow.statuses.push(Status::new(note, Tone::Warning));
+            }
+            flow.actions = vec![primary(ActionId::Done, "Done")];
             flow
         }
         Some(O::Failed { message, uncertain }) => {

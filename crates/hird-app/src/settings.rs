@@ -109,6 +109,8 @@ pub(crate) struct SettingsUi {
     /// Android: Use Tailscale was pressed on this SSH target; its confirmation is shown inline.
     #[allow(dead_code, reason = "used by the Android controller")]
     pub tailnet_confirm: Option<TargetId>,
+    /// The phone's read-only Move to Tailscale run page is open (from its card).
+    pub tailnet_run_open: bool,
     /// Remove was pressed on a connection HIRD set up: offer Revoke first.
     #[allow(dead_code, reason = "used by the Android controller")]
     pub remove_confirm: Option<TargetId>,

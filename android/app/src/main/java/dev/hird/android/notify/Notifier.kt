@@ -53,6 +53,10 @@ import kotlinx.serialization.json.JsonObject
  *   background; it is never withdrawn by the frames, only by the user or by the next one of
  *   the same thread.
  *
+ * - one notification when a **Move to Tailscale** run the app followed ends while the app is in
+ *   the background (`shell.tailnetMove`; the phone only follows a run, owner 2026-12-18): the
+ *   counts, e.g. "Move to Tailscale finished: 2 moved, 1 stayed on SSH." A tap opens the app.
+ *
  * Allow once / Deny on a notification needs the request's id and decisions for threads that are
  * not open; the frames do not carry those yet, so a notification offers Open only.
  *
@@ -66,6 +70,7 @@ object Notifier {
     private const val CH_ONGOING = "hird.background"
     private const val CH_REQUESTS = "hird.requests"
     private const val CH_FINISHED = "hird.finished"
+    private const val CH_TAILNET = "hird.tailnetMove"
     const val EXTRA_OPEN = "dev.hird.android.OPEN_THREAD"
     const val EXTRA_HUB = "dev.hird.android.HUB"
 
@@ -81,6 +86,8 @@ object Notifier {
         var lastHubRequests: Pair<JsonObject, String?>? = null
         /** The finished notices already shown, by key; null until the first frame. */
         var finishedSeen: HashSet<String>? = null
+        /** The Move to Tailscale run seen under way, until its end is posted. */
+        var tailnetRunning: String? = null
     }
 
     private data class OngoingKey(
@@ -130,6 +137,11 @@ object Notifier {
         s.launch {
             snapshotFlow { store.view("shell")?.get("finished") }.distinctUntilChanged().collect { list ->
                 finished(context, feed, list)
+            }
+        }
+        s.launch {
+            snapshotFlow { store.view("shell")?.get("tailnetMove") }.distinctUntilChanged().collect { run ->
+                tailnetMove(context, feed, run as? JsonObject)
             }
         }
         s.launch {
@@ -361,6 +373,25 @@ object Notifier {
         seen.retainAll(items.map { it["key"].str }.toSet())
     }
 
+    /** Move to Tailscale: one notification when a run seen under way ends, in the background. */
+    private fun tailnetMove(context: Context, feed: Feed, run: JsonObject?) {
+        val key = run?.get("key").str
+        if (run == null || key.isEmpty()) { feed.tailnetRunning = null; return }
+        if (!run["over"].flag(false)) { feed.tailnetRunning = key; return }
+        if (feed.tailnetRunning != key) return
+        feed.tailnetRunning = null
+        if (!allowed(context) || (foreground && HirdRuntime.selectedKey == feed.rt.key)) return
+        val code = HubNotifyIds.request(feed.slot, "tailnetMove:$key")
+        val b = Notification.Builder(context, CH_TAILNET)
+            .setSmallIcon(R.drawable.ic_stat_hird)
+            .setContentTitle(run["title"].str).setContentText(run["text"].str)
+            .setCategory(Notification.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .setContentIntent(open(context, feed.rt.key, null, code))
+        hubText(feed)?.let { b.setSubText(it) }
+        manager(context).notify(code, b.build())
+    }
+
     private fun open(context: Context, hub: String?, thread: String?, code: Int): PendingIntent = PendingIntent.getActivity(context, code,
         Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
             .apply { if (hub != null) putExtra(EXTRA_HUB, hub); if (thread != null) putExtra(EXTRA_OPEN, thread) },
@@ -380,6 +411,9 @@ object Notifier {
         m.createNotificationChannel(NotificationChannel(CH_FINISHED, "Threads that finished", NotificationManager.IMPORTANCE_HIGH).apply {
             description = "A thread you asked about with Tell me when it finishes has finished"; setShowBadge(true)
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        })
+        m.createNotificationChannel(NotificationChannel(CH_TAILNET, "Move to Tailscale", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            description = "A move of SSH targets to Tailscale, started on your computer, has ended"; setShowBadge(true)
         })
     }
 

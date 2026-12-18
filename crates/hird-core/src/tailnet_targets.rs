@@ -24,6 +24,17 @@ pub struct TailnetTargets {
     pub op: Option<TailnetOp>,
     /// The **Add machine…** flow, while open.
     pub add: Option<AddMachine>,
+    /// **Move to Tailscale**: the hub's last check (`hub/tailnet/plan`).
+    pub plan: crate::tailnet_wizard::Plan,
+    /// The wizard, while open (desktop).
+    pub wizard: Option<crate::tailnet_wizard::Wizard>,
+    /// The hub's run of **Move to Tailscale**, under way or the last one until closed
+    /// (`hub/tailnet/migration`).
+    pub run: Option<hird_protocol::attach::HubTailnetMigration>,
+    /// **Continue**, **Stop** or **Close** on the run, while out or when it failed.
+    pub run_call: Option<crate::tailnet_wizard::RunCall>,
+    /// **Forget SSH route** that failed: the target and why.
+    pub forget_failed: Option<(TargetId, String)>,
 }
 
 impl TailnetTargets {
@@ -75,6 +86,8 @@ pub enum TailnetOpKind {
     Switch,
     /// **Remove** of a tailnet target (`hub/tailnet/remove`).
     Remove,
+    /// **Back to SSH** of a moved target (`hub/tailnet/revert`).
+    Revert,
 }
 
 /// A **Use Tailscale** or **Remove** and what came of it.
@@ -107,6 +120,9 @@ pub enum TailnetOutcome {
     NotSwitched { needs: Vec<TailnetNeed> },
     /// The target is gone; `note` is what the hub could not do.
     Removed { note: Option<String>, released: Option<TailnetReleaseResult> },
+    /// Back on its SSH route (`setup_needed`: HIRD's key was removed, so SSH **Set up…** signs
+    /// in once); `note` is what the hub could not do.
+    Reverted { note: Option<String>, setup_needed: bool },
     /// The hub refused or failed; nothing changed, or (`uncertain`) it is not known.
     Failed { message: String, uncertain: bool },
 }

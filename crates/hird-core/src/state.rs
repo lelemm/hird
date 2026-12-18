@@ -360,6 +360,9 @@ pub struct HubState {
     /// The hub answers `hub/tailnet/*` (`hub/hello`'s `tailnetTargets`): **Use Tailscale**,
     /// **Add machine…** and tailnet **Remove** (docs/decisions/tailnet-transport.md).
     pub tailnet_targets: bool,
+    /// The hub answers `hub/tailnet/plan` and `hub/tailnet/migrate` (`hub/hello`'s
+    /// `tailnetMigrate`): **Move to Tailscale**, and **Back to SSH** on moved targets.
+    pub tailnet_migrate: bool,
     /// The hub supports durable sending-device stamps.
     pub message_source: bool,
     /// A lost attach is being replaced. The last target and transcript state stays visible.

@@ -25,6 +25,7 @@ fn section_action(section: SectionId, control: &ActionView) -> Value {
         ActionId::Import => "ssh.import",
         ActionId::OpenDistro => "wsl.open",
         ActionId::AddMachine => "tailnet.add",
+        ActionId::MoveToTailscale => "tailnet.move",
         _ => unreachable!("unexpected action in {:?}", section),
     };
     target_action(command, &format!("settings.section.{}.action.{}", section.as_str(), control.id.as_str()), control)
@@ -79,6 +80,8 @@ pub(super) fn view(app: &HirdApp) -> Value {
                     // Edited on the desktop for now; the row's caption names it here too.
                     ActionId::ProjectsFolder => continue,
                     ActionId::UseTailscale => "tailnet.useTailscale",
+                    ActionId::BackToSsh => "tailnet.backToSsh",
+                    ActionId::ForgetSsh => "tailnet.forgetSsh",
                     _ => unreachable!("unexpected target row action"),
                 };
                 actions.push(args(target_action(id, &format!("{base}.action.{}", control.id.as_str()), &control),

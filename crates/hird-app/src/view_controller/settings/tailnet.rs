@@ -195,6 +195,50 @@ pub(super) fn android_section(app: &HirdApp) -> Option<Value> {
     Some(section("tailnet", &group.title, rows))
 }
 
+/// Move to Tailscale on the phone, which only follows a run (owner, 2026-12-18): the run card at
+/// the top of Settings → Targets, read-only.
+pub(super) fn run_card(app: &HirdApp) -> Option<Value> {
+    let run = app.client.state.tailnet.run.as_ref()?;
+    let card = hird_core::tailnet_wizard::run_card(run, true);
+    let mut rows = vec![json!({ "id": "text", "label": card.text, "detail": card.detail, "bold": true,
+        "actions": [primary(action("tailnet.runOpen", "Open", true))] })];
+    if hird_core::tailnet_wizard::over(run) {
+        rows.push(json!({ "id": "note", "detail": hird_core::tailnet_wizard::PHONE_CHANGE }));
+    }
+    Some(with(section("tailnetRun", hird_core::tailnet_wizard::TITLE, rows), json!({ "kind": "panel" })))
+}
+
+/// The phone's read-only run page: every target's state and reason, no actions but Back.
+pub(super) fn run_page(app: &HirdApp) -> Option<Value> {
+    let run = app.client.state.tailnet.run.as_ref()?;
+    let v = hird_core::tailnet_wizard::phone_view(run);
+    let tone = |t: hird_core::tailnet_wizard::Tone| match t {
+        hird_core::tailnet_wizard::Tone::Good => "success",
+        hird_core::tailnet_wizard::Tone::Working => "accent",
+        hird_core::tailnet_wizard::Tone::Warning => "warning",
+        hird_core::tailnet_wizard::Tone::Failed => "error",
+        hird_core::tailnet_wizard::Tone::Muted => "muted",
+        hird_core::tailnet_wizard::Tone::Normal => "normal",
+    };
+    let mut rows = vec![json!({ "id": "intro", "detail": v.intro })];
+    if let Some(summary) = &v.summary {
+        rows.push(json!({ "id": "summary", "label": summary, "bold": true }));
+    }
+    for r in &v.rows {
+        let detail = r.lines.iter().map(|l| match &l.code {
+            Some(c) => format!("{} {c}", l.text),
+            None => l.text.clone(),
+        }).collect::<Vec<_>>().join("\n");
+        rows.push(json!({ "id": format!("run:{}", r.target), "label": r.label, "status": r.state, "tone": tone(r.tone),
+            "detail": (!detail.is_empty()).then_some(detail), "bold": true }));
+    }
+    for (index, note) in v.notes.iter().enumerate() {
+        rows.push(json!({ "id": format!("note-{index}"), "detail": note }));
+    }
+    rows.push(json!({ "id": "back", "layout": "form", "actions": [cancel("tailnet.runBack", "Back")] }));
+    Some(section("tailnetRun", &v.title, rows))
+}
+
 fn secret_value(values: &Value, key: &str) -> Secret {
     let mut out = Secret::new();
     for c in values[key].as_str().unwrap_or_default().chars() {
@@ -269,6 +313,29 @@ pub(super) fn command(app: &mut HirdApp, id: &str, values: &Value) -> Result<(),
                     app.ui.set.tailnet_draft = None;
                 }
             }
+        }
+        // Move to Tailscale starts on the desktop only; the phone follows a run (owner,
+        // 2026-12-18).
+        "tailnet.move" if !android => {
+            if !app.client.tailnet_wizard_open(None) {
+                return Err("Move to Tailscale is unavailable.".into());
+            }
+        }
+        "tailnet.backToSsh" | "tailnet.forgetSsh" if !android => {
+            let target = target_id(app, values)?;
+            let opener = if id == "tailnet.backToSsh" { ActionId::BackToSsh } else { ActionId::ForgetSsh };
+            return targets::begin_confirmation(app, &target, opener);
+        }
+        "tailnet.runOpen" => app.ui.set.tailnet_run_open = app.client.state.tailnet.run.is_some(),
+        "tailnet.runBack" => app.ui.set.tailnet_run_open = false,
+        "tailnet.useTailscale" if !android && app.client.state.hub.tailnet_migrate => {
+            let target = target_id(app, values)?;
+            if !app.client.tailnet_wizard_open(Some([target].into())) {
+                return Err("Move to Tailscale is unavailable.".into());
+            }
+        }
+        "tailnet.useTailscale" if android && app.client.state.hub.tailnet_migrate => {
+            return Err(hird_core::tailnet_wizard::PHONE_LINE.into());
         }
         "tailnet.useTailscale" => {
             let target = target_id(app, values)?;

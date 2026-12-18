@@ -101,6 +101,9 @@ pub struct UiPrefs {
     pub composer_history: std::sync::Arc<[String]>,
     /// File cards dismissed in this window profile, scoped to the conversation showing them.
     pub dismissed_artifacts: BTreeSet<String>,
+    /// **Not now** on the Move to Tailscale card: the SSH targets there were then. The card
+    /// comes back when an SSH target that is not in it is added.
+    pub tailnet_card_dismissed: BTreeSet<String>,
     /// The first-use desktop voice call explanation was accepted.
     pub desktop_call_consent: bool,
     /// The language of voice calls and dictation, a BCP-47 tag; `""`: the device's
@@ -144,7 +147,7 @@ pub fn agents_width(to: f32) -> f32 {
 
 impl Default for UiPrefs {
     fn default() -> Self {
-        Self { diff_side_by_side: false, grouping: Grouping::default(), collapsed_groups: BTreeSet::new(), sidebar_discovery: Default::default(), ordering: Ordering::default(), docked: false, theme: ThemePref::System, themes: Default::default(), muted_open: false, font_size: 13.5, chat_alignment: Default::default(), fonts: FontPrefs::default(), send_key: SendKey::Enter, sidebar: crate::strip::SidebarSize::default(), agents_width: AGENTS_DEFAULT_WIDTH, pill_position: 0.5, pill_limit: crate::agents::DEFAULT_PILL_LIMIT, tray_on_close: true, bindings: crate::keys::Overrides::default(), terminal_commands: std::collections::BTreeMap::new(), recent: Vec::new(), composer_history: Default::default(), dismissed_artifacts: BTreeSet::new(), desktop_call_consent: false, voice_language: String::new(), terminal: TerminalPrefs::default() }
+        Self { diff_side_by_side: false, grouping: Grouping::default(), collapsed_groups: BTreeSet::new(), sidebar_discovery: Default::default(), ordering: Ordering::default(), docked: false, theme: ThemePref::System, themes: Default::default(), muted_open: false, font_size: 13.5, chat_alignment: Default::default(), fonts: FontPrefs::default(), send_key: SendKey::Enter, sidebar: crate::strip::SidebarSize::default(), agents_width: AGENTS_DEFAULT_WIDTH, pill_position: 0.5, pill_limit: crate::agents::DEFAULT_PILL_LIMIT, tray_on_close: true, bindings: crate::keys::Overrides::default(), terminal_commands: std::collections::BTreeMap::new(), recent: Vec::new(), composer_history: Default::default(), dismissed_artifacts: BTreeSet::new(), tailnet_card_dismissed: BTreeSet::new(), desktop_call_consent: false, voice_language: String::new(), terminal: TerminalPrefs::default() }
     }
 }
 
@@ -186,6 +189,8 @@ pub mod keys {
     pub use hird_protocol::attach::COMPOSER_HISTORY;
     /// Dismissed generated-file cards.
     pub const DISMISSED_ARTIFACTS: &str = "dismissedArtifacts";
+    /// **Not now** on the Move to Tailscale card (the SSH targets then).
+    pub const TAILNET_CARD_DISMISSED: &str = "tailnetCardDismissed";
     /// First-use consent for desktop voice calls.
     pub const DESKTOP_CALL_CONSENT: &str = "desktopCallConsent";
     /// Settings → Voice call language; `""` follows the device.
@@ -197,7 +202,7 @@ pub mod keys {
     /// Commands whose "Works in the terminal" differs from the default (P338).
     pub const TERMINAL_COMMANDS: &str = "terminalCommands";
     /// Every key.
-    pub const ALL: [&str; 25] = [GROUPING, AGENTS_DOCKED, THEME, COLLAPSED, COLLAPSED_GROUPS, SIDEBAR_DISCOVERY, FONT_SIZE, CHAT_ALIGNMENT, SEND_KEY, SIDEBAR, AGENTS_WIDTH, PILL_POSITION, PILL_LIMIT, ORDERING, TRAY_ON_CLOSE, KEY_BINDINGS, COMMANDER_RECENT, DIFF_SIDE_BY_SIDE, TERMINAL, TERMINAL_COMMANDS, COMPOSER_HISTORY, DISMISSED_ARTIFACTS, FONTS, DESKTOP_CALL_CONSENT, VOICE_LANGUAGE];
+    pub const ALL: [&str; 26] = [TAILNET_CARD_DISMISSED, GROUPING, AGENTS_DOCKED, THEME, COLLAPSED, COLLAPSED_GROUPS, SIDEBAR_DISCOVERY, FONT_SIZE, CHAT_ALIGNMENT, SEND_KEY, SIDEBAR, AGENTS_WIDTH, PILL_POSITION, PILL_LIMIT, ORDERING, TRAY_ON_CLOSE, KEY_BINDINGS, COMMANDER_RECENT, DIFF_SIDE_BY_SIDE, TERMINAL, TERMINAL_COMMANDS, COMPOSER_HISTORY, DISMISSED_ARTIFACTS, FONTS, DESKTOP_CALL_CONSENT, VOICE_LANGUAGE];
 }
 
 impl UiPrefs {
@@ -248,6 +253,7 @@ impl UiPrefs {
             }),
             keys::COMMANDER_RECENT => json!(self.recent),
             keys::DISMISSED_ARTIFACTS => json!(self.dismissed_artifacts),
+            keys::TAILNET_CARD_DISMISSED => json!(self.tailnet_card_dismissed),
             keys::DESKTOP_CALL_CONSENT => json!(self.desktop_call_consent),
             keys::VOICE_LANGUAGE => json!(self.voice_language),
             keys::COMPOSER_HISTORY => json!(self.composer_history.iter()
@@ -332,6 +338,11 @@ impl UiPrefs {
             keys::DISMISSED_ARTIFACTS => {
                 if let Ok(dismissed) = serde_json::from_value(v.clone()) {
                     self.dismissed_artifacts = dismissed;
+                }
+            }
+            keys::TAILNET_CARD_DISMISSED => {
+                if let Ok(dismissed) = serde_json::from_value(v.clone()) {
+                    self.tailnet_card_dismissed = dismissed;
                 }
             }
             keys::THEME => {

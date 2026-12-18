@@ -94,6 +94,7 @@ pub mod queue;
 pub mod startup;
 pub mod state;
 pub mod tailnet_targets;
+pub mod tailnet_wizard;
 pub mod strip;
 pub mod tags;
 pub mod thread_menu;
