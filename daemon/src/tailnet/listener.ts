@@ -13,8 +13,10 @@
 // HIRD on it, and this listener as HIRD's. The hub sends one header line naming the target on
 // this machine, the proofs are exchanged, the hub gets one reply line, and the connection becomes
 // the stream of one child: stage 0 (`sh -c 'eval "$(dd …)"'`), `wsl.exe … --exec sh -c …` for a WSL distro
-// of a Windows PC, or this installation's own `hirdd connect` for the Windows host. One
-// connection is one child; nothing else is opened (invariant 1).
+// of a Windows PC, this installation's own `hirdd connect` for the Windows host, or, in a WSL
+// distro with its own Tailscale node, the PC's Windows HIRD (`hird.exe local-daemon`) through WSL
+// interop for the header target `"windows"`. One connection is one child; nothing else is opened
+// (invariant 1), and nothing listens on the Windows side.
 
 import { spawn as nodeSpawn } from "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -45,7 +47,10 @@ const ERROR_LINGER_MS = 5_000;
 export const SELF_UPDATE_MS = 60_000;
 
 export type ErrorCode = "notOwner" | "notSetUp" | "noSecret" | "badProof" | "badRequest" | "unavailable";
-export type TargetSpec = "host" | { wsl: { distro: string; user: string | null } };
+export type TargetSpec = "host" | "windows" | { wsl: { distro: string; user: string | null } };
+
+/** The PC's Windows HIRD as a distro reaches it through interop, or why it cannot. */
+export type WindowsHird = { exe: string } | { error: ErrorCode; message: string };
 export interface Header {
   target: TargetSpec;
   env: Array<[string, string]>;
@@ -83,6 +88,9 @@ export interface ListenerConfig {
   selfConnect: { program: string; args: string[] };
   /** `wsl.exe` (Windows only). */
   wslExe: string;
+  /** Inside WSL: finds the PC's Windows HIRD for the header target `"windows"`, on each such
+   *  connection ([`findWindowsHird`]). */
+  windowsHird?: () => Promise<WindowsHird>;
   env: NodeJS.ProcessEnv;
   log: (line: string) => void;
   port?: number;
@@ -160,6 +168,7 @@ export function parseHeader(line: string): Header | string {
   if (!isObject(d)) return "the connection header is not an object";
   let target: TargetSpec;
   if (d.target === "host") target = "host";
+  else if (d.target === "windows") target = "windows";
   else if (isObject(d.target) && isObject(d.target.wsl) && Object.keys(d.target).length === 1) {
     const { distro, user } = d.target.wsl;
     if (!validWord(distro)) return "the WSL distro name is not valid";
@@ -219,10 +228,34 @@ export function stage0Argv(header: Header): string[] {
   return ["-c", stage0Program(header.stage0Bytes), "hird-stage0", ...header.env.map(([k, v]) => `${k}=${v}`)];
 }
 
-/** What runs for this header on this platform, or the refusal. */
-export function plan(header: Header, cfg: Pick<ListenerConfig, "platform" | "selfConnect" | "wslExe" | "env">):
-  | { program: string; args: string[]; env: NodeJS.ProcessEnv; stage0: boolean }
+/** `WSLENV` naming `names` too, so Windows processes started through interop see them. */
+export function withWslEnv(env: NodeJS.ProcessEnv, names: string[]): string | undefined {
+  const have = (env.WSLENV ?? "").split(":").filter(Boolean);
+  const known = new Set(have.map(e => e.split("/")[0]));
+  const all = [...have, ...names.filter(n => !known.has(n))];
+  return all.length ? all.join(":") : undefined;
+}
+
+/** What runs for this header on this platform, or the refusal. `windows` is what
+ *  [`ListenerConfig.windowsHird`] found, for the target `"windows"` inside WSL. */
+export function plan(header: Header, cfg: Pick<ListenerConfig, "platform" | "selfConnect" | "wslExe" | "env"> & { inWsl?: boolean }, windows?: WindowsHird):
+  | { program: string; args: string[]; env: NodeJS.ProcessEnv; stage0: boolean; os?: "windows" }
   | { error: ErrorCode; message: string } {
+  if (header.target === "windows") {
+    if (cfg.platform !== "linux" || !cfg.inWsl) {
+      return { error: "badRequest", message: cfg.platform === "win32"
+        ? "this listener is Windows itself: ask for the host target"
+        : "this machine is not a WSL distro, so it has no Windows side to reach" };
+    }
+    if (!windows) return { error: "unavailable", message: "this listener cannot look for HIRD on Windows" };
+    if ("error" in windows) return windows;
+    // As the native Windows host: no stage 0, the Windows HIRD's own bridge to its `hirdd`.
+    // The header's variables reach the Windows process through WSLENV.
+    const names = header.env.map(([k]) => k);
+    const wslenv = withWslEnv(cfg.env, names);
+    const env = { ...cfg.env, ...Object.fromEntries(header.env), ...(wslenv ? { WSLENV: wslenv } : {}) };
+    return { program: windows.exe, args: ["local-daemon"], env, stage0: false, os: "windows" };
+  }
   if (cfg.platform === "win32") {
     if (header.target === "host") {
       // Stage 0 is POSIX; the Windows host runs this installation's own bridge.
@@ -582,7 +615,12 @@ export class TailnetListener {
       this.reply(sock, { code: "badProof", message: `${peer.name || peer.node} could not prove it is the hub this machine was set up for.` }, release);
       return;
     }
-    const p = plan(header, this.cfg);
+    // Windows behind this distro's node: look for its HIRD now, once the hub has proved itself.
+    const windows = header.target === "windows" && this.cfg.platform === "linux" && this.cfg.inWsl && this.cfg.windowsHird
+      ? await this.cfg.windowsHird().catch((e: unknown): WindowsHird => ({ error: "unavailable", message: `cannot look for HIRD on Windows: ${(e as Error).message}` }))
+      : undefined;
+    if (sock.destroyed) return;
+    const p = plan(header, this.cfg, windows);
     if ("error" in p) {
       this.reply(sock, { code: p.error, message: p.message }, release);
       return;
@@ -601,10 +639,10 @@ export class TailnetListener {
       return;
     }
     if (sock.destroyed) { child.kill(); return; }
-    const os_ = this.cfg.platform === "win32" ? "windows" : this.cfg.platform === "darwin" ? "darwin" : "linux";
+    const os_ = p.os ?? (this.cfg.platform === "win32" ? "windows" : this.cfg.platform === "darwin" ? "darwin" : "linux");
     sock.write(JSON.stringify({ ok: true, os: os_, stage0: p.stage0 }) + "\n");
     release();
-    const target = header.target === "host" ? "host" : `WSL ${header.target.wsl.distro}`;
+    const target = header.target === "host" ? "host" : header.target === "windows" ? "Windows through interop" : `WSL ${header.target.wsl.distro}`;
     this.cfg.log(`hirdd listen: ${peer.name || peer.node} connected (${target})`);
     this.bridge(sock, child, answer.rest, `${peer.name || peer.node} ${target}`);
   }
@@ -713,6 +751,77 @@ export function runningInWsl(): boolean {
   return os.release().toLowerCase().includes("microsoft");
 }
 
+/** The interop handler's registration: present and `enabled` while WSL interop is on. */
+export const WSL_INTEROP_FILES = ["/proc/sys/fs/binfmt_misc/WSLInterop", "/proc/sys/fs/binfmt_misc/WSLInterop-late"];
+
+/** Whether WSL interop is on: Windows programs can run from this distro. */
+export function interopEnabled(files: string[] = WSL_INTEROP_FILES): boolean {
+  return files.some(f => {
+    try { return fs.readFileSync(f, "utf8").split("\n")[0]!.trim() === "enabled"; } catch { return false; }
+  });
+}
+
+/** Where Windows Setup records the installed HIRD for the Windows user (installer/hird.iss
+ *  AppId; docs/install.md "What goes where"). */
+export const HIRD_UNINSTALL_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{D4E51E77-CEB5-41FA-9AE5-81FBD3469914}_is1";
+
+/** `InstallLocation` from `reg.exe query <key> /v InstallLocation`. */
+export function parseInstallLocation(stdout: string): string | undefined {
+  for (const line of stdout.split(/\r?\n/)) {
+    const m = /^\s*InstallLocation\s+REG_(?:EXPAND_)?SZ\s+(.+?)\s*$/.exec(line);
+    if (m) return m[1];
+  }
+  return undefined;
+}
+
+/** `C:\\x\\y` → `/mnt/c/x/y` (as crates/hird-hub/src/transfer.rs `windows_to_wsl_path`): used
+ *  only when `wslpath` is missing. */
+export function windowsToWslPath(p: string): string | undefined {
+  const m = /^(?:\\\\\?\\)?([A-Za-z]):([\\/].*)?$/.exec(p);
+  if (!m) return undefined;
+  return `/mnt/${m[1]!.toLowerCase()}${(m[2] ?? "").replace(/\\/g, "/")}`;
+}
+
+export interface WindowsHirdDeps {
+  /** Runs a program (reg.exe through interop, wslpath). */
+  run: (program: string, args: string[], timeoutMs: number) => Promise<RunResult>;
+  interop: () => boolean;
+  /** Whether a regular file is at this path. */
+  isFile: (p: string) => boolean;
+}
+
+const NO_WINDOWS_HIRD = "HIRD is not installed on Windows on this PC for the Windows user who started this distro. Install it on Windows first.";
+const LOOKUP_MS = 10_000;
+
+/** The PC's Windows HIRD as this distro reaches it: the same rule as the `windowsInterop`
+ *  transport (the WSL-side path of the installed Windows `hird.exe`), found from the
+ *  installation Windows Setup records for the Windows user interop runs as. Runs `reg.exe`
+ *  through interop once and `wslpath` here; nothing else. */
+export async function findWindowsHird(deps: WindowsHirdDeps): Promise<WindowsHird> {
+  if (!deps.interop()) {
+    return { error: "unavailable", message: "Windows interop is off in this distro, so it cannot reach Windows on this PC. Turn it on ([interop] enabled=true in /etc/wsl.conf) and restart the distro." };
+  }
+  const args = ["query", HIRD_UNINSTALL_KEY, "/v", "InstallLocation"];
+  let res = await deps.run("reg.exe", args, LOOKUP_MS);
+  if (res.failure === "ENOENT") {
+    // A service's PATH may lack the Windows folders: reg.exe where Windows keeps it.
+    const conv = await deps.run("wslpath", ["-u", "C:\\Windows\\System32\\reg.exe"], LOOKUP_MS);
+    const reg = conv.code === 0 ? conv.stdout.trim() : windowsToWslPath("C:\\Windows\\System32\\reg.exe");
+    if (reg) res = await deps.run(reg, args, LOOKUP_MS);
+  }
+  if (res.code !== 0) {
+    if (res.failure && res.failure !== "ENOENT") return { error: "unavailable", message: `cannot ask Windows where HIRD is installed: ${res.failure}` };
+    return { error: "unavailable", message: NO_WINDOWS_HIRD };
+  }
+  const dir = parseInstallLocation(res.stdout);
+  if (!dir) return { error: "unavailable", message: NO_WINDOWS_HIRD };
+  const winExe = `${dir.replace(/[\\/]+$/, "")}\\hird.exe`;
+  const conv = await deps.run("wslpath", ["-u", winExe], LOOKUP_MS);
+  const exe = conv.code === 0 && conv.stdout.trim() ? conv.stdout.trim() : windowsToWslPath(winExe);
+  if (!exe || !deps.isFile(exe)) return { error: "unavailable", message: NO_WINDOWS_HIRD };
+  return { exe };
+}
+
 const TAILSCALED_SOCKETS = ["/run/tailscale/tailscaled.sock", "/var/run/tailscale/tailscaled.sock"];
 
 /** Inside WSL: the distro's own Linux `tailscale` CLI and tailscaled socket, never Windows'
@@ -782,6 +891,13 @@ export async function runListen(env: NodeJS.ProcessEnv, home: string, script: st
     wslOwnNode: () => wslOwnTailscale(env) !== undefined,
     selfConnect: { program: process.execPath, args: [...process.execArgv, script, "connect"] },
     wslExe: path.join(env.SystemRoot ?? env.windir ?? "C:\\Windows", "System32", "wsl.exe"),
+    ...(inWsl ? {
+      windowsHird: () => findWindowsHird({
+        run: (program, args, timeoutMs) => run(program, args, { env, timeoutMs, cwd: "/" }),
+        interop: () => interopEnabled(),
+        isFile: p => { try { return fs.statSync(p).isFile(); } catch { return false; } },
+      }),
+    } : {}),
     env,
     log,
     ...(build ? { build } : {}),

@@ -68,6 +68,11 @@ A new transport kind, `tailnet`:
 - **A distro that runs its own Tailscale is its own machine.** It has its own node and is a
   plain Linux target. A `hirdd` inside WSL listens only when its own Tailscale node is up, so it
   never competes with the Windows side for the mirrored addresses.
+  When that distro is the PC's node, the PC's Windows is a target behind it (owner,
+  2026-12-18): transport `windows: {}`, header `{"target": "windows"}`, and the distro's
+  listener runs the Windows HIRD's `hird.exe local-daemon` through WSL interop — one TCP
+  connection, one interop child, nothing listening on Windows
+  ([02](../02-architecture.md#tailnet), [wizard](../design/ssh-to-tailnet-wizard.md)).
 - **Joining from inside WSL.** A join from a distro reaches the hub through the PC's node, so
   `whois` names the PC, and the request names the distro. If the Windows side does not run HIRD
   yet, the request says so: approving it first installs the Windows side, through WSL interop

@@ -9,8 +9,9 @@ import { PassThrough } from "node:stream";
 import type { RunResult } from "../src/util/exec.js";
 import { randomBytes } from "node:crypto";
 import {
-  MAX_HEADER_BYTES, TailnetListener, hubProof, listenerProof, parseHeader, parseStatus, parseWhois, plan, proofMatches, readHubs, whoisAddress,
-  writeHubs, wslOwnTailscale, type BridgeChild, type HubEntry, type ListenerConfig,
+  HIRD_UNINSTALL_KEY, MAX_HEADER_BYTES, TailnetListener, findWindowsHird, hubProof, interopEnabled, listenerProof, parseHeader, parseInstallLocation,
+  parseStatus, parseWhois, plan, proofMatches, readHubs, whoisAddress, windowsToWslPath, withWslEnv, writeHubs, wslOwnTailscale,
+  type BridgeChild, type HubEntry, type ListenerConfig, type WindowsHird, type WindowsHirdDeps,
 } from "../src/tailnet/listener.js";
 
 const SELF = { login: "Me@GitHub", node: "nSELF" };
@@ -486,4 +487,157 @@ test("a proof that does not arrive within the header's deadline is refused", asy
     sock.destroy();
     assert.equal(h.spawned.length, 0);
   } finally { await h.listener.stop(); }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Windows behind the distro's node: the header target "windows" (docs/design/ssh-to-tailnet-wizard.md)
+
+const WIN_EXE = "/mnt/c/Users/me/AppData/Local/Programs/HIRD/hird.exe";
+
+test("the header target windows is accepted exactly; any other shape is refused", () => {
+  assert.deepEqual(parseHeader(JSON.stringify({ target: "windows", env: {}, stage0Bytes: 10, nonce: NONCE })),
+    { target: "windows", env: [], stage0Bytes: 10, nonce: NONCE });
+  for (const target of ["Windows", " windows", { windows: {} }, ["windows"], { wsl: { distro: "Ubuntu" }, windows: {} }]) {
+    assert.equal(typeof parseHeader(JSON.stringify({ target, env: {}, stage0Bytes: 10, nonce: NONCE })), "string", JSON.stringify(target));
+  }
+});
+
+test("plan: windows runs the Windows HIRD's local-daemon without stage 0, only inside WSL", () => {
+  const h = { target: "windows" as const, env: [["HIRD_A", "1"]] as Array<[string, string]>, stage0Bytes: 9, nonce: NONCE };
+  const base = { selfConnect: { program: "/node", args: ["/hirdd.mjs", "connect"] }, wslExe: "wsl.exe", env: { X: "1", WSLENV: "WT_SESSION:HIRD_A/u" } };
+  const ok = plan(h, { ...base, platform: "linux", inWsl: true }, { exe: WIN_EXE });
+  assert.deepEqual(ok, {
+    program: WIN_EXE, args: ["local-daemon"], stage0: false, os: "windows",
+    env: { X: "1", HIRD_A: "1", WSLENV: "WT_SESSION:HIRD_A/u" },
+  });
+  const linux = plan(h, { ...base, platform: "linux", inWsl: false }, { exe: WIN_EXE });
+  assert.ok("error" in linux && linux.error === "badRequest" && /not a WSL distro/.test(linux.message), JSON.stringify(linux));
+  const win = plan(h, { ...base, platform: "win32", inWsl: false });
+  assert.ok("error" in win && win.error === "badRequest", JSON.stringify(win));
+  const mac = plan(h, { ...base, platform: "darwin", inWsl: false });
+  assert.ok("error" in mac && mac.error === "badRequest");
+  const missing = plan(h, { ...base, platform: "linux", inWsl: true }, { error: "unavailable", message: "no HIRD" });
+  assert.deepEqual(missing, { error: "unavailable", message: "no HIRD" });
+  assert.equal(withWslEnv({}, ["HIRD_A", "HIRD_B"]), "HIRD_A:HIRD_B");
+  assert.equal(withWslEnv({}, []), undefined);
+  assert.equal(withWslEnv({ WSLENV: "A/p:" }, ["A", "B"]), "A/p:B");
+});
+
+test("windows through the distro's node: after the proof, one interop child is bridged and the reply says no stage 0", async () => {
+  let looked = 0;
+  let found: WindowsHird = { exe: WIN_EXE };
+  const h = await start({ inWsl: true, wslOwnNode: () => true, windowsHird: async () => { looked++; return found; } });
+  try {
+    // A hub with the wrong secret: nothing is looked up, nothing starts.
+    const bad = await asHub(h.port, { secret: "3b".repeat(32), extra: { target: "windows" } });
+    assert.equal((bad.reply!.error as { code: string }).code, "badProof");
+    bad.sock.destroy();
+    assert.equal(looked, 0, "Windows is looked for only after the hub proved itself");
+
+    const { reply, listenerOk, sock, read } = await asHub(h.port, { extra: { target: "windows", env: { HIRD_A: "1" } }, after: "hello" });
+    assert.ok(listenerOk, "the distro node's secret is proved");
+    assert.deepEqual(reply, { ok: true, os: "windows", stage0: false });
+    assert.equal(looked, 1);
+    assert.equal(h.spawned.length, 1, "one child");
+    const { program, args, env, child } = h.spawned[0]!;
+    assert.equal(program, WIN_EXE);
+    assert.deepEqual(args, ["local-daemon"]);
+    assert.equal(env.HIRD_A, "1");
+    assert.equal(env.WSLENV, "HIRD_A");
+    // Bytes after the proof reach the child; the child's reach the hub.
+    let got = "";
+    child.stdin.on("data", d => { got += d.toString(); });
+    await waitFor(() => got === "hello");
+    child.stdout.write("from windows\n");
+    assert.equal(await read.next(), "from windows");
+    sock.destroy();
+    await waitFor(() => child.killed);
+
+    // Not installed / interop off: the listener's sentence, and nothing starts.
+    found = { error: "unavailable", message: "HIRD is not installed on Windows on this PC." };
+    const refused = await asHub(h.port, { extra: { target: "windows" } });
+    assert.deepEqual(refused.reply, { error: { code: "unavailable", message: "HIRD is not installed on Windows on this PC." } });
+    refused.sock.destroy();
+    assert.equal(h.spawned.length, 1);
+  } finally { await h.listener.stop(); }
+});
+
+test("windows on a listener that is not in WSL is a badRequest, and nothing is looked up", async () => {
+  let looked = 0;
+  const h = await start({ windowsHird: async () => { looked++; return { exe: WIN_EXE }; } });
+  try {
+    const { reply, sock } = await asHub(h.port, { extra: { target: "windows" } });
+    assert.equal((reply!.error as { code: string }).code, "badRequest");
+    sock.destroy();
+    assert.equal(looked, 0);
+    assert.equal(h.spawned.length, 0);
+  } finally { await h.listener.stop(); }
+});
+
+function fakeDeps(over: Partial<WindowsHirdDeps> & { reg?: RunResult; wslpath?: (arg: string) => RunResult; files?: string[] } = {}): WindowsHirdDeps & { calls: string[][] } {
+  const calls: string[][] = [];
+  const reg = over.reg ?? { code: 0, stdout: `\r\n${HIRD_UNINSTALL_KEY}\r\n    InstallLocation    REG_SZ    C:\\Users\\me\\AppData\\Local\\Programs\\HIRD\\\r\n\r\n`, stderr: "" };
+  return {
+    calls,
+    run: async (program, args) => {
+      calls.push([program, ...args]);
+      if (program.endsWith("reg.exe")) return reg;
+      if (program === "wslpath") return over.wslpath ? over.wslpath(args[1]!) : { code: 0, stdout: `${windowsToWslPath(args[1]!)}\n`, stderr: "" };
+      return { code: null, stdout: "", stderr: "", failure: "ENOENT" };
+    },
+    interop: over.interop ?? (() => true),
+    isFile: p => (over.files ?? [WIN_EXE]).includes(p),
+  };
+}
+
+test("findWindowsHird: Windows Setup's record of the installed HIRD, as a WSL path", async () => {
+  const d = fakeDeps();
+  assert.deepEqual(await findWindowsHird(d), { exe: WIN_EXE });
+  assert.deepEqual(d.calls[0], ["reg.exe", "query", HIRD_UNINSTALL_KEY, "/v", "InstallLocation"]);
+  assert.deepEqual(d.calls[1], ["wslpath", "-u", "C:\\Users\\me\\AppData\\Local\\Programs\\HIRD\\hird.exe"]);
+
+  const off = await findWindowsHird(fakeDeps({ interop: () => false }));
+  assert.ok("error" in off && /interop is off/.test(off.message), JSON.stringify(off));
+
+  const none = await findWindowsHird(fakeDeps({ reg: { code: 1, stdout: "", stderr: "ERROR: The system was unable to find the specified registry key or value." } }));
+  assert.ok("error" in none && none.error === "unavailable" && /not installed on Windows/.test(none.message), JSON.stringify(none));
+
+  const gone = await findWindowsHird(fakeDeps({ files: [] }));
+  assert.ok("error" in gone && /not installed on Windows/.test(gone.message), "a record whose hird.exe is gone");
+
+  // No wslpath: the /mnt/<drive> rule.
+  const noWslpath = await findWindowsHird(fakeDeps({ wslpath: () => ({ code: null, stdout: "", stderr: "", failure: "ENOENT" }) }));
+  assert.deepEqual(noWslpath, { exe: WIN_EXE });
+
+  // reg.exe not on PATH (a service): Windows' own copy, found through wslpath.
+  const calls: string[][] = [];
+  const offPath: WindowsHirdDeps = {
+    run: async (program, args) => {
+      calls.push([program, ...args]);
+      if (program === "reg.exe") return { code: null, stdout: "", stderr: "", failure: "ENOENT" };
+      if (program === "wslpath") return { code: 0, stdout: `${windowsToWslPath(args[1]!)}\n`, stderr: "" };
+      if (program === "/mnt/c/Windows/System32/reg.exe") return fakeDeps().run("reg.exe", args, 1);
+      return { code: null, stdout: "", stderr: "", failure: "ENOENT" };
+    },
+    interop: () => true,
+    isFile: p => p === WIN_EXE,
+  };
+  assert.deepEqual(await findWindowsHird(offPath), { exe: WIN_EXE });
+  assert.ok(calls.some(c => c[0] === "/mnt/c/Windows/System32/reg.exe"), JSON.stringify(calls));
+});
+
+test("InstallLocation, Windows paths and the interop marker are read as WSL shows them", () => {
+  assert.equal(parseInstallLocation("\r\nHKEY_CURRENT_USER\\x\r\n    InstallLocation    REG_SZ    D:\\Apps\\HIRD Beta\\\r\n"), "D:\\Apps\\HIRD Beta\\");
+  assert.equal(parseInstallLocation("    DisplayName    REG_SZ    HIRD\r\n"), undefined);
+  assert.equal(windowsToWslPath("C:\\Users\\me\\hird.exe"), "/mnt/c/Users/me/hird.exe");
+  assert.equal(windowsToWslPath("\\\\?\\D:\\HIRD\\hird.exe"), "/mnt/d/HIRD/hird.exe");
+  for (const bad of ["\\\\server\\share\\hird.exe", "/usr/bin/hird", "hird.exe", "C:hird.exe"]) assert.equal(windowsToWslPath(bad), undefined, bad);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hirdd-interop-"));
+  const on = path.join(dir, "WSLInterop");
+  const late = path.join(dir, "WSLInterop-late");
+  assert.equal(interopEnabled([on, late]), false, "not registered");
+  fs.writeFileSync(late, "disabled\ninterpreter /init\n");
+  assert.equal(interopEnabled([on, late]), false, "registered but disabled");
+  fs.writeFileSync(late, "enabled\ninterpreter /init\nflags: PF\n");
+  assert.equal(interopEnabled([on, late]), true);
 });

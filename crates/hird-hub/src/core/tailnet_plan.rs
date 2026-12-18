@@ -692,7 +692,7 @@ impl Core {
                     .targets
                     .iter()
                     .filter_map(|t| match &t.transport {
-                        TargetTransport::Tailnet(n) => Some(Existing { name: t.name.as_str().to_owned(), node: n.node.clone(), behind: n.wsl.is_some() }),
+                        TargetTransport::Tailnet(n) => Some(Existing { name: t.name.as_str().to_owned(), node: n.node.clone(), behind: n.behind_node() }),
                         _ => None,
                     })
                     .collect();

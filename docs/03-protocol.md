@@ -280,13 +280,20 @@ A WSL hub can reach its PC's Windows `hirdd` through Windows interop. The attach
 represents this target transport as `{ kind: "windowsInterop", exe }`, where `exe` is the
 WSL-side path of the installed Windows HIRD executable.
 
-A machine on the user's tailnet is the target transport `{ kind: "tailnet", node, host, wsl? }`
+A machine on the user's tailnet is the target transport `{ kind: "tailnet", node, host, wsl?, windows? }`
 ([tailnet-transport](decisions/tailnet-transport.md)): `node` is the machine's Tailscale stable
 node id (`ID` in `tailscale status --json`), which the hub resolves to its current addresses on
 every connection; `host` is its MagicDNS name, for display only; `wsl: { distro, user? }`, when
-present, makes the target that distro on the machine. `hub/targets/add` and
-`hub/targets/update` accept it like any other transport. How the hub reaches it is in
-[02](02-architecture.md#tailnet).
+present, makes the target that distro on the machine (a Windows PC whose Windows side is the
+node). `windows: {}`, when present, makes the target the PC's Windows behind the node, which is
+then one of its WSL distros with its own Tailscale node: the hub sends the listener the header
+target `"windows"`, and the distro's listener runs the Windows HIRD's `hird.exe local-daemon`
+through WSL interop (no stage 0). `wsl` and `windows` are never both set: `hub/targets/add` and
+`hub/targets/update` refuse that with `invalid_params`, and otherwise accept the transport like
+any other. A hub offers `windows` only for a node whose `hirdd` advertises the feature
+`tailnetWindowsBridge` (a WSL distro with the tailnet listener; an older one would refuse the
+header as a `badRequest`); whether interop is on and Windows HIRD installed is checked on each
+connection. How the hub reaches it is in [02](02-architecture.md#tailnet).
 
 [Hub transfer](15-hub-transfer.md#how-it-works-p409)
 
@@ -334,6 +341,10 @@ short SSH session that adds a machine.
   `networkingMode` is `wslinfo --networking-mode`; `tailscaledAtBoot` is `systemctl is-enabled
   tailscaled`. `key` (`present`, `absent`, `unknown`) answers whether the asked key blob is in
   `~/.ssh/authorized_keys`. Not state-changing, no `opId`.
+- Feature `tailnetWindowsBridge` (no method): this `hirdd` runs in a WSL distro, has the tailnet
+  listener, and that listener serves the header target `"windows"` (transport `windows: {}`
+  above, [02](02-architecture.md#tailnet)). An older `hirdd` lacks it, and a dialect that has no
+  `tailnet/*` methods withholds it.
 - `tailnet/release { opId, node }` removes that hub, and its secret, from `hubs.json`. It returns
   `{ remaining, uninstalled }`. The service is stopped and uninstalled only when no hub is left
   (then `hubs.json` is removed too); the listener stops shortly after the answer, which may

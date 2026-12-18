@@ -10,6 +10,7 @@ fn platform<'a>(state: &AppState, target: &'a TargetRecord) -> &'a str {
         TargetTransport::WindowsInterop(_) => "windows",
         TargetTransport::Wsl(_) => "wsl",
         TargetTransport::Tailnet(t) if t.wsl.is_some() => "wsl",
+        TargetTransport::Tailnet(t) if t.windows.is_some() => "windows",
         TargetTransport::Ssh(s) if let Some(via) = &s.via => match &via.hop {
             SshWslHop::WindowsInterop(_) => "windows",
             _ => "wsl",
@@ -49,7 +50,7 @@ fn windows_host<'a>(state: &'a AppState, target: &TargetRecord) -> Option<&'a Ta
             }
             // A distro and its PC over Tailscale share the PC's node.
             (TargetTransport::Tailnet(guest), TargetTransport::Tailnet(host)) => {
-                guest.wsl.is_some() && host.wsl.is_none() && guest.node == host.node
+                guest.wsl.is_some() && !host.behind_node() && guest.node == host.node
             }
             (TargetTransport::Ssh(guest), TargetTransport::Ssh(host)) => guest
                 .via

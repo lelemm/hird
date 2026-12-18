@@ -60,6 +60,7 @@ impl Snapshot {
                 TargetTransport::Tailnet(t) => TargetTransport::Tailnet(hird_protocol::attach::TailnetTransport {
                     node: String::new(), host: String::new(),
                     wsl: t.wsl.as_ref().map(|_| hird_protocol::attach::WslTransport { distro: String::new(), user: None }),
+                    windows: t.windows.clone(),
                 }),
                 _ => TargetTransport::Local(Default::default()),
             };

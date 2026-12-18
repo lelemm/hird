@@ -192,7 +192,8 @@ pub struct TailnetRow {
     pub id: TargetId,
     /// Its name.
     pub name: String,
-    /// "box.tail0.ts.net · Tailscale", "Ubuntu on box.tail0.ts.net · Tailscale".
+    /// "box.tail0.ts.net · Tailscale", "Ubuntu on box.tail0.ts.net · Tailscale",
+    /// "Windows on LAPTOP · through ubuntu.tail0.ts.net · Tailscale".
     pub address: String,
     /// The state mark.
     pub mark: Mark,
@@ -209,13 +210,16 @@ pub struct TailnetRow {
     pub warnings: Vec<hird_protocol::TailnetNeed>,
 }
 
-/// Where a tailnet target is, for its caption: "‹host› · Tailscale", or "‹distro› on ‹host› ·
-/// Tailscale" for a WSL distro on that machine.
-pub fn tailnet_address(t: &hird_protocol::attach::TailnetTransport) -> String {
+/// Where a tailnet target is, for its caption: "‹host› · Tailscale", "‹distro› on ‹host› ·
+/// Tailscale" for a WSL distro on that machine, or "Windows on ‹PC› · through ‹host› ·
+/// Tailscale" for the PC's Windows behind its distro's node (`host` is then the distro's node;
+/// `name`, the target's, is the PC's).
+pub fn tailnet_address(t: &hird_protocol::attach::TailnetTransport, name: &str) -> String {
     let host = if t.host.trim().is_empty() { t.node.as_str() } else { t.host.trim() };
-    match &t.wsl {
-        Some(w) => format!("{} on {host} · Tailscale", w.distro),
-        None => format!("{host} · Tailscale"),
+    match (&t.wsl, &t.windows) {
+        (Some(w), _) => format!("{} on {host} · Tailscale", w.distro),
+        (None, Some(_)) => format!("Windows on {} · through {host} · Tailscale", name.trim()),
+        (None, None) => format!("{host} · Tailscale"),
     }
 }
 
@@ -410,7 +414,7 @@ fn tailnet_row(state: &AppState, t: &TargetRecord) -> Option<TailnetRow> {
     Some(TailnetRow {
         id: t.entry.id.clone(),
         name: t.entry.name.to_string(),
-        address: tailnet_address(n),
+        address: tailnet_address(n, t.entry.name.as_str()),
         mark: mark_of(t),
         line: state_line(t),
         daemon,
@@ -1093,6 +1097,7 @@ mod tests {
                 json!({ "kind": "tailnet", "node": "nBox", "host": "box.tail0.ts.net", "wsl": { "distro": "Ubuntu" } }),
                 json!({ "status": "offline", "detail": "box.tail0.ts.net is offline on the tailnet" }),
             ),
+            entry("t3", "LAPTOP", json!({ "kind": "tailnet", "node": "nUbu", "host": "ubuntu.tail0.ts.net", "windows": {} }), json!({ "status": "connected" })),
         ]);
         let v = targets_view(&s);
         assert!(v.ssh.is_empty() && v.wsl.is_empty() && v.windows.is_empty(), "tailnet targets are their own group");
@@ -1100,6 +1105,7 @@ mod tests {
         assert_eq!(rows, [
             ("box.tail0.ts.net · Tailscale", "Ready", vec![]),
             ("Ubuntu on box.tail0.ts.net · Tailscale", "Offline · box.tail0.ts.net is offline on the tailnet", vec![TargetAction::Retry]),
+            ("Windows on LAPTOP · through ubuntu.tail0.ts.net · Tailscale", "Ready", vec![]),
         ]);
         assert_eq!(s.targets[0].transport_word(), Some("Tailscale"));
     }

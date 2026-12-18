@@ -3,7 +3,7 @@
 //! port [`TAILNET_PORT`]. No child process and no SSH.
 //!
 //! ```text
-//! hub → listener   {"target":"host"|{"wsl":{"distro":…,"user":…}},"env":{"HIRD_…":"…"},"stage0Bytes":<n>,"nonce":N_h}\n
+//! hub → listener   {"target":"host"|"windows"|{"wsl":{"distro":…,"user":…}},"env":{"HIRD_…":"…"},"stage0Bytes":<n>,"nonce":N_h}\n
 //! listener → hub   {"challenge":{"nonce":N_l,"proof":HMAC("hird-tailnet listener\n"+H+"\n"+T+"\n"+N_h+"\n"+N_l)}}\n
 //!             or   {"error":{…}}\n  (then it closes)
 //! hub → listener   {"proof":HMAC("hird-tailnet hub\n"+H+"\n"+T+"\n"+N_l+"\n"+N_h)}\n
@@ -25,7 +25,9 @@
 //!   child's standard input and output. The hub then does exactly what the SSH connector does:
 //!   it writes [`STAGE0`] first, then runs the stage 0 dialogue ([`bootstrap_with`]), which ends
 //!   attached to `hirdd connect`.
-//! * After `"stage0":false` (a native Windows machine) the listener already runs its installed
+//! * After `"stage0":false` (a native Windows machine, or `"target":"windows"`: the PC's Windows
+//!   behind a WSL distro that is the node, whose listener runs the Windows HIRD's
+//!   `hird.exe local-daemon` through interop) the listener already runs an installed
 //!   `hirdd connect`, and the connection is the protocol stream at once.
 //!
 //! The machine's addresses come from a [`NodeResolver`] on every attempt (the hub asks
@@ -176,6 +178,9 @@ pub enum TailnetTarget {
         /// The user.
         user: Option<String>,
     },
+    /// The PC's Windows, behind a WSL distro that is the node: the distro's listener runs the
+    /// Windows HIRD's `hird.exe local-daemon` through WSL interop (no stage 0).
+    Windows,
 }
 
 /// Where a machine is now: its stable node id resolved to its current Tailscale addresses.
@@ -248,6 +253,7 @@ impl TailnetConfig {
         match &self.target {
             TailnetTarget::Host => format!("{} over Tailscale", self.host),
             TailnetTarget::Wsl { distro, .. } => format!("{distro} on {} over Tailscale", self.host),
+            TailnetTarget::Windows => format!("Windows through {} over Tailscale", self.host),
         }
     }
 }
@@ -265,6 +271,7 @@ pub fn header(target: &TailnetTarget, env: &[(String, String)], nonce: &str) -> 
     let target = match target {
         TailnetTarget::Host => json!("host"),
         TailnetTarget::Wsl { distro, user } => json!({ "wsl": { "distro": distro, "user": user } }),
+        TailnetTarget::Windows => json!("windows"),
     };
     let env: Map<String, Value> = env.iter().filter(|(k, v)| passes(k, v)).map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
     let mut line = serde_json::to_vec(&json!({ "target": target, "env": env, "stage0Bytes": STAGE0.len(), "nonce": nonce })).expect("a header serializes");
@@ -537,6 +544,8 @@ mod tests {
         let wsl = TailnetTarget::Wsl { distro: "Debian".into(), user: Some("dev".into()) };
         let v: Value = serde_json::from_slice(&header(&wsl, &[], "ab")).unwrap();
         assert_eq!(v["target"], json!({ "wsl": { "distro": "Debian", "user": "dev" } }));
+        let v: Value = serde_json::from_slice(&header(&TailnetTarget::Windows, &[], "ab")).unwrap();
+        assert_eq!(v["target"], json!("windows"));
     }
 
     const KEY: [u8; 32] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31];

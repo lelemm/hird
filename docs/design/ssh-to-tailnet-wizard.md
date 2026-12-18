@@ -305,6 +305,19 @@ has its parts:
   Windows target is rerouted to `{ node: D, windows: {} }` and verified, as any move. If the
   distro does not move, Windows stays on SSH and says why.
 
+**Built (part 2c, `wizard-windows-bridge`):** the listener and transport side of this bridge.
+The distro's `hirdd listen` accepts `{"target":"windows"}` only inside WSL with its own node,
+and only after the hub's proof (the distro node's secret). It then checks interop
+(`WSLInterop`/`WSLInterop-late` reads `enabled`), finds the Windows HIRD from Windows Setup's
+`InstallLocation` (`reg.exe query HKCU\…\Uninstall\{D4E51E77-…}_is1`, then `wslpath -u`), and
+bridges one `hird.exe local-daemon` child with `"stage0":false, "os":"windows"`. It refuses with
+`unavailable` (*Windows interop is off in this distro…*, *HIRD is not installed on Windows on
+this PC…*) or `badRequest` (not a WSL distro). The hub's `TailnetTransport` has `windows: {}`
+(never with `wsl`: `hub/targets/add`/`update` refuse that), the connector sends the header, the
+Targets row reads *Windows on ‹PC› · through ‹distro-node› · Tailscale*, and a distro's `hirdd`
+advertises `tailnetWindowsBridge` so the wizard knows it can serve it. Not built here: the
+wizard's probe, plan and reroute that pick this route ([02](../02-architecture.md#tailnet)).
+
 **While the distro is stopped** (its node offline on the tailnet), the distro's targets and the
 Windows target behind it are simply *Offline*, as any machine that is off. Turns on Windows keep
 running in its detached `hirdd serve` and are replayed when the distro is back. There is no SSH

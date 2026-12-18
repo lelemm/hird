@@ -203,10 +203,27 @@ A change that breaks one is a finding unless the same change adds a decision tha
   and a distro or user is non-empty, has no control characters and does not start with `-`.
   The listener spawns exactly one child per connection, with no shell in between: stage 0
   (`sh -c 'eval "$(dd …)"'`) on Linux and macOS, `wsl.exe -d <distro> [-u <user>] --exec sh -c
-  <stage 0>` for a WSL target on Windows, or its own `hirdd connect` for the Windows host. It
-  runs nothing else the header names. Whoever passes whois and `hubs.json` gets the same shell a
-  stage 0 over SSH gets, which is the accepted consequence of the tailnet login being the trust
-  boundary.
+  <stage 0>` for a WSL target on Windows, its own `hirdd connect` for the Windows host, or, in a
+  WSL distro with its own node and for the header target `"windows"` only, the PC's Windows HIRD
+  (`hird.exe local-daemon`) through WSL interop. It runs nothing else the header names. Whoever
+  passes whois and `hubs.json` gets the same shell a stage 0 over SSH gets, which is the accepted
+  consequence of the tailnet login being the trust boundary.
+  - **Windows behind the distro's node (`"target":"windows"`).** A new child the distro's
+    listener may run, and so a new reach: a hub that proves the distro node's secret gets the
+    Windows HIRD's `hirdd` too, **as the Windows user who started the distro** (interop runs
+    Windows programs as that user). That is the same user and the same `hirdd` a hub inside
+    this PC's WSL already reaches through `windowsInterop`, and the same trust as the distro's
+    own stage 0: anyone with a shell in the distro can already run Windows programs through
+    interop. Nothing new listens on Windows, and nothing reaches Windows unless interop is on.
+    The target is the literal string `"windows"` (no path, program or argument comes from the
+    header). Only after the hub's proof matched, the listener reads interop's state from
+    `/proc/sys/fs/binfmt_misc/WSLInterop` (or `-late`), runs `reg.exe query` (from `PATH`, else
+    Windows' own `System32\reg.exe` via `wslpath`) for Windows Setup's `InstallLocation` of HIRD
+    under the user's `HKCU`, converts it with `wslpath -u`, and runs that folder's `hird.exe
+    local-daemon` if the file exists. Whoever can write that `HKCU` key or the install folder
+    is already that Windows user, so the lookup trusts nothing the user does not own. The
+    header's `HIRD_` variables reach the Windows process through `WSLENV`, under the same rules
+    as for stage 0.
   `hubs.json` changes only through the add session, an approved join, or an operation from a
   hub it already lists.
 - **The per-target secret ([tailnet-hub-secret](decisions/tailnet-hub-secret.md)).** `whois`

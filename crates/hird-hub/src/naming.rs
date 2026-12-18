@@ -33,6 +33,8 @@ pub fn by_host(transport: &TargetTransport, host: &str, hub_distro: Option<&str>
             Some(distro) => format!("{distro} on {host}"),
             None => host.to_owned(),
         }),
+        // The machine itself over Tailscale, and Windows behind a distro's node (`windows: {}`):
+        // `host` is then the PC's Windows host name, as for this PC's Windows over interop.
         TargetTransport::WindowsInterop(_) | TargetTransport::Tailnet(hird_protocol::attach::TailnetTransport { wsl: None, .. }) => Some(host.to_owned()),
         TargetTransport::Wsl(w) | TargetTransport::Tailnet(hird_protocol::attach::TailnetTransport { wsl: Some(w), .. }) => Some(match w.user.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
             Some(user) => format!("{} ({user}) on {host}", w.distro),

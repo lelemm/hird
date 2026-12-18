@@ -436,7 +436,7 @@ impl Core {
                     .targets
                     .iter()
                     .filter_map(|t| match &t.transport {
-                        TargetTransport::Tailnet(n) => Some(Existing { name: t.name.as_str().to_owned(), node: n.node.clone(), behind: n.wsl.is_some() }),
+                        TargetTransport::Tailnet(n) => Some(Existing { name: t.name.as_str().to_owned(), node: n.node.clone(), behind: n.behind_node() }),
                         _ => None,
                     })
                     .collect();
@@ -645,7 +645,7 @@ impl Core {
             (HubTailnetPlanKind::DistroThroughPc, HubTailnetPlanState::Through) => {
                 let pc = node.as_deref().and_then(|node| {
                     self.settings.targets.iter().find_map(|t| match &t.transport {
-                        TargetTransport::Tailnet(n) if n.node == node && n.wsl.is_none() => Some((n.node.clone(), n.host.clone())),
+                        TargetTransport::Tailnet(n) if n.node == node && !n.behind_node() => Some((n.node.clone(), n.host.clone())),
                         _ => None,
                     })
                 });
@@ -669,7 +669,7 @@ impl Core {
                 if let Some(l) = self.tailnet_migration.live.as_mut() {
                     l.step = Some((op.clone(), id.clone()));
                 }
-                let transport = TailnetTransport { node: pc_node, host: pc_host, wsl: Some(WslTransport { distro: wsl.0, user: wsl.1 }) };
+                let transport = TailnetTransport { node: pc_node, host: pc_host, wsl: Some(WslTransport { distro: wsl.0, user: wsl.1 }), windows: None };
                 if let Err(e) = self.tailnet_reroute_start(&op, &id, transport, keep_key) {
                     self.migration_step_failed(&id, &e.message);
                 }
