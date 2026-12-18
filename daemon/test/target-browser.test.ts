@@ -14,6 +14,7 @@ import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { warmBrowser } from "./browser-warm.js";
 import { unzipSync } from "fflate";
 import { WebSocket } from "ws";
 import { address, consoleEntries, keyEvents, networkEntries } from "../src/browser/actions.js";
@@ -245,6 +246,8 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   fs.writeFileSync(path.join(ext, "test-pairing.json"), JSON.stringify({ code }));
 
   // The profile is not running: HIRD starts it with --profile-directory and its extension pairs.
+  // A cold first start is the machine's time, not the pairing's (see warmBrowser).
+  await warmBrowser(browser!);
   await service.open("edge", "Default");
   await until("the extension to pair", () => service.available());
   const placed = await until("the profile to be placed", async () => {

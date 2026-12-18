@@ -8,6 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { TargetBrowserService } from "../src/browser/service.js";
+import { warmBrowser } from "./browser-warm.js";
 import { imageSize } from "../src/browser/observation.js";
 
 function repoRoot(): string {
@@ -85,6 +86,8 @@ test("agents click with any button and count, hover, scroll, drag and act on pic
   await service.start();
   const { code } = await service.pair();
   fs.writeFileSync(path.join(ext, "test-pairing.json"), JSON.stringify({ code }));
+  // A cold first start is the machine's time, not the pairing's (see warmBrowser).
+  await warmBrowser(browser!);
   await service.open("edge", "Default");
   await until("the extension to pair", () => service.available());
   service.authorize = async (threadId, ask) => { service.grant(ask.pairing, threadId); };

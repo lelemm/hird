@@ -10,6 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { TargetBrowserService } from "../src/browser/service.js";
+import { warmBrowser } from "./browser-warm.js";
 
 function repoRoot(): string {
   let dir = path.dirname(fileURLToPath(import.meta.url));
@@ -99,6 +100,8 @@ test("a tab another extension's frame holds is reopened once in a new tab; refus
   await service.start();
   const { code } = await service.pair();
   fs.writeFileSync(path.join(ext, "test-pairing.json"), JSON.stringify({ code }));
+  // A cold first start is the machine's time, not the pairing's (see warmBrowser).
+  await warmBrowser(browser!);
   await service.open("edge", "Default");
   await until("the extension to pair", () => service.available());
   const pairing = service.bridge.pairings()[0].id;
