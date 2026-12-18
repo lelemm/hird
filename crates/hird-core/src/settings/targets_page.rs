@@ -1455,7 +1455,7 @@ fn interrupted_flow(interrupted: &[hird_protocol::attach::HubTailnetInterrupted]
     }
     let mut flow = Flow::new(Step::Failed, "Interrupted");
     flow.statuses.extend(interrupted.iter().map(|i| Status::new(i.text.clone(), Tone::Warning)));
-    flow.note = Some("HIRD did not send any of it again. Check the targets above.".into());
+    flow.note = Some("Check the targets above.".into());
     flow.actions = vec![primary(ActionId::DismissInterrupted, "Dismiss")];
     Some(flow)
 }
