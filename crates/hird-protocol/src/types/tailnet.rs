@@ -97,3 +97,25 @@ pub struct TailnetReleaseResult {
     /// The service was stopped and uninstalled (no hub left).
     pub uninstalled: bool,
 }
+
+/// `sshKey/remove` params: the key HIRD installed for this user on this machine, removed from
+/// the user's `~/.ssh/authorized_keys` over the live connection. `hirdd` removes it only when
+/// its own record (`<HIRD home>/ssh/<id>`, written when HIRD installed the key) holds the same
+/// key, so it never removes a key HIRD did not install.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SshKeyRemoveParams {
+    pub op_id: OpId,
+    /// The public key's base64 blob (the second field of the `authorized_keys` line).
+    pub key: String,
+    /// HIRD's id for the key: the last `:`-separated part of the line's comment.
+    pub id: String,
+}
+
+/// `sshKey/remove` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SshKeyRemoveResult {
+    /// The line was there and is gone now (`false`: it was already gone).
+    pub removed: bool,
+}

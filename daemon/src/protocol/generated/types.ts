@@ -1125,7 +1125,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "meshProjects" | "portForward" | "hubHost" | "hubHostRoutes" | "tailnetEnroll" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "projectsFolder" | "meshClone" | "textSearch" | "worktrees" | "worktreeBase" | "targetBrowser" | "targetBrowserSuggest" | "targetBrowserLossless" | "projectDefaultTier" | "threadWake" | "schedules" | "scheduleForgeEvents" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "meshProjects" | "portForward" | "hubHost" | "hubHostRoutes" | "tailnetEnroll" | "sshKeyRemove" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "projectsFolder" | "meshClone" | "textSearch" | "worktrees" | "worktreeBase" | "targetBrowser" | "targetBrowserSuggest" | "targetBrowserLossless" | "projectDefaultTier" | "threadWake" | "schedules" | "scheduleForgeEvents" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -7907,6 +7907,34 @@ export interface SpawnedThread {
    * Its live state.
    */
   state: ThreadState;
+}
+
+/**
+ * `sshKey/remove` params: the key HIRD installed for this user on this machine, removed from
+ * the user's `~/.ssh/authorized_keys` over the live connection. `hirdd` removes it only when
+ * its own record (`<HIRD home>/ssh/<id>`, written when HIRD installed the key) holds the same
+ * key, so it never removes a key HIRD did not install.
+ */
+export interface SshKeyRemoveParams {
+  /**
+   * HIRD's id for the key: the last `:`-separated part of the line's comment.
+   */
+  id: string;
+  /**
+   * The public key's base64 blob (the second field of the `authorized_keys` line).
+   */
+  key: string;
+  opId: OpId;
+}
+
+/**
+ * `sshKey/remove` result.
+ */
+export interface SshKeyRemoveResult {
+  /**
+   * The line was there and is gone now (`false`: it was already gone).
+   */
+  removed: boolean;
 }
 
 /**

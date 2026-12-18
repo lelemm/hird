@@ -93,6 +93,16 @@ impl Client {
         }
     }
 
+    /// **Dismiss** under the operations the hub's stop cut short: the hub forgets them
+    /// (`hub/tailnet/dismiss`, one per operation), and they are no longer shown.
+    pub fn tailnet_dismiss_interrupted(&mut self) {
+        let Some(Ok(r)) = &mut self.state.tailnet.machines else { return };
+        let ops: Vec<_> = std::mem::take(&mut r.interrupted).into_iter().map(|i| i.op_id).collect();
+        for op in ops {
+            self.request(attach::names::TAILNET_DISMISS, json!({ "opId": op }), Call::Ignore);
+        }
+    }
+
     /// **Add machine…**: open the flow on the machine list (asked of the hub again).
     pub fn tailnet_add_open(&mut self) -> bool {
         if !self.state.hub.tailnet_targets || self.state.tailnet.busy() {
@@ -240,7 +250,7 @@ impl Client {
                     Ok(r) if r.switched => {
                         self.tailnet_warn(&r.target.id, r.needs.clone());
                         self.tailnet_entry(r.target);
-                        TailnetOutcome::Switched { needs: r.needs, key: r.key }
+                        TailnetOutcome::Switched { needs: r.needs, key: r.key, connected: r.connected }
                     }
                     Ok(r) => TailnetOutcome::NotSwitched { needs: r.needs },
                     Err(_) => TailnetOutcome::Failed { message: "The hub's answer could not be read.".into(), uncertain: true },
@@ -481,6 +491,30 @@ mod tests {
         c.pump();
         assert!(c.state.tailnet.hub_known());
         (c, wire)
+    }
+
+    #[test]
+    fn dismissing_interrupted_operations_tells_the_hub_once_each() {
+        let wire = Rc::new(RefCell::new(Wire::default()));
+        let mut c = Client::new(Box::new(Mock(wire.clone())), "b", ClientId::new("w"));
+        answer(&wire, "hub/hello", json!({ "build": "b", "tailnetTargets": true, "targets": [ssh_target()] }));
+        c.pump();
+        answer(&wire, attach::names::TAILNET_MACHINES, json!({
+            "hub": { "node": "nHub", "name": "hub" },
+            "tailnet": { "machines": [] },
+            "interrupted": [{ "opId": "op-8", "text": "a", "atMs": 1 }, { "opId": "op-9", "text": "b", "atMs": 2 }]
+        }));
+        c.pump();
+        assert_eq!(c.state.tailnet.interrupted().len(), 2);
+        c.tailnet_dismiss_interrupted();
+        c.pump();
+        assert!(c.state.tailnet.interrupted().is_empty());
+        assert_eq!(sent(&wire, attach::names::TAILNET_DISMISS), 2);
+        let (_, params) = last(&wire, attach::names::TAILNET_DISMISS);
+        assert_eq!(params, json!({ "opId": "op-9" }));
+        c.tailnet_dismiss_interrupted();
+        c.pump();
+        assert_eq!(sent(&wire, attach::names::TAILNET_DISMISS), 2, "nothing left to dismiss");
     }
 
     #[test]

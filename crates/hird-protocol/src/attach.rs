@@ -476,6 +476,9 @@ pub mod names {
     pub const TAILNET_REMOVE: &str = "hub/tailnet/remove";
     /// Hub → windows: a step of a tailnet operation began ([`super::HubTailnetProgress`]).
     pub const TAILNET_PROGRESS: &str = "hub/tailnet/progress";
+    /// Window → hub: forget a tailnet operation the hub's stop interrupted, once the user has
+    /// read it ([`super::HubTailnetDismissParams`]).
+    pub const TAILNET_DISMISS: &str = "hub/tailnet/dismiss";
     /// Window → hub: list targets.
     pub const TARGETS_LIST: &str = "hub/targets/list";
     /// Window → hub: add a target.

@@ -59,6 +59,8 @@ pub enum ActionId {
     ReachMachine,
     /// Back to the machine list.
     Back,
+    /// **Dismiss** under the tailnet operations the hub's stop cut short.
+    DismissInterrupted,
 }
 
 impl ActionId {
@@ -111,7 +113,8 @@ impl ActionId {
             | Self::AddMachine
             | Self::ChooseMachine
             | Self::ReachMachine
-            | Self::Back => false,
+            | Self::Back
+            | Self::DismissInterrupted => false,
         }
     }
 
@@ -160,6 +163,7 @@ impl ActionId {
             Self::ChooseMachine => "chooseMachine",
             Self::ReachMachine => "reachMachine",
             Self::Back => "back",
+            Self::DismissInterrupted => "dismissInterrupted",
         }
     }
 }
@@ -1073,7 +1077,7 @@ fn use_tailscale_action(name: &str) -> ActionView {
     ActionView::new(A::UseTailscale, "Use Tailscale…").confirm(
         "Use Tailscale",
         format!(
-            "HIRD will serve this hub over Tailscale on {name}: it installs HIRD's service there, which starts at login. It removes the SSH key HIRD installed on {name}, if it installed one, and switches this target to Tailscale. The threads stay the same."
+            "HIRD will serve this hub over Tailscale on {name}: it installs HIRD's service there, which starts at login. It switches this target to Tailscale and, once {name} answers there, removes the SSH key HIRD installed on it, if it installed one. The threads stay the same."
         ),
         vec![
             ActionView::new(A::SwitchTailnet, "Use Tailscale").styled(ActionStyle::Primary),
@@ -1437,7 +1441,23 @@ pub fn tailnet_flow(state: &AppState, input: TailnetFlowInput) -> Option<Flow> {
     if let Some(op) = &state.tailnet.op {
         return Some(tailnet_op_flow(op));
     }
-    state.tailnet.add.as_ref().map(|add| add_machine_flow(state, add, input))
+    if let Some(add) = &state.tailnet.add {
+        return Some(add_machine_flow(state, add, input));
+    }
+    interrupted_flow(state.tailnet.interrupted())
+}
+
+/// The tailnet operations the hub's stop cut short: what may have happened to each, until the
+/// user dismisses them. Nothing of them is sent again (invariant 10).
+fn interrupted_flow(interrupted: &[hird_protocol::attach::HubTailnetInterrupted]) -> Option<Flow> {
+    if interrupted.is_empty() {
+        return None;
+    }
+    let mut flow = Flow::new(Step::Failed, "Interrupted");
+    flow.statuses.extend(interrupted.iter().map(|i| Status::new(i.text.clone(), Tone::Warning)));
+    flow.note = Some("HIRD did not send any of it again. Check the targets above.".into());
+    flow.actions = vec![primary(ActionId::DismissInterrupted, "Dismiss")];
+    Some(flow)
 }
 
 fn need_status(need: &hird_protocol::TailnetNeed) -> Status {
@@ -1462,9 +1482,14 @@ fn tailnet_op_flow(op: &crate::tailnet_targets::TailnetOp) -> Flow {
             flow.statuses.push(Status::new(text, Tone::Working));
             flow
         }
-        Some(O::Switched { needs, key }) => {
+        Some(O::Switched { needs, key, connected }) => {
             let mut flow = Flow::new(Step::Ready, "Using Tailscale");
             flow.statuses.push(Status::new(format!("{name} now uses Tailscale. Its threads are the same."), Tone::Connected));
+            if *connected == Some(false) {
+                let mut status = Status::new(format!("{name} does not answer over Tailscale yet."), Tone::Warning);
+                status.detail = Some("HIRD keeps trying. If it does not connect, check that Tailscale runs on it.".into());
+                flow.statuses.push(status);
+            }
             flow.statuses.extend(needs.iter().map(need_status));
             match key {
                 Some(HubTailnetKey::Revoked) => {
@@ -1828,6 +1853,7 @@ mod tests {
         assert_eq!(section.actions[0].id, ActionId::AddMachine);
         assert_eq!(section.actions[0].reason.as_deref(), Some(TAILNET_LOOKING));
         s.tailnet.machines = Some(Ok(HubTailnetMachinesResult {
+            interrupted: Vec::new(),
             hub: None,
             tailnet: HubTailnetMachines { machines: Vec::new(), unavailable: Some("Tailscale is stopped.".into()) },
         }));
@@ -1835,6 +1861,7 @@ mod tests {
         assert_eq!(section.actions[0].reason.as_deref(), Some("Tailscale is stopped."), "says why");
         assert_eq!(section.note.as_deref(), Some("Tailscale is stopped."));
         s.tailnet.machines = Some(Ok(HubTailnetMachinesResult {
+            interrupted: Vec::new(),
             hub: Some(hird_protocol::TailnetHub { node: "nHub".into(), name: "hub".into() }),
             tailnet: HubTailnetMachines::default(),
         }));
@@ -1893,6 +1920,7 @@ mod tests {
         assert_eq!((flow.step, flow.statuses[0].tone), (Step::Machines, Tone::Working));
         let spare = HubTailnetMachine { name: "spare".into(), host: "spare.tail0.ts.net".into(), os: "linux".into(), tailscale_ssh: true, node: "nSpare".into() };
         s.tailnet.machines = Some(Ok(HubTailnetMachinesResult {
+            interrupted: Vec::new(),
             hub: Some(hird_protocol::TailnetHub { node: "nHub".into(), name: "hub".into() }),
             tailnet: HubTailnetMachines { machines: vec![spare.clone()], unavailable: None },
         }));
@@ -1935,12 +1963,40 @@ mod tests {
         s.tailnet.op.as_mut().unwrap().outcome = Some(TailnetOutcome::Switched {
             needs: vec![hird_protocol::TailnetNeed { kind: "linger".into(), message: "m".into(), command: None }],
             key: Some(hird_protocol::attach::HubTailnetKey::RemoveByHand { line: "ssh-ed25519 AAAA hird:h:1".into(), reason: "read-only".into() }),
+            connected: Some(true),
         });
         let flow = tailnet_flow(&s, input).unwrap();
         assert_eq!(flow.code.as_ref().unwrap().text, "ssh-ed25519 AAAA hird:h:1");
         assert_eq!(flow.code.as_ref().unwrap().action.as_ref().unwrap().id, ActionId::Copy);
         assert!(flow.statuses.iter().any(|x| x.text == "read-only" && x.tone == Tone::Warning));
         assert_eq!(flow.actions[0].id, ActionId::Done);
+        assert!(!flow.statuses.iter().any(|x| x.text.contains("does not answer")));
+
+        // Switched but not answering over Tailscale yet: said, as a warning.
+        s.tailnet.op.as_mut().unwrap().outcome = Some(TailnetOutcome::Switched { needs: Vec::new(), key: None, connected: Some(false) });
+        let flow = tailnet_flow(&s, input).unwrap();
+        assert!(flow.statuses.iter().any(|x| x.text == "box does not answer over Tailscale yet." && x.tone == Tone::Warning));
+    }
+
+    #[test]
+    fn operations_the_hubs_stop_cut_short_are_shown_until_dismissed() {
+        use hird_protocol::attach::{HubTailnetMachines, HubTailnetMachinesResult};
+        let mut s = AppState::default();
+        let input = TailnetFlowInput { method: SignInMethod::Password, credential_revealed: false, local_key_picker: false };
+        s.tailnet.machines = Some(Ok(HubTailnetMachinesResult {
+            hub: Some(hird_protocol::TailnetHub { node: "nHub".into(), name: "hub".into() }),
+            tailnet: HubTailnetMachines::default(),
+            interrupted: vec![hird_protocol::attach::HubTailnetInterrupted {
+                op_id: hird_protocol::OpId::new("op-9"),
+                target: None,
+                text: "box may serve this hub over Tailscale now".into(),
+                at_ms: 1,
+            }],
+        }));
+        let flow = tailnet_flow(&s, input).expect("shown");
+        assert_eq!(flow.title, "Interrupted");
+        assert_eq!(flow.statuses[0].text, "box may serve this hub over Tailscale now");
+        assert_eq!(flow.actions[0].id, ActionId::DismissInterrupted);
     }
 
     #[test]

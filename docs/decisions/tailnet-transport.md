@@ -170,11 +170,17 @@ place of `ssh … hird hub-bridge`. This is the second phase; the target transpo
 
 While the old SSH connection is still up, the hub installs the service and authorises itself
 (`tailnet/enroll`, with the target's new secret: [tailnet-hub-secret](tailnet-hub-secret.md)).
-It then switches the target to `tailnet` and closes the SSH connection. Only then does Revoke of
-HIRD's own key run, in its own short SSH session, so no SSH session is ever open beside the
-tailnet connection (invariant 1). The built order is enrol → switch → close → Revoke. Each step is
-an explicit user action, shown with what it will do. The target id,
-threads and view state stay the same.
+It switches only a machine of the hub's own Tailscale login, and only one host user per machine,
+checked by node. Otherwise it undoes the enrolment over the same connection. It then switches the
+target to `tailnet`, closes the SSH connection and connects over Tailscale. HIRD's own key goes
+only once the target answers there, removed by its `hirdd` over that connection
+(`sshKey/remove`), so no SSH session is ever open beside the tailnet connection (invariant 1) and a
+target that does not answer keeps its way back over SSH. The built order is enrol → check →
+switch → close → connect → remove the key (owner, 2026-12-18, from the review of the migration
+wizard). A `hirdd` without `sshKeyRemove` keeps the earlier order: enrol → switch → close →
+Revoke in its own short SSH session → connect. Each step is an explicit user action, shown with
+what it will do, and recorded so that one the hub's stop cut short is shown afterwards. The
+target id, threads and view state stay the same.
 
 ## Defects found on 2026-12-17, fixed in this work
 

@@ -24,6 +24,9 @@
 //! item kinds, and union variants are preserved and round-trip. Nothing outside
 //! [`dialect`] can read a protocol version number.
 
+// The capability list outgrew `json_schema!`'s default macro recursion depth.
+#![recursion_limit = "256"]
+
 mod macros;
 
 pub mod adpcm;

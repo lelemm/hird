@@ -803,21 +803,49 @@ connection is reported as unknown, never sent again.
 - **Use Tailscale** (`hub/tailnet/switch`) on an SSH target that is connected and whose
   `hirdd` has the `tailnetEnroll` feature, when Tailscale tells the hub its own node
   (`Self.ID`):
-  1. `tailnet/enroll { opId, hub: { node, name, secret } }` on the live SSH connection, with a
+  1. **Before anything is sent**, the hub reads its own login's machines from Tailscale
+     (`tailscale status --json`: this host and every untagged, not shared-in peer of the same
+     login, any system). When the SSH host names one of them (by name, MagicDNS name or address)
+     and that machine already has another host tailnet target, the switch is refused (one user
+     per machine, by node).
+  2. `tailnet/enroll { opId, hub: { node, name, secret } }` on the live SSH connection, with a
      fresh secret from the OS CSPRNG ([tailnet-hub-secret](decisions/tailnet-hub-secret.md)).
      If the machine answers `listening: false`, or refuses, nothing changes, no secret is kept,
      and the reason (its `needs`, or the error) is shown.
-  2. The hub keeps the secret in `<data>/tailnet/secrets.json` under the machine's node,
+  3. **The machine must be of the hub's own login.** The hub reads its login's machines again
+     and looks for the node the machine answered with. A machine signed in to another login (or
+     tagged, or shared in) could never be reached: its listener admits only its own login. So
+     is a machine that already has another user's host tailnet target. In either case the hub
+     sends `tailnet/release` over the same connection to undo the enrolment, keeps no secret,
+     and says why, with *Nothing was switched*.
+  4. The hub keeps the secret in `<data>/tailnet/secrets.json` under the machine's node,
      replacing an earlier one; the machine's other running tailnet targets reconnect with it. The target's transport becomes `{ kind: "tailnet", node, host }` under the
      **same id**, so its threads and their view state stay. The SSH connection is closed.
-  3. If HIRD installed its key on that server, Revoke runs now, while there is no live
-     connection to the server (invariant 1). If another target still reaches that server over
-     SSH, the key is kept and the window says so. If Revoke cannot remove it (or SSH is not
-     available in this hub), the switch still goes on and the window shows the complete line to
-     remove by hand, as Revoke does; the record stays until it is gone.
-  4. The hub connects over Tailscale. The answer carries the machine's `needs` (for example
-     `linger`, with the command the user can run), which the window shows as warnings on the
-     row. HIRD runs none of them.
+  5. The hub connects over Tailscale and **waits for the target to answer there**
+     (`initialize`), at most a minute. The answer says whether it did (`connected`). It carries
+     the machine's `needs` (for example `linger`, with the command the user can run), which the
+     window shows as warnings on the row. HIRD runs none of them.
+  6. **HIRD's SSH key.** If HIRD installed its key on that server and no other target still
+     reaches the server over SSH with it (then it is kept, and the window says so):
+     - When the target's `hirdd` has `sshKeyRemove`, the key is removed **only once the target
+       answered over Tailscale, and over that connection**: `sshKey/remove { opId, key, id }`.
+       `hirdd` removes every line of `~/.ssh/authorized_keys` holding exactly that key, and only
+       if its own record of installing it (`~/.hird/ssh/<id>`) names the same key; then the hub
+       deletes its copy of the key and records it as revoked. No SSH session is opened beside the
+       Tailscale connection (invariant 1). A target that does not answer within the minute keeps
+       the key, so it can still be reached over SSH; the window says so. A refusal, or an answer
+       lost with the connection, shows the complete line to remove by hand.
+     - With an older `hirdd`, Revoke runs before the Tailscale connection, in its own short SSH
+       session while no live connection exists. If Revoke cannot remove the line (or SSH is not
+       available in this hub), the switch still goes on and the window shows the complete line to
+       remove by hand, as Revoke does; the record stays until it is gone.
+
+  Every step is recorded in `<data>/tailnet/ops.json` (`0600` in `0700`; no secret) as it
+  begins, for **Use Tailscale**, **Add machine…** and **Remove** alike, and the record goes when
+  the operation answers. An operation still recorded when the hub starts was cut short by its
+  stop: `hub/tailnet/machines` lists it under `interrupted`, with what may have happened at the
+  step it reached, until a window dismisses it (`hub/tailnet/dismiss`). Nothing of it is sent
+  again (invariant 10).
 - **Add machine…** (`hub/tailnet/add`) for a machine `hub/tailnet/machines` lists: an online
   machine of the hub's own Tailscale login that no target uses yet (by name, address or node
   id). The window first reads and confirms the host key with `hub/ssh/reach` as SSH Setup does;

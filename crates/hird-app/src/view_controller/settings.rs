@@ -3100,6 +3100,7 @@ mod tests {
 
         app.client.state.hub.tailnet_targets = true;
         let machines = HubTailnetMachinesResult {
+            interrupted: Vec::new(),
             hub: Some(hird_protocol::TailnetHub { node: "nHub".into(), name: "hub".into() }),
             tailnet: HubTailnetMachines {
                 machines: vec![HubTailnetMachine { name: "spare".into(), host: "spare.tail0.ts.net".into(), os: "linux".into(), tailscale_ssh: false, node: "nSpare".into() }],

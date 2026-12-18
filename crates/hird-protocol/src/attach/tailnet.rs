@@ -21,6 +21,31 @@ pub struct HubTailnetMachinesResult {
     pub hub: Option<TailnetHub>,
     /// The machines, or why none could be listed.
     pub tailnet: HubTailnetMachines,
+    /// Tailnet operations the hub was running when it stopped: their outcome is not known, and
+    /// nothing of them is sent again (invariant 10). Shown until dismissed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interrupted: Vec<HubTailnetInterrupted>,
+}
+
+/// A tailnet operation the hub's stop interrupted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetInterrupted {
+    pub op_id: OpId,
+    /// The target it was for, when it had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<TargetId>,
+    /// What may or may not have happened, in words for the user.
+    pub text: String,
+    /// When the hub started it (ms since the epoch).
+    pub at_ms: u64,
+}
+
+/// `hub/tailnet/dismiss` params: forget an interrupted operation. Answers `{}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetDismissParams {
+    pub op_id: OpId,
 }
 
 /// `hub/tailnet/switch` params: **Use Tailscale** on a connected SSH target.
@@ -62,6 +87,11 @@ pub struct HubTailnetSwitchResult {
     /// HIRD's SSH key on the server. Absent when not switched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<HubTailnetKey>,
+    /// Switched, and the target answered over Tailscale (`initialize`) before the hub replied.
+    /// `false`: it did not within the hub's wait; it keeps trying, and HIRD's key was kept.
+    /// Absent when not switched, and from older hubs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connected: Option<bool>,
 }
 
 /// `hub/tailnet/add` params: **Add machine…**. The hub runs one short SSH session to the
@@ -150,7 +180,8 @@ pub struct HubTailnetRemoveResult {
 #[serde(rename_all = "camelCase")]
 pub struct HubTailnetProgress {
     pub op_id: OpId,
-    /// `enroll`, `revoke`, `switch`, `signIn`, `connect`, `add`, `release`, `remove`.
+    /// `enroll`, `check`, `revoke`, `switch`, `verify`, `key`, `signIn`, `connect`, `add`,
+    /// `release`, `remove`.
     pub step: String,
     /// What is being done, in words for the user.
     pub text: String,

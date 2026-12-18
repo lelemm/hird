@@ -1644,6 +1644,7 @@ fn apply_tailnet_flow(ui: &Ui, app: &mut HirdApp, flow: &Flow, action: &ActionVi
             }
         }
         A::TryAgain => app.client.tailnet_add_try_again(),
+        A::DismissInterrupted => app.client.tailnet_dismiss_interrupted(),
         A::Close | A::Done => {
             if app.client.state.tailnet.op.is_some() {
                 app.client.tailnet_close_op();
@@ -2340,6 +2341,7 @@ mod tests {
     fn hub_on_tailnet() -> hird_protocol::attach::HubTailnetMachinesResult {
         use hird_protocol::attach::{HubTailnetMachine, HubTailnetMachines, HubTailnetMachinesResult};
         HubTailnetMachinesResult {
+            interrupted: Vec::new(),
             hub: Some(hird_protocol::TailnetHub { node: "nHub".into(), name: "hub".into() }),
             tailnet: HubTailnetMachines {
                 machines: vec![HubTailnetMachine { name: "spare".into(), host: "spare.tail0.ts.net".into(), os: "linux".into(), tailscale_ssh: true, node: "nSpare".into() }],

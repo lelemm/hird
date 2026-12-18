@@ -20,6 +20,7 @@ mod project_icon_generation;
 mod retention;
 mod retention_views;
 mod ssh;
+mod tailnet_log;
 mod tailnet_targets;
 mod telemetry;
 mod stream;
@@ -942,6 +943,7 @@ impl Core {
             }
             (key, state)
         }).collect();
+        let tailnet_ops = tailnet_targets::TailnetOps::load(&cfg.paths.data_dir);
         let mut core = Self {
             catalog_proposals: Default::default(),
             verifying_migration: cfg.paths.data_dir.join(crate::paths::IMPORT_VERIFY).exists(),
@@ -1017,7 +1019,7 @@ impl Core {
             pool,
             starts: HashMap::new(),
             ssh: ssh::SshState::default(),
-            tailnet_ops: tailnet_targets::TailnetOps::default(),
+            tailnet_ops,
             handovers: HashMap::new(),
             limits: limits::LimitsState::new(loaded.rate_limits),
             exit: None,
@@ -1868,7 +1870,7 @@ impl Core {
                 None
             }
             attach::names::TRANSFER_START => self.transfer_start(client, id, params),
-            attach::names::TAILNET_MACHINES | attach::names::TAILNET_SWITCH | attach::names::TAILNET_ADD | attach::names::TAILNET_REMOVE => {
+            attach::names::TAILNET_MACHINES | attach::names::TAILNET_SWITCH | attach::names::TAILNET_ADD | attach::names::TAILNET_REMOVE | attach::names::TAILNET_DISMISS => {
                 self.tailnet_request(client, id, method, params)
             }
             attach::names::TRANSFER_CONFIRM => Some(self.transfer_confirm(params)),
@@ -3487,6 +3489,7 @@ impl Core {
         self.worker.submit(move |s| s.cache.put_target(&target, Some(&facts), &stored).err().map(|e| CoreEvent::StoreError(e.to_string())));
         self.set_state(id, new);
         self.send_kept(id);
+        self.tailnet_on_ready(id);
         let dest = id.clone();
         self.worker.submit(move |s| Some(match s.drafts.claim_modes(&dest) {
             Ok(changes) => CoreEvent::PendingModes(dest, generation, changes),

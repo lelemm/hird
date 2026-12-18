@@ -264,9 +264,24 @@ A change that breaks one is a finding unless the same change adds a decision tha
     `<data>/tailnet/secrets.json`. On the machine, `tailnet/enroll` writes this hub's node id and
     the secret into `~/.hird/hubs.json` and installs the user service, as the decision says.
     `tailnet/enroll` and `hub/tailnet/add` are secret methods (never compressed).
-  - **The switch** runs `tailnet/enroll` over the target's existing connection, then Revoke of
-    HIRD's own key (only that line) once that connection is closed. If Revoke fails, the record
-    and the key stay and the user is shown the line, as with Revoke.
+  - **The switch** runs `tailnet/enroll` over the target's existing connection, and switches
+    only a machine of the hub's own Tailscale login (otherwise it undoes the enrolment with
+    `tailnet/release` over the same connection). HIRD's own key (only that line) then goes in
+    one of two ways. With `sshKeyRemove`, once the target answered over Tailscale, by
+    **`sshKey/remove`** over that connection (below). With an older `hirdd`, by Revoke in a short
+    SSH session once the SSH connection is closed and before the Tailscale one opens. If removal
+    fails, the record and the key stay and the user is shown the line, as with Revoke.
+  - **`sshKey/remove { opId, key, id }`** (`daemon/src/tailnet/ssh-key.ts`) is a new remote
+    command a hub can send any target whose `hirdd` advertises `sshKeyRemove`. It edits the
+    user's `~/.ssh/authorized_keys`, which the hub could already do through stage 0, so it
+    grants a hub nothing new. It is narrow on purpose. It removes only lines holding exactly
+    the given key, and only when HIRD's own record of installing it (`~/.hird/ssh/<id>`, `id`
+    restricted to `[A-Za-z0-9._-]`) names that key, so it never removes a key HIRD did not add
+    (invariant 12). It never rewrites, reorders or removes another line, and it replaces the
+    file through a `0600` temporary file. It carries no secret: the key is the public half.
+  - **`<data>/tailnet/ops.json`** records each tailnet operation under way (kind, target, name,
+    step, time) and those the hub's stop cut short, user-only, with no secret. It only lets the
+    window say what may have happened; nothing in it is ever sent again.
 - The hub listens on TCP only when `tailscaleAttach` is on, only on
   the addresses `tailscale status` reports for this host — never `0.0.0.0`, `::`, or a LAN
   address — and only after `tailscale whois` names the **same login** (case-insensitive). A
