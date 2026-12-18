@@ -277,7 +277,7 @@ prove whether a wake reached the harness during a restart or other interrupted
 handoff, it records the uncertainty in the transcript and never sends that wake
 again. The schedule goes on with its next wake, due one interval later; it ends
 when that was its last wake or when the previous wake was unconfirmed too
-(*Proposed*, [wake-uncertain-continues](decisions/wake-uncertain-continues.md)).
+(*Confirmed*, [wake-uncertain-continues](decisions/wake-uncertain-continues.md)).
 The harness receives a system wake attributed to HIRD. A harness that checks a
 peer sender's permission class (Claude Code) is given the thread's own class for
 its wake, so a session that bypasses permissions does not hold it for review. In the chat, the wake

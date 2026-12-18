@@ -1,6 +1,6 @@
 # An unconfirmed wake does not end its schedule (wake-uncertain-continues)
 
-- **Status:** Proposed
+- **Status:** Confirmed (owner, 2026-12-18)
 - **Section:** Agent mesh — scheduled wakes (2026-12-17)
 
 **What happened.** On 2026-12-17 two `wake_me_in(600, 60 / 100)` schedules on a Claude Code
