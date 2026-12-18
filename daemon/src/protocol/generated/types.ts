@@ -1977,6 +1977,20 @@ export interface DashboardListQuery {
 }
 
 /**
+ * `dashboardList` reply.
+ */
+export interface DashboardListReply {
+  /**
+   * Published dashboards.
+   */
+  dashboards: DashboardListed[];
+  /**
+   * Machines that could not be asked (offline, or a `hirdd` without dashboards).
+   */
+  unreachable?: string[];
+}
+
+/**
  * `dashboard/list` result.
  */
 export interface DashboardListResult {
@@ -1984,6 +1998,24 @@ export interface DashboardListResult {
    * The dashboards.
    */
   dashboards: DashboardSummary[];
+}
+
+/**
+ * One dashboard in a `dashboardList` reply.
+ */
+export interface DashboardListed {
+  /**
+   * The owner's machine name.
+   */
+  machine: string;
+  /**
+   * As listed.
+   */
+  summary: DashboardSummary;
+  /**
+   * The caller may write without asking (same project, or allowed).
+   */
+  write: boolean;
 }
 
 /**
@@ -2263,6 +2295,26 @@ export interface DashboardThreadParams {
    * The owner thread.
    */
   thread: ThreadId;
+}
+
+/**
+ * The owner target's answer to `dashboardGet`, `dashboardUpdate` and `dashboardRequestAccess`:
+ * the tool's text, or a tool error with its code (`dashboard_unpublished`, `needs_approval`,
+ * `rate_limited`, `invalid_update`, `not_found`, …).
+ */
+export interface DashboardToolReply {
+  /**
+   * The error code, for a refusal.
+   */
+  error?: string | null;
+  /**
+   * The revision after an update.
+   */
+  rev?: number | null;
+  /**
+   * What the agent reads.
+   */
+  text: string;
 }
 
 /**
@@ -5632,7 +5684,15 @@ export type MeshQueryResult = ({
   tool: "cloneChunk";
 } & CloneStatusReply) | ({
   tool: "cloneStatus";
-} & CloneStatusReply);
+} & CloneStatusReply) | ({
+  tool: "dashboardList";
+} & DashboardListReply) | ({
+  tool: "dashboardGet";
+} & DashboardToolReply) | ({
+  tool: "dashboardUpdate";
+} & DashboardToolReply) | ({
+  tool: "dashboardRequestAccess";
+} & DashboardToolReply);
 
 /**
  * `mesh/receipt` (hub → source target): a relayed message moved on (for example it reached

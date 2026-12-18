@@ -917,6 +917,14 @@ open_union! {
         CloneChunk(super::CloneStatusReply) = "cloneChunk",
         /// `cloneStatus`.
         CloneStatus(super::CloneStatusReply) = "cloneStatus",
+        /// `dashboardList` (answered by the hub).
+        DashboardList(super::DashboardListReply) = "dashboardList",
+        /// `dashboardGet`.
+        DashboardGet(super::DashboardToolReply) = "dashboardGet",
+        /// `dashboardUpdate`.
+        DashboardUpdate(super::DashboardToolReply) = "dashboardUpdate",
+        /// `dashboardRequestAccess`.
+        DashboardRequestAccess(super::DashboardToolReply) = "dashboardRequestAccess",
     }
 }
 
