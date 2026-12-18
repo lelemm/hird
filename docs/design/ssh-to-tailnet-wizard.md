@@ -1,6 +1,7 @@
 # Move to Tailscale: a wizard from SSH to the tailnet transport
 
-- **Status:** Proposal (design only, nothing built). Builds on
+- **Status:** Proposal (design only, nothing built). The owner answered every open question on
+  2026-12-18 (see the end). Builds on
   [tailnet-transport](../decisions/tailnet-transport.md) and
   [tailnet-hub-secret](../decisions/tailnet-hub-secret.md), and on what #164 and #171 built
   (`crates/hird-hub/src/core/tailnet_targets.rs`, `daemon/src/tailnet/`, the window's
@@ -70,11 +71,12 @@ The gaps that matter for a wizard:
 
 ## Who sees it, and where it starts
 
-**Who.** Any window or phone attached to a hub whose `hub/hello` says `tailnetMigrate` (new) and
-that knows its own tailnet node. A client attached over Tailscale may run it too: every step
-works over connections the hub already has, and no password is needed except for **Back to SSH**
-after the key was removed, which uses the same once-only sign-in as SSH Setup (the phone gives a
-key file as a path on the hub's computer, as now).
+**Who.** The desktop window, attached to a hub whose `hub/hello` says `tailnetMigrate` (new) and
+that knows its own tailnet node. That includes a window attached over Tailscale to a hub on
+another computer: every step works over connections the hub already has. No password is needed
+except for **Back to SSH** after the key was removed, which uses the same once-only sign-in as SSH
+Setup. **The phone only follows a run** (owner, 2026-12-18): it shows progress and results, and
+starts nothing (see *Android*).
 
 **Entry points.**
 
@@ -84,7 +86,7 @@ key file as a path on the hub's computer, as now).
 2. **A card at the top of Settings → Targets**, once, when the hub has `tailnetMigrate` and at
    least one SSH target that the last check found *Ready*: *3 SSH targets can use Tailscale
    instead. HIRD then reaches them without SSH keys.* **Move to Tailscale…** · **Not now**.
-   **Not now** hides it for this hub (`ui_state`, so the phone and the window agree). It comes
+   **Not now** hides it for this hub (`ui_state`, so every window agrees). The card is desktop only. It comes
    back only when a new SSH target is added. The check behind the card is the same read-only
    probe, run quietly when the page opens, never more than once an hour.
 3. **Use Tailscale…** on an SSH row stays, and opens the wizard with that target alone ticked.
@@ -627,47 +629,46 @@ only then does any SSH session start.
 **Forget SSH route** on the same row drops `previousSsh` when the user no longer wants the way
 back. It is never dropped by HIRD on its own.
 
-## Android
+## Android: follows the run, starts nothing (owner, 2026-12-18)
 
-The view controller runs the whole wizard; Android only draws it, as for every other flow.
+The wizard runs on the desktop. The phone shows a run's progress and its results, read from the
+hub (`hub/tailnet/migration/get` and the `hub/tailnet/migration` notifications). It has no
+Check, Choose or Review pages and sends no `hub/tailnet/*` request for the wizard. The view
+controller exposes the run read-only to Android.
 
-- The same five steps as full-screen pages under **Settings → Targets**, with a back arrow at
-  the top left (an arrow, not a chevron) and the step line *Step 2 of 5 · Choose*.
-- Machines are cards; each target in a card is a row with a switch in place of a checkbox, and
-  its state and fix under it. Commands have **Copy**.
-- The Review page's key option and turn counts are the same.
-- Progress shows as a list; leaving the page or the app does not stop the run (it is the hub's).
-  When the run ends while the app is in the background, it posts one notification: *Move to
-  Tailscale finished: 2 moved, 1 stayed on SSH.*
-- **Back to SSH** after the key was removed signs in with a password, or a key file given as a
-  path on the hub's computer, with the existing explanation.
+- **No entry points on the phone.** No **Move to Tailscale…**, no card, and no **Use
+  Tailscale…** on rows. Settings → Targets on the phone says, under the SSH section, *Move SSH
+  targets to Tailscale from HIRD on your computer.* only when the hub has `tailnetMigrate` and
+  an SSH target.
+- **While a run is under way**, a card at the top of Settings → Targets shows it: *Moving to
+  Tailscale · 2 of 5*, and the target under way with its step text. Tapping it opens one
+  read-only page with every target's state, as on the desktop's Move page, without **Stop after
+  this one**.
+- **When it ends**, the page shows the Done list (Moved, Not connected yet, Stayed on SSH, Not
+  known, Not started), each with its reason. Actions that change something (**Back to SSH**,
+  **Check**, **Move the rest**, **Remove key**) are not offered. The page says *Open HIRD on
+  your computer to go back to SSH or move the rest.* If the app is in the background when the
+  run ends, it posts one notification: *Move to Tailscale finished: 2 moved, 1 stayed on SSH.*
+- **Rows afterwards** show the moved targets under Tailscale with their warnings, as for any
+  tailnet target. **Back to SSH** and **Forget SSH route** are desktop only.
 
 ```
 +-------------------------------+
 | <-  Move to Tailscale         |
-|     Step 2 of 5 · Choose      |
+|     Started on your computer  |
 |                               |
-|  gaming-pc · Windows          |
-|  +-------------------------+  |
-|  | gaming-pc (leandro) [on]|  |
-|  | Ready                   |  |
-|  | Ubuntu on gaming-pc [on]|  |
-|  | Through gaming-pc       |  |
-|  +-------------------------+  |
+|  gaming-pc                    |
+|    Moved · HIRD's key removed |
+|  Ubuntu on gaming-pc          |
+|    Moved                      |
+|  devbox                       |
+|    Checking it answers over   |
+|    Tailscale...               |
+|  buildsrv                     |
+|    Not started                |
 |                               |
-|  buildsrv · Linux             |
-|  +-------------------------+  |
-|  | buildsrv (ci)      [off]|  |
-|  | Needs a fix             |  |
-|  | Without linger, HIRD's  |  |
-|  | service stops when the  |  |
-|  | SSH session ends.       |  |
-|  | sudo loginctl enable-   |  |
-|  | linger ci        [Copy] |  |
-|  |            [Check again]|  |
-|  +-------------------------+  |
-|                               |
-|       [ Next: 2 targets ]     |
+|  Open HIRD on your computer   |
+|  to change anything here.     |
 +-------------------------------+
 ```
 
@@ -717,7 +718,7 @@ docs.
 | 10 | **Send hold during the switch** (queue state-changing sends to that target for the switch window), as Update now does, and the running-turn count per target for Review. | hub | S |
 | 11 | **Wizard in the view controller** (`hird-core`/`hird-app`): state machine over plan, migrate and migration notifications; never blocks the UI thread, all calls async, repaint only on notifications. | `crates/hird-core` | L |
 | 12 | **egui pages** (five steps, the card, Back to SSH, Remove key on rows). | egui renderer | M |
-| 13 | **Android pages** and the end-of-run notification. | `android/` | M |
+| 13 | **Android: the read-only run page**, the run card and the end-of-run notification (the phone only follows, owner 2026-12-18). | `android/` | S–M |
 | 14 | **`hub/hello` flag `tailnetMigrate`** so older hubs keep only **Use Tailscale…**; the card's dismissal in `ui_state`. | protocol, hub | S |
 | 15 | **Docs:** decision file, 07-ui (Settings → Targets), 03-protocol (methods above), 02-architecture (*Getting a machine onto Tailscale*), threat model (`tailnet/probe`, `sshKey/remove`, `migration.json`), 14-android. | docs | S |
 
@@ -730,45 +731,49 @@ holds throughout: every probe, enrolment and key removal goes over the target's 
 connection, and the only SSH session left (Setup on **Back to SSH** after the key was removed)
 runs while no connection to that target exists.
 
-## Open questions for the owner
+## Questions, answered by the owner (2026-12-18)
+
+Every question below is decided. Each answer follows the proposal's recommendation, except 9 (the phone only follows) and 14
+(the reverse bridge is in the first version).
 
 1. **Remove HIRD's SSH key by default?**
-   *Recommended:* yes, ticked on Review, and only after the target answers over Tailscale, over
+   *Decided (owner, 2026-12-18):* yes, ticked on Review, and only after the target answers over Tailscale, over
    the tailnet connection. **Back to SSH** then needs one sign-in.
 2. **Wait for running turns to finish before moving a machine?**
-   *Recommended:* no. The switch is safe mid-turn (turns run on in `hirdd`, everything is
+   *Decided (owner, 2026-12-18):* no. The switch is safe mid-turn (turns run on in `hirdd`, everything is
    journaled and replayed), idle machines go first, and *Wait until a machine has no running
    turns* is offered unticked.
 3. **Sequential or parallel?**
-   *Recommended:* sequential, one machine at a time, pausing to ask after a failure on the first
+   *Decided (owner, 2026-12-18):* sequential, one machine at a time, pausing to ask after a failure on the first
    machine and carrying on past later failures.
 4. **Where is the nudge?**
-   *Recommended:* only a dismissible card in Settings → Targets plus the header button and the
+   *Decided (owner, 2026-12-18):* only a dismissible card in Settings → Targets plus the header button and the
    per-row **Use Tailscale…**. No app-wide banner and no dialog after an update.
 5. **Linger off on Linux: block or warn?**
-   *Recommended:* *Needs a fix*, not ticked by default, with the command and **Check again**;
+   *Decided (owner, 2026-12-18):* *Needs a fix*, not ticked by default, with the command and **Check again**;
    ticking it anyway asks once. On a headless server the listener would die with the SSH session.
 6. **Keep the old SSH route for Back to SSH, and for how long?**
-   *Recommended:* keep it (`previousSsh`) until the user presses **Forget SSH route**; it holds
+   *Decided (owner, 2026-12-18):* keep it (`previousSsh`) until the user presses **Forget SSH route**; it holds
    no secret, only host, user and port.
 7. **Replace the per-row Use Tailscale… with the wizard?**
-   *Recommended:* keep the button and have it open the wizard with that one target, so there is
+   *Decided (owner, 2026-12-18):* keep the button and have it open the wizard with that one target, so there is
    one flow and one wording.
 8. **Remove HIRD's key over the tailnet connection (new `sshKey/remove`), or keep the short
    Revoke session before connecting?**
-   *Recommended:* over the tailnet connection. It allows removing the key only after the move is
+   *Decided (owner, 2026-12-18):* over the tailnet connection. It allows removing the key only after the move is
    proven, without a second connection to the target. It adds a remote command, which the threat
    model has to cover.
 9. **Can the phone run the wizard, or only watch it?**
-   *Recommended:* run it. Nothing in it needs a file on the phone, and the run belongs to the hub.
+   *Decided (owner, 2026-12-18):* the phone **only follows**. The wizard is started and driven
+   on the desktop; Android shows progress and results and changes nothing (*Android*, above).
 10. **macOS targets before the macOS listener is verified?**
-    *Recommended:* allow, with *Not checked on macOS yet* on the row, until the open item of
+    *Decided (owner, 2026-12-18):* allow, with *Not checked on macOS yet* on the row, until the open item of
     tailnet-transport is verified on a Mac; then drop the note.
 11. **Should the wizard ever run `tailscale up` or `loginctl enable-linger` for the user?**
-    *Recommended:* no. It shows the command with **Copy** and **Check again**, as today. HIRD
+    *Decided (owner, 2026-12-18):* no. It shows the command with **Copy** and **Check again**, as today. HIRD
     does not install or configure Tailscale.
 12. **A distro whose PC is not a HIRD target: how does the Windows side get set up?**
-    *Recommended:* the row says *Add ‹PC› first*, through Add machine… (OpenSSH on Windows) or,
+    *Decided (owner, 2026-12-18):* the row says *Add ‹PC› first*, through Add machine… (OpenSSH on Windows) or,
     once it is built, the join from the machine. A later option is to install the Windows side
     through WSL interop over the distro's live connection, with the user's consent, as the
     tailnet-transport join already foresees. It is not part of the first version.
