@@ -1028,8 +1028,9 @@ api
   under the project heading. It carries the connection state (offline, older daemon, Retry)
   and that registration's own items: thread discovery (P428), **Defaults…** (P628),
   **Show older**, **Change folder…** and **New Thread** on that machine.
-- **Every thread row and every worker row names its machine** on line 2, after the harness
-  logo, so where it runs is always visible.
+- **A thread row or worker row names its machine** on line 2, after the harness logo and a
+  monitor glyph, unless a heading above it (a machine heading or sub-heading) already names it:
+  where it runs is always visible, and never said twice (owner, 2026-12-18).
 - **Offline (P621):** a project moves under **Offline** only when every machine it is on is
   disconnected; otherwise only that machine's sub-heading says so.
 - A project's sections stay together, ordered by the project's latest activity; under it,

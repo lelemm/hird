@@ -357,6 +357,9 @@ pub struct Header {
     pub target: Option<TargetId>,
     /// A registration of the project, whose icon the header draws.
     pub icon: Option<String>,
+    /// The section's machine is named by a heading (grouping by machine), so its rows do not
+    /// repeat it.
+    pub machine_named: bool,
 }
 
 /// A section of the list.
@@ -1072,6 +1075,7 @@ fn group_parts(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping
     let name = state.target_name(&key.target);
     if g.machine {
         (header.connection, header.older_daemon, header.retry) = connection(state, &key.target);
+        header.machine_named = true;
     }
     if left.is_empty() {
         header.left = name;

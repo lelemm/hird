@@ -54,7 +54,8 @@ every machine, and an agent may have HIRD clone the project onto a machine that 
   items: thread discovery (P428), defaults (P628), Show older, Change folder, New Thread on
   that machine.
 - **Every thread row and every worker row names its machine** on line 2, so where it runs is
-  always visible.
+  always visible — unless a heading above it already names the machine; then the row does not
+  repeat it (owner, 2026-12-18).
 - **Offline (P621):** a project moves under **Offline** only when every machine it is on is
   disconnected; otherwise only that machine's sub-heading shows it.
 - **Moving a thread** into a project lands in the registration on the thread's own machine;
