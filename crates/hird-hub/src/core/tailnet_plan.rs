@@ -181,6 +181,11 @@ fn own_node<'a>(row: &mut Row, name: &str, p: &TailnetProbeResult, own: &'a OwnN
                     }
                     Some(n)
                 }
+                None if !login.is_empty() && same_login(&login, &own.login) => {
+                    // Signed in to the hub's own login, but not in the hub's list yet.
+                    row.needs(fix_act(format!("The hub does not see {name} on the tailnet yet."), HubTailnetPlanAction::CheckAgain));
+                    None
+                }
                 _ => {
                     let other = if login.is_empty() { "another login".to_owned() } else { login };
                     row.cannot(fix(format!(
@@ -203,9 +208,17 @@ fn own_node<'a>(row: &mut Row, name: &str, p: &TailnetProbeResult, own: &'a OwnN
 fn host_checks(row: &mut Row, name: &str, p: &TailnetProbeResult, own: &OwnNodes, hub: &TailnetHub) -> Option<String> {
     let node = own_node(row, name, p, own).map(|n| n.node.clone());
     match &p.service.kind {
-        TailnetProbeServiceKind::NoManager => {
-            row.cannot(fix(format!("Cannot move: {name} has no systemd user manager.")));
-        }
+        TailnetProbeServiceKind::NoManager => match &p.wsl {
+            // A distro runs systemd once `wsl.conf` asks for it: a fix, not a dead end.
+            Some(w) => row.needs(fix_act(
+                format!(
+                    "{name} has no systemd user manager. Turn systemd on in {distro}: add systemd=true under [boot] in /etc/wsl.conf, then restart WSL (wsl --shutdown).",
+                    distro = if w.distro.is_empty() { "the distro" } else { w.distro.as_str() }
+                ),
+                HubTailnetPlanAction::CheckAgain,
+            )),
+            None => row.cannot(fix(format!("Cannot move: {name} has no systemd user manager."))),
+        },
         TailnetProbeServiceKind::Systemd => match p.service.linger {
             Some(TailnetProbeLinger::On) => {}
             _ => row.needs(fix_cmd(
@@ -382,12 +395,36 @@ fn pc_machine(
             .filter(|(d, _)| seen.insert(d.clone()))
             .collect()
     };
+    // A side of this PC that already serves this hub stays its one node (never two nodes per
+    // machine), whether it is online now or not. An existing tailnet target is of this PC when
+    // its node is a distro's own node a probe named, or the hub's own peer of the PC's name.
+    let served: Option<(HubTailnetNodeSide, String)> = existing.iter().find_map(|e| {
+        if let Some(t) = distros.iter().find(|t| probed(t).and_then(|p| p.tailscale.node.as_deref()) == Some(e.node.as_str())) {
+            return Some((HubTailnetNodeSide::Distro { distro: distro_name(t) }, e.node.clone()));
+        }
+        let n = own.get(&e.node).filter(|n| n.name.eq_ignore_ascii_case(pc))?;
+        match n.os.as_str() {
+            "windows" => Some((HubTailnetNodeSide::Windows, e.node.clone())),
+            "linux" => Some((HubTailnetNodeSide::Distro { distro: n.name.clone() }, e.node.clone())),
+            _ => None,
+        }
+    });
+    let win_node: Option<&OwnNode> = match &served {
+        Some((HubTailnetNodeSide::Windows, node)) => own.get(node),
+        Some(_) => None,
+        None => win_node,
+    };
+    let distro_nodes: Vec<(String, &OwnNode)> = match &served {
+        Some((HubTailnetNodeSide::Distro { distro }, node)) => own.get(node).map(|n| (distro.clone(), n)).into_iter().collect(),
+        Some(_) => Vec::new(),
+        None => distro_nodes,
+    };
     let mut sides = Vec::new();
-    if win_node.is_some() && !distro_nodes.is_empty() {
+    if served.is_none() && win_node.is_some() && !distro_nodes.is_empty() {
         sides.push(HubTailnetNodeSide::Windows);
         sides.extend(distro_nodes.iter().map(|(d, _)| HubTailnetNodeSide::Distro { distro: d.clone() }));
     }
-    let chosen = choices.iter().find(|c| c.machine == key).map(|c| c.side.clone());
+    let chosen = if served.is_some() { None } else { choices.iter().find(|c| c.machine == key).map(|c| c.side.clone()) };
     let side = match (&chosen, win_node, distro_nodes.first()) {
         (Some(HubTailnetNodeSide::Distro { distro }), _, _) if distro_nodes.iter().any(|(d, _)| d == distro) => Some(HubTailnetNodeSide::Distro { distro: distro.clone() }),
         (_, Some(_), _) => Some(HubTailnetNodeSide::Windows),
@@ -480,8 +517,14 @@ fn pc_machine(
                 let mut refs: Vec<&mut Row> = own_rows.iter_mut().collect();
                 one_user_per_machine(&mut refs, distro, node.as_deref(), existing);
             }
-            let best = own_rows.iter().min_by_key(|r| rank(&r.row.state)).map(|r| r.row.state.clone());
-            let interop = distros.iter().filter(|t| distro_name(t) == *distro).filter_map(|t| probed(t)).any(|p| p.wsl.as_ref().is_some_and(|w| w.interop));
+            // A distro that already serves this hub is as good as Ready for Windows behind it.
+            let best = if served.is_some() {
+                Some(HubTailnetPlanState::Ready)
+            } else {
+                own_rows.iter().min_by_key(|r| rank(&r.row.state)).map(|r| r.row.state.clone())
+            };
+            let probes: Vec<&TailnetProbeResult> = distros.iter().filter(|t| distro_name(t) == *distro).filter_map(|t| probed(t)).collect();
+            let interop = probes.is_empty() || probes.iter().any(|p| p.wsl.as_ref().is_some_and(|w| w.interop));
             let mut win_rows: Vec<Row> = Vec::new();
             for t in &windows {
                 let mut r = Row::new(t, HubTailnetPlanKind::WindowsThroughDistro);
@@ -518,7 +561,11 @@ pub(crate) fn decide(targets: &[PlanTarget], own: &OwnNodes, hub: &TailnetHub, e
     let mut out: Vec<HubTailnetPlanMachine> = groups
         .into_iter()
         .map(|(key, (name, ts))| {
-            let has_distro = ts.iter().any(|t| probed(t).is_some_and(|p| p.wsl.is_some()));
+            // A PC whose distro already serves this hub on its own node is judged as a PC even
+            // when only Windows is still on SSH: Windows then goes behind that node.
+            let distro_serves = key.starts_with("pc:")
+                && existing.iter().any(|e| own.get(&e.node).is_some_and(|n| n.os == "linux" && n.name.eq_ignore_ascii_case(&name)));
+            let has_distro = distro_serves || ts.iter().any(|t| probed(t).is_some_and(|p| p.wsl.is_some()));
             let os = ts.iter().find_map(|t| probed(t).filter(|p| p.wsl.is_none()).map(|p| p.os.clone())).or_else(|| has_distro.then(|| "windows".to_owned()));
             let (rows, node, side, sides) = if has_distro {
                 pc_machine(&key, &ts, &name, own, hub, existing, choices)
@@ -1020,4 +1067,56 @@ mod tests {
         assert_eq!(m[0].side, Some(HubTailnetNodeSide::Windows));
         assert_eq!(m[0].node.as_deref(), Some("nPc"));
     }
+
+    #[test]
+    fn a_pc_whose_windows_already_serves_the_hub_keeps_windows_as_its_node_even_offline() {
+        // Windows moved (node nPc, offline now); Ubuntu is still on SSH with its own node.
+        let own = own(vec![node("nPc", "gaming-pc", "windows", false), node("nUbu", "ubuntu-node", "linux", true)]);
+        let existing = [Existing { name: "gaming-pc".into(), node: "nPc".into(), behind: false }];
+        let t = [target("ubuntu", "u", checked(distro(running("nUbu", LOGIN), "Ubuntu", "gaming-pc")))];
+        let m = decide(&t, &own, &hub(), &existing, &[]);
+        assert_eq!(m[0].side, Some(HubTailnetNodeSide::Windows));
+        assert_eq!(m[0].node.as_deref(), Some("nPc"));
+        assert!(m[0].sides.is_empty(), "no second node is offered");
+        let u = row(&m, "ubuntu");
+        assert_eq!((u.kind.clone(), u.state.clone()), (HubTailnetPlanKind::DistroThroughPc, HubTailnetPlanState::Through));
+        // A choice of the distro is ignored: the PC already has its node.
+        let choice = [HubTailnetNodeChoice { machine: "pc:gaming-pc".into(), side: HubTailnetNodeSide::Distro { distro: "Ubuntu".into() } }];
+        assert_eq!(decide(&t, &own, &hub(), &existing, &choice)[0].side, Some(HubTailnetNodeSide::Windows));
+    }
+
+    #[test]
+    fn a_pc_whose_distro_already_serves_the_hub_puts_windows_behind_it() {
+        // Ubuntu moved on its own node (HostName gaming-pc, as WSL names it); Windows is still on
+        // SSH and signed in too: it must not become a second node.
+        let own = own(vec![node("nPc", "gaming-pc", "windows", true), node("nUbu", "gaming-pc", "linux", true)]);
+        let existing = [Existing { name: "ubuntu".into(), node: "nUbu".into(), behind: false }];
+        let t = [target("gaming-pc", "gaming-pc", checked(windows(running("nPc", LOGIN), "gaming-pc")))];
+        let m = decide(&t, &own, &hub(), &existing, &[]);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].node.as_deref(), Some("nUbu"));
+        let w = row(&m, "gaming-pc");
+        assert_eq!((w.kind.clone(), w.state.clone()), (HubTailnetPlanKind::WindowsThroughDistro, HubTailnetPlanState::Through), "{w:?}");
+        assert_eq!(row(&plan(&t, &own), "gaming-pc").state, HubTailnetPlanState::Ready, "without the moved distro, Windows is its own node");
+    }
+
+    #[test]
+    fn the_same_login_not_yet_in_the_hubs_list_needs_check_again() {
+        let own = own(vec![]);
+        let r = plan(&[target("new", "new", checked(linux(running("nNew", LOGIN), "a")))], &own).remove(0).rows.remove(0);
+        assert_eq!(r.state, HubTailnetPlanState::NeedsFix);
+        assert_eq!(r.fixes[0].text, "The hub does not see new on the tailnet yet.");
+        assert_eq!(r.fixes[0].action, Some(HubTailnetPlanAction::CheckAgain));
+    }
+
+    #[test]
+    fn a_distro_node_without_systemd_needs_a_fix_in_wsl_conf() {
+        let own = own(vec![node("nUbu", "ubuntu-node", "linux", true)]);
+        let mut d = distro(running("nUbu", LOGIN), "Ubuntu", "gaming-pc");
+        d.service = TailnetProbeService { kind: TailnetProbeServiceKind::NoManager, linger: None, detail: None };
+        let r = row(&plan(&[target("ubuntu", "u", checked(d))], &own), "ubuntu").clone();
+        assert_eq!(r.state, HubTailnetPlanState::NeedsFix);
+        assert!(r.fixes.iter().any(|f| f.text.contains("systemd=true") && f.text.contains("/etc/wsl.conf")), "{r:?}");
+    }
+
 }

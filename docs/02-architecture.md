@@ -889,7 +889,12 @@ connection is reported as unknown, never sent again.
   2. on a PC with WSL distros, picks the **one node** that serves this hub: only a side signed in
      to the hub's login, untagged, that the hub sees online counts. Windows alone or a distro
      alone is the node; both: Windows, unless the window chose the distro (`choices`); neither:
-     every target of the PC *Cannot move*;
+     every target of the PC *Cannot move*. A side that **already serves this hub** stays the
+     node, online or not, and no other is offered: an existing tailnet target belongs to the PC
+     when its node is a distro's own node a probe named, or the hub's own peer whose HostName is
+     the PC's name (Windows, or a distro node, which WSL names after the PC). A side renamed on
+     Tailscale away from the PC's name is not recognised (known limit; the hub records no PC on
+     a tailnet target);
   3. judges every row: Tailscale missing, stopped or signed out, the hub not seeing the peer,
      linger off, port 47381 held → *Needs a fix* with the command (HIRD runs none); another
      login, a tagged node, no systemd user manager → *Cannot move*; not connected → *Offline*;

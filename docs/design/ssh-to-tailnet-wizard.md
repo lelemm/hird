@@ -6,7 +6,9 @@
   (items 2 and 14 without the card), including the node-per-machine decision of
   *Tailscale on Windows and in the distro* (the choice is `choices` on the plan). Not built yet:
   the move (`hub/tailnet/migrate`), the run record, Back to SSH, the reroute of distros, the
-  reverse bridge, and every window and phone page. Builds on
+  reverse bridge, and every window and phone page. Known limit of the plan: a PC side that already serves this hub is
+  recognised by its node (a distro's probe) or by its Tailscale HostName being the PC's name; one
+  renamed on Tailscale is not, since the hub records no PC on a tailnet target. Builds on
   [tailnet-transport](../decisions/tailnet-transport.md) and
   [tailnet-hub-secret](../decisions/tailnet-hub-secret.md), and on what #164 and #171 built
   (`crates/hird-hub/src/core/tailnet_targets.rs`, `daemon/src/tailnet/`, the window's
