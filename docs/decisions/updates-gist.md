@@ -11,18 +11,26 @@ turn, and what it needs from the user. The top bar has **Close**, **Previous** (
 **N left**; the bottom bar has **Keep unread** (moves on) and **Mark as read** (clears that
 thread's unread mark and moves on; **Next** when the thread is only waiting). The queue is
 every unread thread plus every thread with a pending request, waiting ones first, then the most
-recent.
+recent — except a worker's thread, which is listed only while it waits for the user.
 
 **The gist is written by the agent itself** (the owner's choice over a deterministic or
 side-model summary). It follows the five W's — **WHAT** (required), **WHY**, **WHO**, **WHEN**,
 **WHERE** — each given only when it means something for the turn, plus `questions` the agent
 asked in plain text. It reaches HIRD two ways:
 
-- the mesh tool **`post_update`**, which the server instructions ask every agent to call once
-  before it ends each turn, including when it stops to ask the user something;
+- the mesh tool **`post_update`**, which the server instructions ask every agent **with no
+  parent** to call once before it ends each turn, including when it stops to ask the user
+  something;
 - an optional **`gist`** argument of HIRD's own `ask_user_questions` (same shape), so a turn
   that ends in a question tool posts its gist with it. Claude Code's native `AskUserQuestion`
   has a fixed schema, so a Claude agent posts with `post_update` before asking.
+
+**Only agents with no parent post (owner, 2026-12-17).** A worker never posts: it reports to its
+parent, and the agent at the top of the task posts **one consolidated gist** when the work it
+delegated is done — the outcome for the user, without what each worker did. `hirdd` refuses a
+worker's `post_update` (by its `spawnedBy`) and drops the `gist` of a worker's
+`ask_user_questions` (the question itself still reaches the user). Updates lists no card for a
+worker, except while it waits for the user.
 
 `hirdd` validates the gist (byte limits, no unknown fields), stamps `at`, keeps it on the
 thread record and projects it as `ThreadSummary.gist`; a new turn clears it, so a card never

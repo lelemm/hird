@@ -181,7 +181,8 @@ of their own (an approval with a plain allow and deny is answered in place with 
 says so and shows the thread's preview. The top bar has **Close**, **Previous** and **N left**;
 the bottom bar **Keep unread** (moves on) and **Mark as read** (clears that thread's unread mark,
 then moves on; **Next** for a thread that is only waiting). The queue holds every unread thread
-and every thread with a pending request — waiting ones first, then the most recent — and keeps
+and every thread with a pending request — waiting ones first, then the most recent; a worker's
+thread only while it waits for the user, since its parent posts one consolidated gist — and keeps
 the cards it has shown, so Previous finds a card read elsewhere meanwhile. When it runs out:
 *You're all caught up*. While Updates is open the hubs not shown leave the background mode
 (P619) so their marks and gists stay current. The gist comes from the agent

@@ -3069,12 +3069,14 @@ fn shell_mark_all_read_never_overlaps_the_overflow_in_a_narrow_sidebar() {
 fn shell_updates_walks_unread_threads_one_card_at_a_time() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);
-    let users = threads::users();
+    let orch = threads::orchestrator();
     let notes = threads::notes();
+    // The window shows the orchestrator at first, and a shown thread is never unread.
+    app.open(&threads::fix(), None);
     for key in hird_core::sidebar::all_unseen_keys(&app.client.state) {
         app.client.state.view.entry(key).or_default().unseen = false;
     }
-    for key in [&users, &notes] {
+    for key in [&orch, &notes] {
         app.client.state.view.entry(key.clone()).or_default().unseen = true;
     }
     settle(&ctx, &mut app);
@@ -3091,12 +3093,12 @@ fn shell_updates_walks_unread_threads_one_card_at_a_time() {
         settle(&ctx, &mut app);
     }
     assert_eq!(current(&app), Some(notes.clone()), "notes has a card");
-    assert!(kept.contains(&users), "users came before it (more recent)");
-    assert!(app.client.state.is_unseen(&users), "Keep unread leaves it unread");
+    assert!(kept.contains(&orch), "the orchestrator came before it (more recent)");
+    assert!(app.client.state.is_unseen(&orch), "Keep unread leaves it unread");
     click(&ctx, &mut app, hit(&ctx, "dialog.updates.action.next").center(), PointerButton::Primary);
     settle(&ctx, &mut app);
     assert!(!app.client.state.is_unseen(&notes), "Mark as read clears that thread");
-    assert!(app.client.state.is_unseen(&users), "and only that one");
+    assert!(app.client.state.is_unseen(&orch), "and only that one");
     // Previous steps back to the card just read.
     click(&ctx, &mut app, hit(&ctx, "dialog.updates.action.previous").center(), PointerButton::Primary);
     settle(&ctx, &mut app);

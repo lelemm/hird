@@ -81,7 +81,7 @@ import { NO_TIME_LIMIT, SPAWN_RESULT, TURN_REPORT, type MessageRecord, type Root
 import { TransactionalMeshStore, type MeshEdit, type ReadOnly } from "./transaction-store.js";
 import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
 import type { BrowserAsk } from "../browser/service.js";
-import { GistError, parseGist, POST_UPDATE } from "./gist.js";
+import { GistError, parseGist, POST_UPDATE, WORKER_GIST_REFUSED } from "./gist.js";
 import { answersByQuestion, ASK_USER_QUESTIONS, parseQuestions } from "./user-questions.js";
 import { ProjectIconExports } from "./project-icons.js";
 import { identityBlock, type IdentityParent, PROJECT_ICON_FEATURE_QUERY, AGENT_CALL_FEATURE_QUERY, TOOLS, MESH_HARNESS_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
@@ -1184,7 +1184,8 @@ export class Mesh implements CoreMeshHooks {
           const id = call.question?.id ?? `mq-${randomUUID()}`;
           if (!/^mq-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) throw new ToolError("Invalid question call identity.");
           const body = resume ? null : parseQuestions(a.questions);
-          if (!resume && a.gist !== undefined) await this.postGist(rt, a.gist);
+          // A worker's gist is dropped, not refused: its question still reaches the user.
+          if (!resume && a.gist !== undefined && !this.parentOf(rt)) await this.postGist(rt, a.gist);
           const result = await this.core.askMeshQuestion(rt, id, body, call.signal);
           if (!result || call.signal?.aborted) return { text: "cancelled", isError: true };
           const recorded = rt.requests.get(id)!.meshQuestion!.body;
@@ -1463,6 +1464,8 @@ export class Mesh implements CoreMeshHooks {
   /** Keeps the agent's gist of this turn on the record, for the Updates screen (updates-gist). */
   private async postGist(rt: ThreadRuntime, value: unknown): Promise<void> {
     if (rt.deleted) throw new ToolError("this thread no longer exists");
+    // Only an agent with no parent posts; its parent consolidates a worker's work.
+    if (this.parentOf(rt)) throw new ToolError(WORKER_GIST_REFUSED);
     let gist;
     try { gist = parseGist(value, nowIso()); } catch (e) {
       if (e instanceof GistError) throw new ToolError(e.message);

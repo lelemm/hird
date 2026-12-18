@@ -3,8 +3,15 @@ import type { ThreadGist } from "../protocol/generated/types.js";
 
 export const POST_UPDATE = "post_update";
 
-/** What an agent is told about the gist; shared by the MCP server and the tool. */
-export const UPDATE_INSTRUCTIONS = "Before you end each turn, including when you stop to ask the user something, call the `hird` tool `post_update` with a short gist of the turn for the user's Updates screen: `what` you did or need, and `why`, `who`, `when` and `where` only when they mean something for this turn. List in `questions` anything you asked the user in plain text. When you ask through `ask_user_questions`, you may give the same gist there instead.";
+/**
+ * What an agent is told about the gist; shared by the MCP server and the tool. Only an agent
+ * with no parent posts: a worker reports to its parent, which posts one consolidated gist for
+ * the whole task (the owner, 2026-12-17), so Updates holds no card per worker.
+ */
+export const UPDATE_INSTRUCTIONS = "If no agent spawned you (`whoami` shows no parent), before you end each turn, including when you stop to ask the user something, call the `hird` tool `post_update` with a short gist of the turn for the user's Updates screen: `what` you did or need, and `why`, `who`, `when` and `where` only when they mean something for this turn. List in `questions` anything you asked the user in plain text. When you ask through `ask_user_questions`, you may give the same gist there instead. When you delegated work, post one consolidated gist when it is done, as the outcome for the user, without each worker's details. A worker never calls `post_update`: it reports to its parent.";
+
+/** Why a worker's `post_update` is refused. */
+export const WORKER_GIST_REFUSED = "Workers do not post to Updates: report to your parent, which posts one consolidated gist when the task is done.";
 
 const FIELD = { type: "string", maxLength: 400 } as const;
 const W_FIELDS = {
