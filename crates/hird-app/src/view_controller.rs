@@ -215,6 +215,9 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
     let mut agent_rows_visible = false;
     let mut next_pr_check = None;
     let mut selection_epoch = 0;
+    // Typing reuses the sidebar (sidebar-typing): see `SidebarKey`.
+    let mut typed = Typed::default();
+    let mut sidebar_key: Option<SidebarKey> = None;
     let mut markdown = markdown_view::MarkdownView::default();
     let mut preview_markdown = markdown_view::MarkdownView::default();
     let mut browser = browser::BrowserPipe::default();
@@ -231,6 +234,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
         if once || due {
             let frame_started = Instant::now();
             let by_command = std::mem::take(&mut once);
+            let typed_only = std::mem::take(&mut typed) == Typed::Only && !due;
             refresh_browser = true;
             let mut next = deadline.lock().expect("repaint deadline");
             if next.is_some_and(|at| at <= Instant::now()) {
@@ -397,9 +401,12 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                     app.client.observe_frame(frame_started.elapsed());
                 }
             } else if !unchanged {
-            let current = app.with_startup(|app| {
-                let mut current = view(
+            let key_now = SidebarKey::of(&app, selection_epoch);
+            let reuse_sidebar = typed_only && key_now.is_some() && key_now == sidebar_key && previous.contains_key("sidebar");
+            let mut current = app.with_startup(|app| {
+                let mut current = view_with(
                     app,
+                    !reuse_sidebar,
                     selected_settings_target.as_ref(),
                     insert.as_ref().map(|(_, v)| v),
                     selection_epoch,
@@ -414,6 +421,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                 }
                 current
             });
+            sidebar_key = key_now;
             app.save_startup(false);
             let mut changes: Map<String, Value> = current
                 .iter()
@@ -462,6 +470,9 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                     frame["commanderReply"] = reply;
                 }
                 write_frame(&mut stdout, &frame)?;
+                if reuse_sidebar && let Some(sidebar) = previous.remove("sidebar") {
+                    current.insert("sidebar".into(), sidebar);
+                }
                 previous = current;
                 app.client.observe_frame(frame_started.elapsed());
             }
@@ -514,6 +525,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
             Ok(Input::Command(frame)) => {
                 let command = string(&frame, "command");
                 let payload = &frame["payload"];
+                typed.saw(matches!(command, "composer.edit" | "composer.caret"));
                 let stale = app.startup_frame_pending() || app.startup_loading() || frame["startupStale"] == true;
                 if command == "sidebar.preview" {
                     if frame["startupStale"] == true && frame["startupRevision"].as_u64() == Some(app.startup_revision())
@@ -681,7 +693,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                     once = true;
                 }
             }
-            Ok(Input::Wake | Input::BrowserWake) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(Input::Wake | Input::BrowserWake) | Err(mpsc::RecvTimeoutError::Timeout) => typed.saw(false),
             Ok(Input::Quit) => {
                 app.close_thread_views();
                 return Ok(());
@@ -899,6 +911,44 @@ fn shell_view(app: &HirdApp, attention: &AttentionMap, palette_ctx: Option<&egui
     shell
 }
 
+/// What the sidebar view was built from, for a pass that only typing asked for
+/// (sidebar-typing): typing changes a draft through `mutate_non_sidebar`, so the state's
+/// sidebar revision stays; ages are shown to the minute. Any other command, a hub event
+/// (a wake), or a timer builds the sidebar again. `None` while the startup mirror is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SidebarKey {
+    revision: (u64, u64),
+    minute: i64,
+    selection_epoch: u64,
+}
+
+impl SidebarKey {
+    fn of(app: &HirdApp, selection_epoch: u64) -> Option<Self> {
+        if app.startup_frame_pending() || app.startup_loading() || app.startup_stale() {
+            return None;
+        }
+        Some(Self { revision: app.client.state.sidebar_revision(), minute: app.now().div_euclid(60), selection_epoch })
+    }
+}
+
+/// The inputs since the last pass: none, only typing in a composer, or anything else.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Typed {
+    #[default]
+    None,
+    Only,
+    Other,
+}
+
+impl Typed {
+    fn saw(&mut self, typing: bool) {
+        *self = match (*self, typing) {
+            (Typed::Other, _) | (_, false) => Typed::Other,
+            _ => Typed::Only,
+        };
+    }
+}
+
 fn view(
     app: &HirdApp,
     settings_target: Option<&hird_protocol::TargetId>,
@@ -908,9 +958,24 @@ fn view(
     preview_markdown: &mut markdown_view::MarkdownView,
     agent_ages_ctx: Option<&egui::Context>,
 ) -> Map<String, Value> {
+    view_with(app, true, settings_target, insert, selection_epoch, markdown, preview_markdown, agent_ages_ctx)
+}
+
+/// [`view`], leaving out `sidebar` when `build_sidebar` is false (the last one still holds).
+#[allow(clippy::too_many_arguments)]
+fn view_with(
+    app: &HirdApp,
+    build_sidebar: bool,
+    settings_target: Option<&hird_protocol::TargetId>,
+    insert: Option<&Value>,
+    selection_epoch: u64,
+    markdown: &mut markdown_view::MarkdownView,
+    preview_markdown: &mut markdown_view::MarkdownView,
+    agent_ages_ctx: Option<&egui::Context>,
+) -> Map<String, Value> {
     let attention = crate::sidebar_cache::attention(app);
     let shell = shell_view(app, &attention, None);
-    Map::from_iter([
+    let mut views = Map::from_iter([
         ("shell".into(), shell),
         ("paneSizing".into(), json!({
             "sidebarCollapsed": app.ui.sidebar.collapsed,
@@ -926,10 +991,6 @@ fn view(
         ("captionLayout".into(), json!(app.ui.layout_size.map(|size| hird_core::shell_layout::caption(
             size.x, true, app.updater.caption().is_some(), !app.ui.settings && selected_thread(app).is_some(),
         )))),
-        (
-            "sidebar".into(),
-            sidebar_view::view(app, &attention, selection_epoch),
-        ),
         ("shortcuts".into(), json!(navigation::shortcuts(app))),
         ("transcript".into(), transcript::view(app, &attention, markdown)),
         ("transcriptPreview".into(), transcript::preview(app, &attention, preview_markdown)),
@@ -937,7 +998,11 @@ fn view(
         ("agents".into(), agents::view(app, &attention, agent_ages_ctx)),
         ("threadUpdates".into(), thread_updates::view(app, &attention)),
         ("settings".into(), settings::view(app, settings_target)),
-    ])
+    ]);
+    if build_sidebar {
+        views.insert("sidebar".into(), sidebar_view::view(app, &attention, selection_epoch));
+    }
+    views
 }
 
 /// The threads the user asked about that finished (`shell.finished`, P629), newest last: each
@@ -1723,4 +1788,60 @@ fn shell_view_matches_full_view_shell() {
     let full = view(&app, None, None, 0, &mut md, &mut preview_md, None);
     let shell_only = shell_view(&app, &attention, None);
     assert_eq!(shell_only, full["shell"]);
+}
+
+#[cfg(test)]
+#[test]
+fn only_typing_since_the_last_pass_lets_it_reuse_the_sidebar() {
+    let mut t = Typed::default();
+    assert_eq!(t, Typed::None, "a pass nothing asked for (a timer) builds the sidebar");
+    t.saw(true);
+    t.saw(true);
+    assert_eq!(t, Typed::Only);
+    t.saw(false);
+    t.saw(true);
+    assert_eq!(t, Typed::Other, "a hub wake or another command among the keystrokes builds it");
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "a measurement: one keystroke's controller pass with 5 000 threads (--ignored --nocapture)"]
+fn keystroke_pass_with_5000_threads() {
+    use hird_core::demo::threads;
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.platform = hird_core::input::Platform::Android;
+    let key = threads::fix();
+    app.apply(vec![Action::Open(key.clone())]);
+    let template = app.client.state.summary(&key).unwrap().clone();
+    let now = app.now();
+    for index in 0..5000usize {
+        let mut t = template.clone();
+        t.id = ThreadKey::new(key.target.clone(), format!("probe-{index:04}").as_str()).thread;
+        t.title = format!("Probe thread {index}");
+        t.spawned_by = None; t.root = None; t.archived = false; t.turn_active = None; t.children = 0;
+        t.state = hird_protocol::ThreadState::Idle;
+        t.updated_at = hird_core::time::timestamp(now - 3_600 - ((index as i64 * 7_919) % 900_000));
+        app.client.state.upsert_summary(&key.target, t);
+    }
+    let draft = DraftRef::Thread(key.clone()).store_key();
+    let (mut md, mut pmd) = (markdown_view::MarkdownView::default(), markdown_view::MarkdownView::default());
+    let _ = view(&app, None, None, 0, &mut md, &mut pmd, None);
+    let mut text = String::new();
+    let (mut full, mut typed) = (Vec::new(), Vec::new());
+    for i in 0..20u8 {
+        text.push(char::from(b'a' + i));
+        let before = SidebarKey::of(&app, 0);
+        composer::command(&mut app, "composer.edit", &json!({ "key": draft, "text": text, "caret": text.len() })).unwrap();
+        assert_eq!(SidebarKey::of(&app, 0), before, "typing kept the sidebar key");
+        let t = Instant::now();
+        let _ = serde_json::to_string(&view_with(&app, false, None, None, 0, &mut md, &mut pmd, None)).unwrap();
+        typed.push(t.elapsed());
+        let t = Instant::now();
+        let _ = serde_json::to_string(&view(&app, None, None, 0, &mut md, &mut pmd, None)).unwrap();
+        full.push(t.elapsed());
+    }
+    full.sort();
+    typed.sort();
+    eprintln!("keystroke pass: rebuilding the sidebar {:?}, reusing it {:?} (medians)", full[10], typed[10]);
 }
