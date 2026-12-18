@@ -334,6 +334,7 @@ fn caption<'a>(first: &'a str, rest: impl IntoIterator<Item = &'a str>) -> Strin
 pub enum RowKind {
     Local,
     Windows,
+    Tailnet,
     Ssh,
     Wsl,
     WslIntegration,
@@ -357,6 +358,7 @@ pub struct Row {
 pub enum SectionId {
     Local,
     Windows,
+    Tailnet,
     Ssh,
     Wsl,
 }
@@ -366,6 +368,7 @@ impl SectionId {
         match self {
             Self::Local => "local",
             Self::Windows => "windows",
+            Self::Tailnet => "tailnet",
             Self::Ssh => "ssh",
             Self::Wsl => "wsl",
         }
@@ -715,6 +718,51 @@ pub fn targets_page(
         sections.push(Section {
             id: SectionId::Windows,
             title: super::WINDOWS_HEADING.into(),
+            rows,
+            actions: vec![],
+            note: None,
+        });
+    }
+
+    // Machines reached over Tailscale. There is no Add here yet: they are added by the
+    // tailnet flows of docs/decisions/tailnet-transport.md.
+    if !view.tailnet.is_empty() {
+        let rows = view
+            .tailnet
+            .into_iter()
+            .map(|row| {
+                let mut actions: Vec<ActionView> = row
+                    .actions
+                    .into_iter()
+                    .map(|action| match action {
+                        TargetAction::Retry => ActionView::new(A::Retry, "Retry"),
+                        TargetAction::UpdateNow => ActionView::new(A::UpdateDaemon, "Update now"),
+                        TargetAction::UpdateUnavailable(reason) => {
+                            ActionView::new(A::UpdateDaemon, "Update now").unavailable(reason)
+                        }
+                    })
+                    .collect();
+                actions.push(remove_action(&row.name, false, false));
+                let (status, detail) = row_status(&row.line, row.mark);
+                let caption = caption(
+                    &row.address,
+                    row.daemon.iter().map(String::as_str).chain(detail),
+                );
+                Row {
+                    id: format!("tailnet:{}", row.id),
+                    target: Some(row.id),
+                    kind: RowKind::Tailnet,
+                    name: row.name,
+                    caption: Some(caption),
+                    status: (row.enabled && status.text != "Off").then_some(status),
+                    toggle: Some(row.enabled),
+                    actions,
+                }
+            })
+            .collect();
+        sections.push(Section {
+            id: SectionId::Tailnet,
+            title: "Tailscale".into(),
             rows,
             actions: vec![],
             note: None,

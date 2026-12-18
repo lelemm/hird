@@ -284,6 +284,15 @@ catalogue! {
         HubHostAbort = "hubHost/abort" as HUB_HOST_ABORT:
             t::HubHostAbortParams => t::HubHostAbortResult, HostToDaemon, request Control, response Control, op;
 
+        // ── Tailnet transport (docs/decisions/tailnet-transport.md) ───────────────────
+        /// Serve this hub over Tailscale from now on: record it in `hubs.json` and run
+        /// `hirdd listen` as a user service.
+        TailnetEnroll = "tailnet/enroll" as TAILNET_ENROLL:
+            t::TailnetEnrollParams => t::TailnetEnrollResult, HostToDaemon, request Control, response Control, op;
+        /// Stop serving this hub over Tailscale (the target is removed from it).
+        TailnetRelease = "tailnet/release" as TAILNET_RELEASE:
+            t::TailnetReleaseParams => t::TailnetReleaseResult, HostToDaemon, request Control, response Control, op;
+
         // ── Providers ──────────────────────────────────────────────────────────────────
         /// All provider instances on the target, each with a full descriptor.
         ProviderList = "provider/list" as PROVIDER_LIST:

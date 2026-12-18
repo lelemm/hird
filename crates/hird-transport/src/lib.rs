@@ -12,6 +12,7 @@
 //! | [`local::LocalConnector`] | `<private runtime> hirdd.mjs connect`, no shell in between. |
 //! | [`ssh::SshConnector`] | The system `ssh -T … <host> <one-line stage 0 loader>`: one child, never prompts. |
 //! | [`wsl::WslConnector`] | `wsl.exe -d <distro> [-u <user>] --exec sh -c <stage 0>`: one child, no console window. |
+//! | [`tailnet::TailnetConnector`] | One TCP connection over Tailscale to the machine's resident `hirdd` (port 47381): a header, an answer, then stage 0 or the protocol. No child. |
 //! | [`bootstrap`] | Stage 0, the host side: report, in-band runtime and daemon install, hand-over. |
 //! | [`runtime`] | The pinned private runtime (D17, D25) and the host's verified copy of it. |
 //!
@@ -29,12 +30,14 @@ pub mod bootstrap;
 pub mod local;
 pub mod runtime;
 pub mod ssh;
+pub mod tailnet;
 pub mod wsl;
 
 pub use bootstrap::DaemonBundle;
 pub use local::{LocalConfig, LocalConnector};
 pub use runtime::RuntimeSource;
 pub use ssh::{SshConfig, SshConnector, SshTarget};
+pub use tailnet::{NodeResolver, TailnetConfig, TailnetConnector, TailnetTarget};
 pub use wsl::{WslConfig, WslConnector};
 
 /// `CREATE_NO_WINDOW`: `wsl.exe`, `ssh.exe`, and `curl.exe` are console programs; without

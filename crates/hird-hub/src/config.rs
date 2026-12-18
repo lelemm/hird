@@ -73,6 +73,41 @@ impl WslDefaults {
     }
 }
 
+/// How tailnet targets are reached (docs/decisions/tailnet-transport.md): the same bundle,
+/// variables and runtime as WSL and SSH targets get through stage 0.
+#[derive(Clone, Debug)]
+pub struct TailnetDefaults {
+    /// The port of `hirdd`'s tailnet listener ([`hird_transport::tailnet::TAILNET_PORT`];
+    /// tests use another).
+    pub port: u16,
+    /// The bundle to install.
+    pub bundle: Option<DaemonBundle>,
+    /// Variables stage 0 exports on the target (`HIRD_` names only).
+    pub env: Vec<(String, String)>,
+    /// Where a machine with no runtime gets one.
+    pub runtime: Option<RuntimeSource>,
+}
+
+impl TailnetDefaults {
+    /// The connector for one tailnet target, its node resolved through `tailnet` on every
+    /// attempt, proving `secret` (the target's, from [`crate::tailnet_secrets`]; without one the
+    /// target is not dialled).
+    pub(crate) fn connector(&self, t: &hird_protocol::attach::TailnetTransport, secret: Option<hird_transport::tailnet::TailnetSecret>, tailnet: Arc<dyn crate::tailnet::Tailnet>) -> Arc<dyn Connector> {
+        use hird_transport::{TailnetConfig, TailnetConnector, TailnetTarget};
+        let host = if t.host.trim().is_empty() { t.node.clone() } else { t.host.clone() };
+        let target = match &t.wsl {
+            Some(w) => TailnetTarget::Wsl { distro: w.distro.clone(), user: w.user.clone() },
+            None => TailnetTarget::Host,
+        };
+        let resolver = Arc::new(crate::tailnet::NodeAddresses { tailnet, node: t.node.clone(), host: host.clone() });
+        let mut config = TailnetConfig::new(host, target, t.node.clone(), secret, resolver, self.bundle.clone());
+        config.port = self.port;
+        config.env.clone_from(&self.env);
+        config.runtime.clone_from(&self.runtime);
+        Arc::new(TailnetConnector::new(config))
+    }
+}
+
 /// Lists the WSL distros installed on this PC (`hub/wsl/distros`). Starts nothing. Tests
 /// supply a fixed list.
 pub trait WslLister: Send + Sync {
@@ -115,6 +150,9 @@ impl ConnectorFactory for DefaultConnectors {
             TargetTransport::Local(_) => Ok(Arc::new(LocalConnector::new(self.local.clone()))),
             // The hub builds SSH connectors itself, from `HubConfig::ssh`.
             TargetTransport::Ssh(_) => Err("SSH is not configured in this hub".into()),
+            // The hub builds tailnet connectors itself, from `HubConfig::tailnet_targets`
+            // (their addresses come from its `Tailnet`).
+            TargetTransport::Tailnet(_) => Err("Tailscale targets are not configured in this hub".into()),
             TargetTransport::WindowsInterop(w) => {
                 if !crate::transfer::running_in_wsl() {
                     return Err("This PC's Windows side is reached only from a hub in its WSL".into());
@@ -243,6 +281,10 @@ pub struct HubConfig {
     pub ssh: Option<Arc<SshDefaults>>,
     /// Lists the installed WSL distros (`hub/wsl/distros`).
     pub wsl_distros: Arc<dyn WslLister>,
+    /// How tailnet targets are reached; their addresses come from [`HubConfig::tailnet`].
+    /// `None`: tailnet targets stay offline with a message (the default of
+    /// [`HubConfig::new`]; [`HubConfig::from_env`] sets it).
+    pub tailnet_targets: Option<Arc<TailnetDefaults>>,
     /// What Tailscale says about this host and its peers, for attaching over Tailscale
     /// (the `tailscale` command line by default; tests supply a fake).
     pub tailnet: Arc<dyn crate::tailnet::Tailnet>,
@@ -352,6 +394,7 @@ impl HubConfig {
         wsl.runtime = Some(runtime.clone());
         let mut ssh = SshDefaults::new(&paths.data_dir, &paths.runtime_dir, wsl.bundle.clone(), wsl.env.clone());
         ssh.runtime = Some(runtime.clone());
+        let tailnet_targets = TailnetDefaults { port: hird_transport::tailnet::TAILNET_PORT, bundle: wsl.bundle.clone(), env: wsl.env.clone(), runtime: Some(runtime.clone()) };
         let lister = DefaultWslLister { wsl_exe: wsl.wsl_exe.clone() };
         let defaults = DefaultConnectors { local, wsl };
         let connectors: Arc<dyn ConnectorFactory> = {
@@ -372,6 +415,7 @@ impl HubConfig {
         let mut config = Self::new(build, paths, connectors);
         config.wsl_distros = Arc::new(lister);
         config.ssh = Some(Arc::new(ssh));
+        config.tailnet_targets = Some(Arc::new(tailnet_targets));
         config.notifier = Some(Arc::new(SystemNotifier));
         config.wsl_distro = crate::naming::this_wsl_distro();
         Ok(config)
@@ -407,6 +451,7 @@ impl HubConfig {
             pool_threads: 2,
             ssh: None,
             wsl_distros: Arc::new(DefaultWslLister::default()),
+            tailnet_targets: None,
             tailnet: Arc::new(crate::tailnet::TailscaleCli::default()),
             tailscale_port: crate::tailnet::TAILSCALE_ATTACH_PORT,
             tailscale_retry: crate::tailnet::RETRY_MAX,
@@ -416,5 +461,31 @@ impl HubConfig {
             platform_update_report: None,
             transfer_host: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hird_protocol::attach::{TailnetTransport, WslTransport};
+
+    fn def(transport: TargetTransport) -> TargetDef {
+        TargetDef { id: hird_protocol::TargetId::new("t1"), name: hird_protocol::TargetName::new("box"), transport, enabled: true, default_tier: None, extra: serde_json::Map::new() }
+    }
+
+    #[test]
+    fn tailnet_connectors_are_the_hubs_own() {
+        let defaults = DefaultConnectors { local: LocalConfig::from_env(std::path::Path::new(".")), wsl: WslDefaults::default() };
+        let t = TailnetTransport { node: "nBox11CNTRL".into(), host: "box.tail0.ts.net".into(), wsl: None };
+        let message = defaults.connector(&def(TargetTransport::Tailnet(t.clone()))).err().expect("not built by the factory");
+        assert!(message.contains("not configured"), "{message}");
+
+        let tailnet = TailnetDefaults { port: 1, bundle: Some(DaemonBundle::new("0.1.0+7", b"x".to_vec())), env: Vec::new(), runtime: None };
+        let tailscale: Arc<dyn crate::tailnet::Tailnet> = Arc::new(crate::tailnet::TailscaleCli::default());
+        let host = tailnet.connector(&t, None, tailscale.clone());
+        assert_eq!(host.describe(), "tailnet: box.tail0.ts.net over Tailscale port 1 <stage 0>");
+        assert_eq!(host.daemon_build().as_deref(), Some(DaemonBundle::new("0.1.0+7", b"x".to_vec()).build.as_str()));
+        let distro = TailnetTransport { wsl: Some(WslTransport { distro: "Ubuntu".into(), user: None }), ..t };
+        assert!(tailnet.connector(&distro, None, tailscale).describe().contains("Ubuntu on box.tail0.ts.net"));
     }
 }

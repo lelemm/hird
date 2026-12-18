@@ -1545,6 +1545,9 @@ open_union! {
         Wsl(WslTransport) = "wsl",
         /// The PC's Windows hirdd, reached from its WSL hub through Windows interop.
         WindowsInterop(WindowsInteropTransport) = "windowsInterop",
+        /// A machine on the user's tailnet, reached over Tailscale on `hirdd`'s listener
+        /// (docs/decisions/tailnet-transport.md).
+        Tailnet(TailnetTransport) = "tailnet",
     }
 }
 
@@ -1596,6 +1599,23 @@ pub struct WslTransport {
     /// User, when not the distro's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+}
+
+/// A target on a machine of the user's tailnet: the machine itself, or one of its WSL distros
+/// (reached through the Windows side's listener, which runs `wsl.exe` for it).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TailnetTransport {
+    /// The machine's Tailscale stable node id (`ID` in `tailscale status --json`, e.g.
+    /// `nA2Jzn16wf11CNTRL`). The hub resolves it to the machine's current addresses on every
+    /// connection.
+    pub node: String,
+    /// The machine's MagicDNS name, for display only.
+    pub host: String,
+    /// A WSL distro on that machine (a Windows PC), when the target is the distro rather than
+    /// the machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wsl: Option<WslTransport>,
 }
 
 /// Windows target reached by a hub in WSL on the same PC.

@@ -465,6 +465,7 @@ never opens a connection of its own.
 | Local (Linux hub) | `sh -c <stage 0>` | The shell replaces itself with `hirdd connect` using the same installs as SSH. |
 | SSH | `ssh -T … -- <host> <one-line stage 0 loader>` | One SSH session, one exec channel, no PTY, no connection sharing. |
 | WSL | `wsl.exe -d <distro> [-u <user>] --exec <bootstrap>` | One `wsl.exe` per enabled WSL connection. |
+| Tailnet | No child: one TCP connection over Tailscale to the machine's `hirdd` on port 47381 | A header, an answer, then stage 0 or the protocol ([Tailnet](#tailnet)). |
 
 For [full-text search](05-threads.md#full-text-search-proposed-p631), the hub multiplexes
 one `search/text` request on each selected connection advertising `textSearch`. It sends
@@ -474,8 +475,8 @@ id, without loading transcripts.
 
 ### What a target is
 
-A target is **a user on a machine**: `local`, *user@host:port* over SSH, or *user in a distro*
-on WSL. `hirdd` runs as that user, sees that user's harness sign-ins and conversations, and
+A target is **a user on a machine**: `local`, *user@host:port* over SSH, *user in a distro*
+on WSL, or a machine (or a distro on it) of the user's tailnet. `hirdd` runs as that user, sees that user's harness sign-ins and conversations, and
 keeps its state in that user's home directory.
 
 So two connections to the same machine as different users are two targets, each with its own
@@ -665,7 +666,7 @@ modules); the window only sends the steps and shows their answers (P45).
 | --- | --- |
 | Reach | `ssh -G` resolves the target host, port, and any `HostKeyAlias`. A short `ssh` connection to that address uses the system client's default key exchange and prefers Ed25519, followed by ECDSA and RSA with SHA-2. It offers no credentials and opens no session channel. It captures the key in a temporary HIRD-owned `known_hosts` file and shows its `SHA256:` fingerprint for confirmation (P433). |
 | Confirm + probe | The confirmed key goes into **HIRD's own** `known_hosts` (`<data>/ssh/known_hosts`), never the user's (P40). Then `ssh BatchMode=yes … echo` with the user's own setup: works → *already in place*, recorded, Revoke stays disabled. |
-| Sign in + install | `ssh-keygen` makes HIRD's Ed25519 key (`<data>/ssh/keys/<server>/id_ed25519`, user-only). One session signs in with the password (`PubkeyAuthentication=no`) or the key file (`IdentitiesOnly=yes`), and runs the install script: `~/.ssh` `0700` and `authorized_keys` `0600` if missing, the line appended only if its key is absent. The session then **waits** (P42). |
+| Sign in + install | `ssh-keygen` makes HIRD's Ed25519 key (`<data>/ssh/keys/<server>/id_ed25519`, user-only). One session signs in with the password (`PubkeyAuthentication=no`) or the key file (`IdentitiesOnly=yes`), and runs the install script: `~/.ssh` `0700` and `authorized_keys` `0600` if missing, the line appended only if its key is absent. The session then **waits** (P42). Sign in is refused (*Revoke it first*) while HIRD's key for the server is on this hub; a record whose key is not here (lost before a hub move) does not block it, and the new key's record replaces it. |
 | Proof | A second login with HIRD's key alone. Works → the waiting session is told `KEEP` and records the line in `~/.hird/ssh/<id>` on the server; fails → `REMOVE`, and the line is removed and its absence checked. If the hub goes away, the session ends and the server removes the line itself. |
 | Revoke | The target's connection is closed first. A login with HIRD's key runs the revoke script: every line in which some field equals HIRD's key is dropped, the file is rewritten atomically (temporary file, `mv`), and the key's absence is checked; then HIRD's key and record are deleted. Unreachable, or HIRD's key no longer accepted → `ssh_unreachable`, the key is kept, and the window shows the line to remove by hand. Revoking twice is a no-op; Revoke where access was already in place is refused (`nothing_to_revoke`). |
 
@@ -741,6 +742,55 @@ Because merely running `wsl.exe -d <distro>` boots a distro, the automatic recon
 not apply to WSL as it does to SSH: HIRD first checks the distro's state with
 `wsl.exe -l -v`, which does not start anything, and reconnects by itself only when the distro
 is already running.
+
+### Tailnet
+
+Machines on the user's own tailnet are reached over Tailscale, not SSH
+([tailnet-transport](decisions/tailnet-transport.md)). The target's transport is
+`{"kind":"tailnet","node":"<stable node id>","host":"<MagicDNS name>"}`, with
+`"wsl":{"distro":…,"user":…}` for a WSL distro on that machine (a Windows PC), which is reached
+through the PC's own listener.
+
+The hub builds the connector itself (`hird_transport::tailnet::TailnetConnector`, from
+`HubConfig::tailnet_targets`), as it does for SSH. On every attempt:
+
+1. **Where is the machine.** The hub asks its Tailscale (`tailscale status --json`, through
+   the `Tailnet` trait) for the peer whose `ID` is `node`. A peer that is not `Online` is not
+   dialled: the target is shown offline with *‹host› is offline on the tailnet*, and the
+   supervisor tries again with its usual backoff. There is no SSH fallback. `host` is only
+   for display.
+2. **Dial.** It connects to each of the machine's Tailscale addresses in turn on port 47381
+   (20 s each), with the same TCP keepalive as an attach over Tailscale. The listener asks
+   `tailscale whois` who is connecting before reading a byte. Before it dials, the hub reads
+   the target's secret from `<data>/tailnet/secrets.json` (`0600` in `0700`, keyed by target
+   id beside the node id it was made for, read when the target's connector is built) and its
+   own stable node id (`Self.ID`). A target with no secret for its node is not dialled: *HIRD
+   has no secret for this machine; use Use Tailscale or Add machine again.*
+3. **Header.** One line of JSON, at most 16 KiB:
+   `{"target":"host"|{"wsl":{"distro":"Ubuntu","user":null}},"env":{"HIRD_…":"…"},"stage0Bytes":<n>,"nonce":N_h}`.
+   `env` carries only `HIRD_[A-Z0-9_]+` names with values free of line breaks and single
+   quotes (the rule of the SSH remote command); `stage0Bytes` is the length of the stage 0
+   program; `nonce` is 32 random bytes, hex.
+4. **Proof** ([tailnet-hub-secret](decisions/tailnet-hub-secret.md)). The listener answers
+   `{"challenge":{"nonce":N_l,"proof":…}}`. The hub checks that proof in constant time; on a
+   mismatch it closes and says *This machine's listener could not prove it is HIRD's; another
+   program may hold port 47381.*, sending nothing more. Otherwise it sends `{"proof":…}`. Each
+   line is read within 15 s and at most 16 KiB.
+5. **Answer.** One line of JSON within 15 s, at most 16 KiB.
+   `{"ok":true,"os":…,"stage0":true|false}` goes on. `{"error":{"code","message","hubs"}}`
+   (`notOwner`, `notSetUp`, `noSecret`, `badProof`, `badRequest`, `unavailable`) fails the
+   attempt with the listener's own sentence, and `notOwner` names the hubs the machine serves.
+   An error may also come instead of the challenge. `noSecret` and `badProof` tell the user to
+   use **Use Tailscale** or **Add machine** again.
+6. **Stage 0 or not.** With `"stage0":true` the listener runs `sh -c 'eval "$(dd bs=1
+   count=<n> 2>/dev/null)"' hird-stage0 'HIRD_…=…'…` as argv, with no shell in between (for a
+   WSL target behind `wsl.exe -d <distro> [-u <user>] --`), and bridges the connection to it.
+   The hub then does exactly what the SSH connector does: it writes the program first and runs
+   [stage 0](#stage-0) to the hand-over. With `"stage0":false` (a native Windows machine) the
+   listener already runs its installed `hirdd connect`, and the connection is the protocol
+   stream at once.
+
+The TCP connection is the target's one connection: no child, no second channel.
 
 ### Paths
 
@@ -880,6 +930,53 @@ ssh/wsl/local child ──► hirdd connect   (a small stdio ⇄ socket bridge)
 
 `hirdd connect` attaches to the running daemon, starting it first if needed. This is the same
 shape Codex itself uses.
+
+**`hirdd listen` (the tailnet transport, [tailnet-transport](decisions/tailnet-transport.md)).**
+On a target reached over Tailscale, the hub dials TCP port **47381** instead of running an SSH
+or `wsl.exe` child. `hirdd listen` (`daemon/src/tailnet/listener.ts`) binds that port on exactly
+the addresses `tailscale status --json` reports in `Self.TailscaleIPs`, never a wildcard or LAN
+address. It re-checks them every 30 s and binds new ones and closes vanished ones. While
+Tailscale does not answer, it retries from 2 s, doubling up to 30 s. Inside WSL it listens only
+when the distro runs its own Tailscale node. That means a Linux `tailscale` CLI in the distro
+(never Windows' `tailscale.exe` through interop, nothing under `/mnt/`) and the distro's own
+`tailscaled` socket (`/run/tailscale/tailscaled.sock`), which every status and whois call is
+pinned to with `--socket`. Without that node the Windows side owns the PC's addresses, so it
+listens nowhere and looks again every 30 s. Each connection then goes through these steps:
+
+1. **Whois, before a byte is read.** `tailscale whois --json <ip>:<port>` (`[ipv6]:port`) must
+   name this machine's own login (`User[Self.UserID].LoginName`, case-insensitive) and an
+   untagged node. Anything else is closed with no reply. At most 8 connections are checked at
+   once and more are closed. Whois has 10 s. The hub's identity is whois's `Node.StableID` and
+   `Node.Name`, never anything the client sends.
+2. **One header line** from the hub (UTF-8 JSON, `\n`-terminated, at most 16 KiB, within 15 s):
+   `{"target":"host"|{"wsl":{"distro":…,"user":…|null}},"env":{"HIRD_…":"…"},"stage0Bytes":n,"nonce":N_h}`.
+   Env names match `^HIRD_[A-Z0-9_]+$`, values hold no `\n`, `\r` or `'`, and there are at most
+   64. `stage0Bytes` is an integer from 1 to 65536. `nonce` is 64 hex digits. A distro or user
+   is non-empty, has no control characters and does not start with `-`.
+3. **Ownership.** `~/.hird/hubs.json` (`{"hubs":[{"node":"<StableID>","name":"…","secret":"<64 hex>"}]}`,
+   `0600` in `0700`) must list the hub's node. A missing file gets `notSetUp`, an unlisted hub
+   gets `notOwner` with the listed hubs' names, and an entry without a secret gets `noSecret`.
+   A malformed header gets `badRequest`.
+4. **Proof** ([tailnet-hub-secret](decisions/tailnet-hub-secret.md)). The listener sends
+   `{"challenge":{"nonce":N_l,"proof":HMAC("hird-tailnet listener\n"+H+"\n"+T+"\n"+N_h+"\n"+N_l)}}`,
+   where `H` is whois's `Node.StableID`, `T` this machine's `Self.ID`, `N_l` 32 random bytes
+   (hex) and `HMAC` HMAC-SHA256 keyed with the entry's secret. The hub's
+   `{"proof":HMAC("hird-tailnet hub\n"+H+"\n"+T+"\n"+N_l+"\n"+N_h)}` line must arrive within
+   the same 15 s as the header and match in constant time (`crypto.timingSafeEqual`), or the
+   reply is `badProof`. Nothing is started before the proof matches. The secret is never logged.
+5. **One reply line**: `{"ok":true,"os":"linux"|"windows"|"darwin","stage0":bool}`, or
+   `{"error":{"code":"notOwner"|"notSetUp"|"noSecret"|"badProof"|"badRequest"|"unavailable","message":…,"hubs":[…]}}`
+   and the connection is closed.
+6. **One child, bridged.** On Linux and macOS this is stage 0, spawned without a shell in
+   between: `sh -c 'eval "$(dd bs=1 count=<n> 2>/dev/null)"' hird-stage0 'HIRD_…=…' …`. The hub
+   then sends stage 0 and the dialogue continues as over SSH. On Windows, the host target runs
+   this installation's own `hirdd connect` (`stage0:false`, with the header's `HIRD_` variables
+   added to its environment). A WSL target runs `wsl.exe -d <distro> [-u <user>] --exec sh -c
+   <same program> hird-stage0 …`, which is `--exec` as in the WSL transport, so no login shell
+   re-splits the program. A WSL target on Linux or macOS is a `badRequest`. Socket and child are
+   piped both ways, and bytes that came after the hub's proof line go to the child first. The child's
+   standard error goes to `hirdd listen`'s log, at most 16 KiB per connection. When the socket
+   closes the child is killed, and when the child ends the socket is closed.
 
 If the previous daemon is sealing inherited journals after an upgrade, the successor waits
 for its writer claim. It reports `hirdd startup sealing: N/M` on standard error while it waits.

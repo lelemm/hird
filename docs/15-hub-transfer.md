@@ -235,7 +235,7 @@ request carries the transfer's `opId`.
 - **Files put, in order**, one stream at a time, each waiting for its `hubHost/putComplete`:
   `data/cache.sqlite` (live `VACUUM INTO` through a separate read-only connection), then after
   the quiesce `data/relay.sqlite`, `data/drafts.sqlite`, `data/cache.sqlite` (only if its hash
-  changed), `data/housekeeping.sqlite` if present, the durable `data/project-icons.sqlite` if present, HIRD's own keys `data/ssh/keys/<slug>/id_ed25519(.pub)`, `data/ssh/known_hosts`
+  changed), `data/housekeeping.sqlite` if present, the durable `data/project-icons.sqlite` if present, HIRD's own keys `data/ssh/keys/<slug>/id_ed25519(.pub)` (for every server HIRD set up, whether a target uses it or not), `data/ssh/known_hosts`
   (the host keys the user confirmed), and `config/hub.json` last. The final copies are
   `VACUUM INTO` on the store thread itself, after every write queued before them. The source
   hub settles or interrupts outstanding icon operations for the final copy. Their small

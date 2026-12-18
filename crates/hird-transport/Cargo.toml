@@ -1,6 +1,6 @@
 [package]
 name = "hird-transport"
-description = "HIRD transports: the Connector abstraction, the local and WSL connectors, and stage 0 (the in-band bootstrap)."
+description = "HIRD transports: the Connector abstraction, the local, SSH, WSL and tailnet connectors, and stage 0 (the in-band bootstrap)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,12 +8,16 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-tokio = { version = "1.43", default-features = false, features = ["process", "io-util", "rt", "time"] }
+tokio = { version = "1.43", default-features = false, features = ["process", "io-util", "rt", "time", "net"] }
 thiserror.workspace = true
+serde_json.workspace = true
+socket2 = { version = "0.6", features = ["all"] }
 sha2 = { version = "0.10", default-features = false }
+hmac = "0.12"
+getrandom = "0.3"
 
 [dev-dependencies]
-tokio = { version = "1.43", default-features = false, features = ["process", "io-util", "rt", "macros", "time"] }
+tokio = { version = "1.43", default-features = false, features = ["process", "io-util", "rt", "macros", "time", "net"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 hird-executable = { path = "../hird-executable" }

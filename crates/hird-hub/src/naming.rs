@@ -20,7 +20,8 @@ pub const UNREACHABLE_FIELD: &str = crate::transfer::UNREACHABLE_FIELD;
 pub const MOVED_TO_FIELD: &str = "movedTo";
 
 /// The name a target gets from its machine's host name, or `None` when it keeps its own
-/// (SSH, unknown transports). `hub_distro` is the WSL distro this hub runs in, if any: the
+/// (SSH, unknown transports). A tailnet target's name is kept too ([`generated`]); this is
+/// the name its machine would give it. `hub_distro` is the WSL distro this hub runs in, if any: the
 /// hub's own target is then that distro.
 pub fn by_host(transport: &TargetTransport, host: &str, hub_distro: Option<&str>) -> Option<String> {
     let host = host.trim();
@@ -32,8 +33,8 @@ pub fn by_host(transport: &TargetTransport, host: &str, hub_distro: Option<&str>
             Some(distro) => format!("{distro} on {host}"),
             None => host.to_owned(),
         }),
-        TargetTransport::WindowsInterop(_) => Some(host.to_owned()),
-        TargetTransport::Wsl(w) => Some(match w.user.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        TargetTransport::WindowsInterop(_) | TargetTransport::Tailnet(hird_protocol::attach::TailnetTransport { wsl: None, .. }) => Some(host.to_owned()),
+        TargetTransport::Wsl(w) | TargetTransport::Tailnet(hird_protocol::attach::TailnetTransport { wsl: Some(w), .. }) => Some(match w.user.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
             Some(user) => format!("{} ({user}) on {host}", w.distro),
             None => format!("{} on {host}", w.distro),
         }),
@@ -65,7 +66,8 @@ pub fn generated(name: &str, transport: &TargetTransport) -> bool {
             let with_user = w.user.as_deref().map(|u| format!("wsl: {} ({u})", w.distro));
             is_numbered(name, "local") || is_numbered(name, &plain) || with_user.is_some_and(|n| is_numbered(name, &n))
         }
-        TargetTransport::Ssh(_) | TargetTransport::Unknown(_) => false,
+        // Tailnet targets are named when they are added; the name is the user's.
+        TargetTransport::Ssh(_) | TargetTransport::Tailnet(_) | TargetTransport::Unknown(_) => false,
     }
 }
 

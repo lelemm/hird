@@ -2,6 +2,9 @@
 //
 //   hirdd serve      the persistent per-user daemon, on a user-only Unix socket
 //   hirdd connect    a stdio ⇄ socket bridge; starts the daemon (detached) if none is serving
+//   hirdd listen     the tailnet listener (port 47381 on this machine's Tailscale addresses only);
+//                    each accepted connection becomes one stage 0 / `hirdd connect` stream
+//                    (src/tailnet/listener.ts, docs/decisions/tailnet-transport.md)
 //   hirdd channel    debug bridge to the local channel endpoint
 //   hirdd mcp        the `hird` MCP server on stdio, for one harness thread (started by the
 //                    harness; see src/mesh/bridge.ts)
@@ -196,6 +199,12 @@ async function main(): Promise<void> {
     case "connect":
       await connect();
       return;
+    case "listen": {
+      const { defaultHome } = await import("./util/home.js");
+      const { runListen } = await import("./tailnet/listener.js");
+      await runListen(process.env, defaultHome(), process.argv[1]!);
+      return;
+    }
     case "channel": {
       const name = flag(args, "--name");
       if (!name?.trim() || name.startsWith("--")) {
@@ -255,7 +264,7 @@ async function main(): Promise<void> {
       process.stdout.write(`${BUILD}\n`);
       return;
     default:
-      process.stderr.write("usage: hirdd serve [--idle-timeout <ms>] | hirdd connect | hirdd channel --name <app> | hirdd mcp | hirdd load | hirdd restore --fence | hirdd version\n");
+      process.stderr.write("usage: hirdd serve [--idle-timeout <ms>] | hirdd connect | hirdd listen | hirdd channel --name <app> | hirdd mcp | hirdd load | hirdd restore --fence | hirdd version\n");
       process.exit(2);
   }
 }

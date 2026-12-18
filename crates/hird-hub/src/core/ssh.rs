@@ -217,7 +217,9 @@ impl Core {
             passphrase: passphrase.filter(|s| !s.is_empty()).map(Zeroizing::new),
         };
         let ident = Self::ident(&conn)?;
-        if self.ssh_record(&ident).is_some_and(|r| r.kind == SshRecordKind::InstalledByHird) {
+        // Only a key HIRD can still use blocks a new setup: a record whose key is not on this
+        // hub (left behind by a move, or deleted) cannot connect or be revoked from here.
+        if self.ssh_record(&ident).is_some_and(|r| r.kind == SshRecordKind::InstalledByHird) && d.key(&ident).is_file() {
             return Err(hub_err(codes::SSH_FAILED, "HIRD's key is already installed on this server: Revoke it first to set it up again"));
         }
         // A session still waiting from an earlier attempt ends now (and removes its line).

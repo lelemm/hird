@@ -2807,8 +2807,12 @@ dependencies = [
 name = "hird-transport"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.3.4",
  "hird-executable",
+ "hmac 0.12.1",
+ "serde_json",
  "sha2 0.10.9",
+ "socket2",
  "thiserror 2.0.21",
  "tokio",
 ]

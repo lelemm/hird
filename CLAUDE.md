@@ -17,10 +17,11 @@ harnesses and on different machines messaging, spawning, and waiting for each ot
 
 1. **One connection per target.** Never open a second SSH session, `wsl.exe`, or side channel
    to a target, for any reason. Everything is multiplexed over the one stream. (A target is a
-   user on a machine. SSH Setup and Revoke use short sessions only while no live connection
-   exists, and so does installing or removing the hub's system service in WSL with
-   `wsl.exe -u root` (P416, confirmed by the owner). P440 uses the same short-session
-   pattern to prepare OpenSSH after releasing the affected targets for transfer preflight.)
+   user on a machine. SSH Setup and Revoke, and the short SSH session that adds a tailnet
+   target ([tailnet-transport](docs/decisions/tailnet-transport.md)), run only while no live
+   connection exists, and so does installing or removing the hub's system service in WSL with
+   `wsl.exe -u root` (P416, confirmed by the owner). A join request knocking on the hub is not a
+   target connection.)
 2. **A thread is one provider conversation.** Models may change within a thread; the provider
    instance never does. Changing provider means forking. The key is the harness's own
    conversation id (for Codex: `Thread.id`, never `sessionId`).
@@ -62,9 +63,14 @@ harnesses and on different machines messaging, spawning, and waiting for each ot
     it gave, and its messages say so; every other agent's message is input (P442).
 14. **The hub owns the target connections; the window owns none.** They talk only through the
     attach protocol and the cache file.
-12. **Never store a password.** SSH passwords are used once, in memory. The only key HIRD keeps
-    is one it generated itself for a connection it set up; it never copies, installs, or
-    removes the user's own keys, and Revoke removes only what HIRD added.
+12. **Never store a password.** SSH passwords are used once, in memory. Tailnet targets use no
+    SSH key. The only key HIRD keeps is one it generated itself for a classic SSH server it set
+    up. It never copies, installs, or removes the user's own keys, and Revoke removes only what
+    HIRD added. Once the move wizard is built, a hub move copies no key: the new hub generates
+    its own for each server (tailnet-transport). Until then a move copies HIRD's own keys
+    (never the user's). The per-target secret HIRD generates for a tailnet target follows the
+    same rules: user-only, never shown, proved and never sent after enrolment
+    ([tailnet-hub-secret](docs/decisions/tailnet-hub-secret.md)).
 
 ## Working here
 

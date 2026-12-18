@@ -610,3 +610,22 @@ fn scheduled_wake_state_is_optional_and_stop_carries_an_operation_and_schedule_i
     assert_eq!(serde_json::to_value(stop).unwrap(), payload);
     assert!(request_info(names::THREAD_WAKE_STOP).unwrap().state_changing);
 }
+
+#[test]
+fn a_tailnet_transport_round_trips_with_and_without_a_distro() {
+    use hird_protocol::attach::{TailnetTransport, TargetTransport, WslTransport};
+    let host = json!({ "kind": "tailnet", "node": "nA2Jzn16wf11CNTRL", "host": "box.tail0.ts.net" });
+    let t: TargetTransport = serde_json::from_value(host.clone()).unwrap();
+    assert_eq!(t, TargetTransport::Tailnet(TailnetTransport { node: "nA2Jzn16wf11CNTRL".into(), host: "box.tail0.ts.net".into(), wsl: None }));
+    assert_eq!(serde_json::to_value(&t).unwrap(), host, "no wsl member when there is no distro");
+
+    let distro = json!({ "kind": "tailnet", "node": "nA2Jzn16wf11CNTRL", "host": "box.tail0.ts.net", "wsl": { "distro": "Ubuntu" } });
+    let t: TargetTransport = serde_json::from_value(distro.clone()).unwrap();
+    let TargetTransport::Tailnet(inner) = &t else { panic!("{t:?}") };
+    assert_eq!(inner.wsl, Some(WslTransport { distro: "Ubuntu".into(), user: None }));
+    assert_eq!(serde_json::to_value(&t).unwrap(), distro);
+    // A user given as null, as the listener's header writes it, reads as the default user.
+    let null_user: TargetTransport = serde_json::from_value(json!({ "kind": "tailnet", "node": "n", "host": "h", "wsl": { "distro": "Ubuntu", "user": null } })).unwrap();
+    let TargetTransport::Tailnet(inner) = null_user else { unreachable!() };
+    assert_eq!(inner.wsl.unwrap().user, None);
+}

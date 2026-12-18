@@ -1125,7 +1125,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "meshProjects" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "projectsFolder" | "meshClone" | "textSearch" | "worktrees" | "worktreeBase" | "targetBrowser" | "targetBrowserSuggest" | "targetBrowserLossless" | "projectDefaultTier" | "threadWake" | "schedules" | "scheduleForgeEvents" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "meshProjects" | "portForward" | "hubHost" | "hubHostRoutes" | "tailnetEnroll" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "projectsFolder" | "meshClone" | "textSearch" | "worktrees" | "worktreeBase" | "targetBrowser" | "targetBrowserSuggest" | "targetBrowserLossless" | "projectDefaultTier" | "threadWake" | "schedules" | "scheduleForgeEvents" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -8074,6 +8074,98 @@ export type Support = "supported" | "unsupported" | "unknown";
  * A position in `hirdd`'s thread-index change counter. Empty means "full listing".
  */
 export type SyncToken = string;
+
+/**
+ * `tailnet/enroll` params: add this hub to `hubs.json`, then install and start `hirdd listen`
+ * as a user service (or make sure it runs). Idempotent for the same hub.
+ */
+export interface TailnetEnrollParams {
+  hub: TailnetHub;
+  opId: OpId;
+}
+
+/**
+ * `tailnet/enroll` result.
+ */
+export interface TailnetEnrollResult {
+  /**
+   * This machine's MagicDNS name.
+   */
+  host: string;
+  /**
+   * `hirdd listen` is running and bound on this machine's Tailscale addresses now.
+   */
+  listening: boolean;
+  /**
+   * Anything still missing. The hub switches to `tailnet` when `listening`; these are warnings.
+   */
+  needs?: TailnetNeed[];
+  /**
+   * This machine's Tailscale stable node id, for the target's `tailnet` transport.
+   */
+  node: string;
+}
+
+/**
+ * A hub as `~/.hird/hubs.json` records it.
+ */
+export interface TailnetHub {
+  /**
+   * The hub's display name.
+   */
+  name: string;
+  /**
+   * The hub's Tailscale stable node id (`Self.ID` in `tailscale status --json`).
+   */
+  node: string;
+}
+
+/**
+ * What still stands between the target and being reachable over the tailnet. HIRD shows it
+ * and changes nothing itself.
+ */
+export interface TailnetNeed {
+  /**
+   * A command the user can run to fix it, when there is one (`sudo loginctl enable-linger u`).
+   */
+  command?: string | null;
+  /**
+   * `tailscale` (not installed, not running, or not signed in), `linger` (the service stops
+   * when the user logs out), `service` (the service manager refused).
+   */
+  kind: string;
+  /**
+   * A sentence for the user.
+   */
+  message: string;
+}
+
+/**
+ * `tailnet/release` params: remove this hub from `hubs.json` (the target is being removed from
+ * it). The service keeps running for any other hub listed; with none left it is stopped and
+ * uninstalled.
+ */
+export interface TailnetReleaseParams {
+  /**
+   * The hub's stable node id.
+   */
+  node: string;
+  opId: OpId;
+}
+
+/**
+ * `tailnet/release` result.
+ */
+export interface TailnetReleaseResult {
+  /**
+   * The names of the hubs still listed.
+   */
+  remaining: string[];
+  /**
+   * The service was stopped and uninstalled (no hub left).
+   */
+  uninstalled: boolean;
+}
 
 /**
  * One Chromium-family browser on the target.

@@ -182,11 +182,62 @@ A change that breaks one is a finding unless the same change adds a decision tha
   accepts a connection without both, is a finding. What an unproven connection can cost is
   bounded: at most four prove themselves at once (more are refused at the upgrade), each has
   15 s, a message before the proof may be 16 KiB, and any message 32 MiB. Any other `hirdd`
-  listener stays forbidden.
-  The hub listens on TCP only when `tailscaleAttach` is on, only on
+  listener stays forbidden, except the tailnet listener below.
+- **`hirdd`'s tailnet listener ([tailnet-transport](decisions/tailnet-transport.md)).** `hirdd
+  listen` (`daemon/src/tailnet/listener.ts`) listens on port 47381, **only on the addresses
+  `tailscale status` reports for the machine** (`Self.TailscaleIPs`), never a wildcard or LAN
+  address. It re-checks them at least every 30 s. Inside WSL it listens only when the distro
+  runs its own Tailscale node: the distro's Linux `tailscale` CLI, never Windows'
+  `tailscale.exe` through interop, pinned with `--socket` to the distro's own `tailscaled`
+  socket. Otherwise the Windows side owns the PC's addresses and the distro listens nowhere. It runs `tailscale whois` on each
+  connection before reading a byte and accepts only the **same login** as the machine's own
+  (case-insensitive) on an **untagged** node. Shared-in nodes, tagged nodes, other users and
+  peers whois cannot name are closed at once with no reply. What an unproven connection can
+  cost is bounded. At most 8 are checked at once and more are closed. Whois has 10 s. The header
+  has 15 s and at most 16 KiB. The hub's identity is taken from whois (`Node.StableID`), never
+  from the client. `~/.hird/hubs.json` names the hubs the machine serves. A same-login hub that
+  is not listed is told which hub owns the target (`notOwner`, with the hubs' names) and is
+  given no stream. This is ownership between the user's own hubs, not a security check. The
+  header names the target and carries stage 0's `HIRD_` variables. It is validated strictly:
+  names match `^HIRD_[A-Z0-9_]+$`, values hold no newline or `'`, there are at most 64 entries,
+  and a distro or user is non-empty, has no control characters and does not start with `-`.
+  The listener spawns exactly one child per connection, with no shell in between: stage 0
+  (`sh -c 'eval "$(dd …)"'`) on Linux and macOS, `wsl.exe -d <distro> [-u <user>] --exec sh -c
+  <stage 0>` for a WSL target on Windows, or its own `hirdd connect` for the Windows host. It
+  runs nothing else the header names. Whoever passes whois and `hubs.json` gets the same shell a
+  stage 0 over SSH gets, which is the accepted consequence of the tailnet login being the trust
+  boundary.
+  `hubs.json` changes only through the add session, an approved join, or an operation from a
+  hub it already lists.
+- **The per-target secret ([tailnet-hub-secret](decisions/tailnet-hub-secret.md)).** `whois`
+  names a machine, not an OS user. Before stage 0, both sides prove a secret that HIRD
+  generated at enrolment, with HMAC-SHA256 over both nonces and both node ids. The listener
+  proves first. This shuts out another local user who holds port 47381 on the target while
+  `hirdd listen` is down, and another account or container on the hub's PC. The secret is
+  `0600` on both ends and never crosses the network after enrolment. A target or entry without
+  a secret does not connect, and nothing falls back to the login-only check. Removing a target
+  deletes its secret on the hub (`hub/targets/remove`), so a move never carries it and a target
+  that comes back must be enrolled again. The proofs are not bound to the TCP connection: see the
+  accepted relay risk below.
+- **The hub's side of a tailnet target** (`hird_transport::tailnet`). The hub dials only the
+  addresses its own Tailscale reports for the target's stable node id, and never a machine
+  Tailscale says is offline; `host` is never dialled. It sends no credential: it proves the
+  target's secret, and checks the listener's proof before it sends anything else (a target it
+  has no secret for is not dialled). The secret is read from `<data>/tailnet/secrets.json`
+  (`0600` in `0700`) and appears nowhere else on the hub. Its header carries
+  only `HIRD_[A-Z0-9_]+` variables whose values have no line break or single quote, at most
+  16 KiB. It reads at most 16 KiB of answer, within 15 s, before anything else, and a refusal
+  fails the attempt with the listener's sentence; nothing is retried outside the supervisor's
+  backoff.
+- The hub listens on TCP only when `tailscaleAttach` is on, only on
   the addresses `tailscale status` reports for this host — never `0.0.0.0`, `::`, or a LAN
   address — and only after `tailscale whois` names the **same login** (case-insensitive). A
   peer that cannot be named within the deadline is refused. The pending-check limit stays.
+- **Join requests (tailnet-transport; designed, not built yet).** When built, the hub's
+  Tailscale listener will also accept a knock: one join request from a same-login node, answered
+  with that request's state only. The knock grants no attach method. It creates a request that
+  is journaled and waits for the user. Nothing approves, denies or expires it on its own. A
+  target exists only after the user approves it. Nothing in the code accepts a knock today.
 - Methods refused to remote (Tailscale) clients stay refused; a new hub lifecycle or settings
   method that can stop the hub, keep it alive forever, or change its exposure must be refused
   to remote clients unless a decision says otherwise.
@@ -385,8 +436,17 @@ No new listener, connection to a target or arbitrary probe destination is expose
 - No password is stored, logged, journaled, cached or sent to an agent. SSH passwords and
   passphrases are used once, in memory, through `SSH_ASKPASS`.
 - HIRD never copies, installs or removes the user's own SSH keys; Revoke removes only what HIRD
-  added. HIRD's own keys keep user-only permissions wherever they are written, including after
-  a hub move.
+  added. HIRD's own keys keep user-only permissions. Tailnet targets use no SSH key.
+- A hub move will copy no SSH key once the move wizard is built (tailnet-transport). The new
+  hub will generate its own key per classic SSH server, and the old hub will append its public
+  line over the live connection. The new hub proves it with a key-only login, then removes the
+  old hub's line over its own connection. Without a live old connection, the user signs in from
+  the new hub. **Until then (interim, confirmed by the owner, 2026-12-18):** a move copies
+  HIRD's own key for every classic SSH server HIRD set up, used by a target or not, user-only on
+  both ends. A key record without its key would otherwise block setting that server up again.
+  Never the user's own keys. The same interim carries the hub's tailnet secrets
+  (`data/tailnet/secrets.json`), user-only on both ends; with the wizard the old hub enrols the
+  new one with fresh secrets instead.
 - Harness and forge credentials are never read by HIRD except the Claude voice fallback (P390),
   which holds the token only for the handshake and never returns, copies, refreshes or logs it,
   and the project clone (P615). The clone reads the target's own `gh` or `az` token on that
@@ -882,6 +942,13 @@ whom HIRD asks.
 
 ## Accepted risks (not findings)
 
+- **Relaying the tailnet proofs** ([tailnet-hub-secret](decisions/tailnet-hub-secret.md)). An
+  attacker needs two footholds at once: a local account on the hub's PC, and another local
+  account on the target that holds one of the listener's Tailscale addresses on 47381. With both,
+  it can relay the challenge and the proofs between the real hub and the real listener, because
+  they are not bound to the TCP connection. Closing this needs channel binding: a key exchange
+  under the proof, or TLS with an exporter. Both footholds are local accounts on the user's own
+  trusted machines, so this is accepted.
 - Agents run with the user's privileges, can read anything the user can, and can reach the
   network. Prompt injection through files, web pages or messages can make an agent misbehave
   within the mode the user chose. HIRD's controls are the approval modes, visibility and stop.

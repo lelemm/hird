@@ -305,7 +305,8 @@ fn via(transport: &TargetTransport) -> Option<TargetTransport> {
     match transport {
         TargetTransport::Ssh(_) | TargetTransport::Wsl(_) => Some(transport.clone()),
         TargetTransport::WindowsInterop(_) => Some(TargetTransport::Local(hird_protocol::attach::LocalTransport {})),
-        TargetTransport::Local(_) | TargetTransport::Unknown(_) => None,
+        // The wizard of docs/decisions/tailnet-transport.md gives tailnet targets their route.
+        TargetTransport::Local(_) | TargetTransport::Tailnet(_) | TargetTransport::Unknown(_) => None,
     }
 }
 
@@ -405,6 +406,9 @@ impl Core {
             TargetTransport::Local(_) => return Some("This is the hub's own computer.".into()),
             // This PC's Windows, from its WSL: HIRD is installed there, nothing is downloaded.
             TargetTransport::WindowsInterop(_) => return self.transfer_connected_reason(t),
+            // Moving the hub onto a machine reached over Tailscale is the hub-move wizard's
+            // (docs/decisions/tailnet-transport.md), not built yet.
+            TargetTransport::Tailnet(_) => return Some("HIRD cannot move the hub to a machine reached over Tailscale yet.".into()),
             TargetTransport::Unknown(_) => return Some("HIRD cannot move the hub over this kind of connection.".into()),
         }
         if super::build_number(&self.cfg.build).is_none() {
@@ -1147,6 +1151,7 @@ impl Core {
         let transfer = self.transfer.as_ref().unwrap();
         let routes = &transfer.routes;
         let (mut settings, mut files) = rewrite_settings(&self.settings, &x, &transfer.host_name, Some(&ssh_dir), &to, routes);
+        files.extend(crate::transfer::tailnet_secret_file(&self.cfg.paths.data_dir));
         if let crate::protocol::TailscaleAttach::Listening { addresses, .. } = &self.tailscale {
             for address in addresses {
                 if !settings.moved_from.contains(address) {
