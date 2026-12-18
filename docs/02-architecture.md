@@ -345,10 +345,11 @@ local socket:
   several hubs can label them and see that two saved addresses reach the same one: `hubId`, a
   random id the hub makes on its first start and keeps in `hub.json`, and `hostName`, the
   hub machine's name (`COMPUTERNAME` on Windows). Both are additive; an older hub sends neither
-  and the phone knows it by its address ([14](14-android.md#several-hubs-p405)). Both ends turn on TCP keepalive (idle 90 s, then 3 probes 10 s
-  apart; the platform's defaults where it cannot set them), above Tailscale's 45 s disco
-  heartbeat window so an idle foreground screen still lets the path settle while active sends
-  remain guarded by the client's liveness watchdog. While the window is in the background the first
+  and the phone knows it by its address ([14](14-android.md#several-hubs-p405)). Both ends turn on TCP keepalive (idle 30 s, then 3 probes 10 s
+  apart; the platform's defaults where it cannot set them). In the foreground this stays below
+  Tailscale's 45 s heartbeat window on purpose: the path to the hub stays warm while the user
+  is looking, and a dead link is noticed within about a minute
+  ([foreground-keepalive](decisions/foreground-keepalive.md)). While the window is in the background the first
   probe waits 15 minutes on the client's end and 20 on the hub's (P620): nothing inside the
   tailnet needs a keepalive against NAT, and Tailscale keeps its own heartbeat (a disco ping
   every 3 s on a direct path) running for 45 s after every packet, so short probes kept the

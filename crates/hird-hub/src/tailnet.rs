@@ -41,10 +41,12 @@ const RETRY_FIRST: Duration = Duration::from_secs(1);
 pub const RETRY_MAX: Duration = Duration::from_secs(60);
 /// Connections being authorised at once; more are closed at once.
 const MAX_PENDING: usize = 8;
-/// TCP keepalive on both ends while in the foreground: above Tailscale's 45 s
-/// `sessionActiveTimeout` so an idle reading screen lets Tailscale's 3 s disco heartbeat
-/// settle, while active sends still use the 2.5 s liveness probe (P618).
-pub(crate) const KEEPALIVE_IDLE: Duration = Duration::from_secs(90);
+/// TCP keepalive on both ends while the window is in the foreground: below Tailscale's 45 s
+/// `sessionActiveTimeout`, so the path to the hub stays warm while the user is looking. At
+/// 90 s (android-battery) every pause longer than 45 s let the path go cold and the next send
+/// or open waited for it ([foreground-keepalive](../../../docs/decisions/foreground-keepalive.md)).
+/// A dead link in front is noticed within about a minute (30 s, then 3 probes 10 s apart).
+pub(crate) const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
 const KEEPALIVE_PROBES: u32 = 3;
 
