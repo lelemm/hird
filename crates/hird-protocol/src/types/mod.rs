@@ -6,6 +6,7 @@
 //! [`crate::dialect`] layer translates them to and from the wire at the negotiated version.
 
 mod capability;
+mod dashboard;
 mod desktop;
 mod dialog;
 mod event;
@@ -39,6 +40,7 @@ mod voice;
 mod voice_call;
 
 pub use capability::*;
+pub use dashboard::*;
 pub use dialog::*;
 pub use event::*;
 pub use forge::*;

@@ -1125,7 +1125,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "meshProjects" | "portForward" | "hubHost" | "hubHostRoutes" | "tailnetEnroll" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "projectsFolder" | "meshClone" | "textSearch" | "worktrees" | "worktreeBase" | "targetBrowser" | "targetBrowserSuggest" | "targetBrowserLossless" | "projectDefaultTier" | "threadWake" | "schedules" | "scheduleForgeEvents" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "meshProjects" | "portForward" | "hubHost" | "hubHostRoutes" | "tailnetEnroll" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "projectsFolder" | "meshClone" | "textSearch" | "worktrees" | "worktreeBase" | "targetBrowser" | "targetBrowserSuggest" | "targetBrowserLossless" | "projectDefaultTier" | "threadWake" | "schedules" | "scheduleForgeEvents" | "dashboards" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -1714,6 +1714,665 @@ export interface DaemonStatusResult {
    */
   stateFormat: number;
 }
+
+/**
+ * The answer to a `dashboardAccess` request.
+ */
+export interface DashboardAccessAnswer {
+  /**
+   * Whether the user allowed it.
+   */
+  allow: boolean;
+}
+
+/**
+ * `dashboard/access/answer`: the user's change to a dashboard's **Access** list. Pending
+ * `dashboardAccess` requests are answered with `request/respond`; this revokes a grant
+ * (`allow: false`) or grants a thread directly.
+ */
+export interface DashboardAccessAnswerParams {
+  /**
+   * Allow, or revoke.
+   */
+  allow: boolean;
+  /**
+   * The thread allowed or revoked.
+   */
+  caller: Address;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The pending request this answers, if any.
+   */
+  requestId?: RequestId | null;
+  /**
+   * The owner thread.
+   */
+  thread: ThreadId;
+}
+
+/**
+ * "An agent of another project wants to update this dashboard" (`dashboard_request_access`):
+ * raised by `hirdd` in the owner thread, answered only by the user from a client.
+ */
+export interface DashboardAccessRequest {
+  /**
+   * The thread that asks.
+   */
+  caller: Address;
+  /**
+   * Its title.
+   */
+  callerTitle: string;
+  /**
+   * Its machine's name.
+   */
+  machine: string;
+  /**
+   * Its project's name, when it has one.
+   */
+  project?: string | null;
+  /**
+   * Why, in the agent's words (≤ 400 characters).
+   */
+  reason: string;
+}
+
+/**
+ * One accepted update, for the dashboard's **Activity**.
+ */
+export interface DashboardActivityEntry {
+  /**
+   * When, Unix milliseconds.
+   */
+  at: number;
+  /**
+   * Who.
+   */
+  by: Address;
+  /**
+   * Who, readable.
+   */
+  byLabel?: string | null;
+  /**
+   * A define, not an update.
+   */
+  define?: boolean;
+  /**
+   * The metrics it changed.
+   */
+  metrics: string[];
+  /**
+   * The revision it made.
+   */
+  rev: number;
+}
+
+/**
+ * `dashboard/activity` result: the last 200 accepted updates, newest first.
+ */
+export interface DashboardActivityResult {
+  /**
+   * The entries.
+   */
+  entries: DashboardActivityEntry[];
+}
+
+/**
+ * A table column's alignment.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DashboardAlign = "left" | "center" | "right";
+
+/**
+ * Who calls a dashboard tool from another target, stamped by the caller's `hirdd` from its
+ * ticket (the hub has checked that the caller is a thread of that target).
+ */
+export interface DashboardCaller {
+  /**
+   * Its machine's name.
+   */
+  machine: string;
+  /**
+   * Its project.
+   */
+  project?: DashboardProject | null;
+  /**
+   * The caller's title.
+   */
+  title: string;
+}
+
+/**
+ * `dashboard/changed` (hirdd → host): a dashboard changed. Every change carries `summary`
+ * (absent once the dashboard was removed). For a dashboard the host watches
+ * (`dashboard/watch`), it also carries what changed — `spec` after a define, `values` of the
+ * changed metrics (`null`: the value was cleared or dropped), `access` when the list changed —
+ * coalesced to at most 10 a second.
+ */
+export interface DashboardChangedParams {
+  /**
+   * Watched only: the **Access** list, when it changed.
+   */
+  access?: DashboardGrant[] | null;
+  /**
+   * Whether it is published now.
+   */
+  published: boolean;
+  /**
+   * The revision now.
+   */
+  rev: number;
+  /**
+   * Watched only: the new spec.
+   */
+  spec?: DashboardSpec | null;
+  /**
+   * The dashboard as listed; absent: removed (the thread was archived or deleted).
+   */
+  summary?: DashboardSummary | null;
+  /**
+   * The owner thread.
+   */
+  thread: ThreadId;
+  /**
+   * Watched only: changed metrics.
+   */
+  values?: ({ [key: string]: DashboardMetricValue | null }) | null;
+}
+
+/**
+ * How a `chart` draws its series.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DashboardChartKind = "line" | "area" | "bar";
+
+/**
+ * One column of a `table` metric.
+ */
+export interface DashboardColumn {
+  /**
+   * Alignment; left when absent.
+   */
+  align?: DashboardAlign | null;
+  /**
+   * The cell key in each row (`[a-z][a-z0-9_]{0,47}`).
+   */
+  id: string;
+  /**
+   * The header.
+   */
+  label: string;
+}
+
+/**
+ * `dashboardGet` (routed to the owner's target): the tool's arguments.
+ */
+export interface DashboardGetQuery {
+  /**
+   * The caller.
+   */
+  caller: DashboardCaller;
+  /**
+   * The dashboard (owner thread address).
+   */
+  dashboard: Address;
+  /**
+   * Only these metrics.
+   */
+  metrics?: string[] | null;
+  /**
+   * Include values.
+   */
+  values?: boolean;
+}
+
+/**
+ * A thread of another project the user allowed to write to a dashboard.
+ */
+export interface DashboardGrant {
+  /**
+   * The allowed thread.
+   */
+  caller: Address;
+  /**
+   * When the user allowed it, Unix milliseconds.
+   */
+  grantedAt: number;
+  /**
+   * Readable: `"build-bot" on devbox`.
+   */
+  label: string;
+  /**
+   * Its project's name, when it has one.
+   */
+  project?: string | null;
+}
+
+/**
+ * `dashboard/list`: every dashboard of the target, published or not.
+ */
+export type DashboardListParams = { [key: string]: unknown };
+
+/**
+ * `dashboardList` (answered by the hub from the dashboards its targets announced).
+ */
+export interface DashboardListQuery {
+  /**
+   * Every project.
+   */
+  all?: boolean;
+  /**
+   * The caller.
+   */
+  caller: DashboardCaller;
+  /**
+   * Another project, by name; the caller's own when absent.
+   */
+  project?: string | null;
+}
+
+/**
+ * `dashboard/list` result.
+ */
+export interface DashboardListResult {
+  /**
+   * The dashboards.
+   */
+  dashboards: DashboardSummary[];
+}
+
+/**
+ * One metric of a spec. Which optional fields apply depends on `type` (docs/19-dashboards.md#metrics).
+ */
+export interface DashboardMetric {
+  /**
+   * `table`: 1–16 columns.
+   */
+  columns?: DashboardColumn[] | null;
+  /**
+   * `number`: decimals shown.
+   */
+  decimals?: number | null;
+  /**
+   * What it means, for agents that feed it (≤ 500 characters).
+   */
+  description?: string | null;
+  /**
+   * `text`: plain (default) or Markdown.
+   */
+  format?: DashboardTextFormat | null;
+  /**
+   * `table`: the key column, needed for `upsert` and `remove`.
+   */
+  key?: string | null;
+  /**
+   * The label shown with it.
+   */
+  label: string;
+  /**
+   * `number`: upper bound; lets a `progress` widget draw a number.
+   */
+  max?: number | null;
+  /**
+   * `number`: lower bound (for display).
+   */
+  min?: number | null;
+  /**
+   * `series` (1–2000, default 500) and `list` (1–500, default 100): how many are kept,
+   * newest kept.
+   */
+  retain?: number | null;
+  /**
+   * `series`: the names of the series; absent = one unnamed series (points `{ t, v }`).
+   */
+  series?: string[] | null;
+  /**
+   * Seconds after which an unwritten value is drawn muted.
+   */
+  staleAfter?: number | null;
+  /**
+   * The metric's type.
+   */
+  type: DashboardMetricType;
+  /**
+   * Unit shown after the value.
+   */
+  unit?: string | null;
+}
+
+/**
+ * A metric's type.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DashboardMetricType = "number" | "text" | "status" | "progress" | "series" | "table" | "list";
+
+/**
+ * A metric's current value and who wrote it.
+ */
+export interface DashboardMetricValue {
+  /**
+   * When it was last written, Unix milliseconds (`hirdd`'s clock).
+   */
+  updatedAt: number;
+  /**
+   * Who last wrote it, stamped by `hirdd` from the caller's ticket.
+   */
+  updatedBy: Address;
+  /**
+   * That writer, readable: `"build-bot" on arch`.
+   */
+  updatedByLabel?: string | null;
+  /**
+   * The value; its shape depends on the metric's type (see the module docs).
+   */
+  value: unknown;
+}
+
+/**
+ * What an update does to a metric.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DashboardOp = "set" | "append" | "upsert" | "remove" | "clear";
+
+/**
+ * The project a dashboard or a caller belongs to, for the same-project rule: two are the same
+ * project when their known repository identities are equal, or when they are the same
+ * registration on the same target.
+ */
+export interface DashboardProject {
+  /**
+   * The registration.
+   */
+  id?: ProjectId | null;
+  /**
+   * Its repository identity, when known.
+   */
+  identity?: ProjectIconRepoIdentity | null;
+  /**
+   * Its name.
+   */
+  name: string;
+  /**
+   * The target of the registration.
+   */
+  target: TargetId;
+}
+
+/**
+ * `dashboardRequestAccess` (routed to the owner's target).
+ */
+export interface DashboardRequestAccessQuery {
+  /**
+   * The caller.
+   */
+  caller: DashboardCaller;
+  /**
+   * The dashboard (owner thread address).
+   */
+  dashboard: Address;
+  /**
+   * Why (≤ 400 characters).
+   */
+  reason: string;
+}
+
+/**
+ * A section of the layout.
+ */
+export interface DashboardSection {
+  /**
+   * Heading; none when absent.
+   */
+  title?: string | null;
+  /**
+   * Its widgets, in order.
+   */
+  widgets: DashboardWidget[];
+}
+
+/**
+ * `dashboard/settled` (hub → hirdd): the owner thread's hub-owned **Settled** flag, sent when it
+ * changes (settle, unsettle, reopen on a user message, auto settle) and, for every dashboard
+ * of the target, when the target connects. A settled owner's dashboard is unpublished; `hirdd`
+ * keeps the last value it was told while the hub is away.
+ */
+export interface DashboardSettledParams {
+  /**
+   * Whether it is settled now.
+   */
+  settled: boolean;
+  /**
+   * The owner thread.
+   */
+  thread: ThreadId;
+}
+
+/**
+ * The whole of a dashboard, for a window that starts watching it.
+ */
+export interface DashboardSnapshot {
+  /**
+   * Threads of other projects the user allowed (the **Access** list).
+   */
+  access?: DashboardGrant[];
+  /**
+   * Whether it is published. A settled owner's dashboard is shown frozen.
+   */
+  published: boolean;
+  /**
+   * The revision: grows by one with each accepted define or update.
+   */
+  rev: number;
+  /**
+   * The spec; absent before the first `dashboard_define`.
+   */
+  spec?: DashboardSpec | null;
+  /**
+   * The owner thread.
+   */
+  thread: ThreadId;
+  /**
+   * Metric id → value. A metric never written is absent.
+   */
+  values?: { [key: string]: DashboardMetricValue };
+}
+
+/**
+ * A dashboard's design, as its owner wrote it with `dashboard_define` (≤ 64 KiB).
+ */
+export interface DashboardSpec {
+  /**
+   * One line about it.
+   */
+  description?: string | null;
+  /**
+   * Sections, in order. At most 64 widgets in all.
+   */
+  layout: DashboardSection[];
+  /**
+   * Metric id (`[a-z][a-z0-9_]{0,47}`) → metric. At most 128.
+   */
+  metrics: { [key: string]: DashboardMetric };
+  /**
+   * Title.
+   */
+  title: string;
+}
+
+/**
+ * One dashboard, as listed (`dashboard/list`, `dashboard_list`, `dashboard/changed`).
+ */
+export interface DashboardSummary {
+  /**
+   * The spec's description.
+   */
+  description?: string | null;
+  /**
+   * The dashboard's id: its owner thread's address.
+   */
+  id: Address;
+  /**
+   * How many metrics the spec has.
+   */
+  metricCount: number;
+  /**
+   * The owner thread's title.
+   */
+  ownerTitle: string;
+  /**
+   * The owner thread's project.
+   */
+  project?: DashboardProject | null;
+  /**
+   * Listed and writable: defined, and the owner is not settled.
+   */
+  published: boolean;
+  /**
+   * The revision.
+   */
+  rev: number;
+  /**
+   * The owner thread.
+   */
+  thread: ThreadId;
+  /**
+   * The spec's title.
+   */
+  title: string;
+}
+
+/**
+ * How a `text` metric is drawn.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DashboardTextFormat = "plain" | "markdown";
+
+/**
+ * `dashboard/get`, `dashboard/watch`, `dashboard/unwatch`, `dashboard/activity`: one dashboard.
+ */
+export interface DashboardThreadParams {
+  /**
+   * The owner thread.
+   */
+  thread: ThreadId;
+}
+
+/**
+ * One update operation (`dashboard_update`'s `updates[]`).
+ */
+export interface DashboardUpdate {
+  /**
+   * `append` to a `list`.
+   */
+  items?: unknown[] | null;
+  /**
+   * `remove` from a `table`: key cell values.
+   */
+  keys?: unknown[] | null;
+  /**
+   * The metric.
+   */
+  metric: string;
+  /**
+   * `set`, `append`, `upsert`, `remove` or `clear`.
+   */
+  op: DashboardOp;
+  /**
+   * `append` to a `series`.
+   */
+  points?: unknown[] | null;
+  /**
+   * `append` or `upsert` to a `table`.
+   */
+  rows?: unknown[] | null;
+  /**
+   * `set`: the new value.
+   */
+  value?: unknown;
+}
+
+/**
+ * `dashboardUpdate` (routed to the owner's target).
+ */
+export interface DashboardUpdateQuery {
+  /**
+   * The caller.
+   */
+  caller: DashboardCaller;
+  /**
+   * The dashboard (owner thread address).
+   */
+  dashboard: Address;
+  /**
+   * The tool call's operation id: the same id is applied once.
+   */
+  opId: OpId;
+  /**
+   * 1–64 operations, applied atomically.
+   */
+  updates: DashboardUpdate[];
+}
+
+/**
+ * One widget of a section. Which optional fields apply depends on `type` (docs/19-dashboards.md#layout).
+ */
+export interface DashboardWidget {
+  /**
+   * Rows, 1–4 (default 1).
+   */
+  height?: number | null;
+  /**
+   * `html`: the page (≤ 32 KiB), drawn in a sandboxed frame.
+   */
+  html?: string | null;
+  /**
+   * `chart`: line, area or bar.
+   */
+  kind?: DashboardChartKind | null;
+  /**
+   * The metric it shows (every widget but `html`, and `markdown` with static `text`).
+   */
+  metric?: string | null;
+  /**
+   * `html`: the metrics its page receives through `hird.onValues`.
+   */
+  metrics?: string[] | null;
+  /**
+   * `markdown`: static text, instead of a metric.
+   */
+  text?: string | null;
+  /**
+   * Title; the metric's label when absent.
+   */
+  title?: string | null;
+  /**
+   * `stat`: a `series` metric drawn as a sparkline.
+   */
+  trend?: string | null;
+  /**
+   * The widget's type.
+   */
+  type: DashboardWidgetType;
+  /**
+   * Columns of the 12-column grid, 1–12 (default 4).
+   */
+  width?: number | null;
+}
+
+/**
+ * A widget's type.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DashboardWidgetType = "stat" | "status" | "progress" | "chart" | "table" | "list" | "markdown" | "html";
 
 /**
  * The nature of a decision the harness offers. The UI renders the offered decisions; it
@@ -4906,7 +5565,15 @@ export type MeshQuery = ({
   tool: "cloneChunk";
 } & CloneChunkQuery) | ({
   tool: "cloneStatus";
-} & CloneStatusQuery);
+} & CloneStatusQuery) | ({
+  tool: "dashboardList";
+} & DashboardListQuery) | ({
+  tool: "dashboardGet";
+} & DashboardGetQuery) | ({
+  tool: "dashboardUpdate";
+} & DashboardUpdateQuery) | ({
+  tool: "dashboardRequestAccess";
+} & DashboardRequestAccessQuery);
 
 /**
  * `mesh/query`. Sent by the source `hirdd` to the hub with `target` = destination; the hub
@@ -7154,7 +7821,9 @@ export type RequestItem = ({
   requestKind: "scheduleProposal";
 } & ScheduleProposalRequest) | ({
   requestKind: "browserPermission";
-} & BrowserPermissionRequest));
+} & BrowserPermissionRequest) | ({
+  requestKind: "dashboardAccess";
+} & DashboardAccessRequest));
 
 /**
  * How a request was resolved.
@@ -7231,7 +7900,9 @@ export type RequestResponse = ({
   requestKind: "scheduleProposal";
 } & ScheduleProposalAnswer) | ({
   requestKind: "browserPermission";
-} & BrowserPermissionAnswer);
+} & BrowserPermissionAnswer) | ({
+  requestKind: "dashboardAccess";
+} & DashboardAccessAnswer);
 
 /**
  * The state of a request item. Always exactly one.
@@ -10525,6 +11196,11 @@ export interface ThreadStartParams {
    */
   project?: ProjectId | null;
   /**
+   * The thread's main view (**New ▸ Dashboard**: `dashboard`, under the target's
+   * `dashboards` feature). Absent: the chat.
+   */
+  surface?: ThreadSurface | null;
+  /**
    * Use Ultrafast for the turn and subsequent turns.
    */
   ultrafast?: boolean | null;
@@ -10799,6 +11475,11 @@ export interface ThreadSummary {
    */
   subagent?: HarnessSubagent | null;
   /**
+   * The thread's main view; absent: the chat. `dashboard`: a dashboard thread
+   * (docs/19-dashboards.md). Set once, at `thread/start`, and kept by a fork.
+   */
+  surface?: ThreadSurface | null;
+  /**
    * Harness title, or first prompt, or user override.
    */
   title: string;
@@ -10830,6 +11511,13 @@ export interface ThreadSummary {
    */
   worktree?: WorktreeRef | null;
 }
+
+/**
+ * What a thread's main view is.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ThreadSurface = "dashboard";
 
 /**
  * `thread/sync`: incremental thread index.

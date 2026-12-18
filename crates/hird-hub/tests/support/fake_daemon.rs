@@ -239,6 +239,7 @@ pub fn summary(id: &str) -> ThreadSummary {
         permission_mode: None,
         turn_active: None,
         running_commands: None,
+        surface: None,
     }
 }
 

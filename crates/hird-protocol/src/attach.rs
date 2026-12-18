@@ -373,6 +373,15 @@ pub mod names {
     pub const BROWSER_HOST: &str = "hub/browser/host";
     pub const BROWSER_HOST_CHANGED: &str = "hub/browser/hostChanged";
     pub const BROWSER_CALL: &str = "hub/browser/call";
+    /// Window → hub. Watch one dashboard (`HubDashboardWatchParams`); answers its
+    /// `DashboardSnapshot`. Watching another replaces it (docs/19-dashboards.md).
+    pub const DASHBOARD_WATCH: &str = "hub/dashboard/watch";
+    /// Window → hub. Stop watching (`HubDashboardWatchParams`).
+    pub const DASHBOARD_UNWATCH: &str = "hub/dashboard/unwatch";
+    /// Hub → window. Changed metrics of the watched dashboard (`HubDashboardDelta`).
+    pub const DASHBOARD_DELTA: &str = "hub/dashboard/delta";
+    /// Hub → window. The watched dashboard's new spec (`HubDashboardSpec`).
+    pub const DASHBOARD_SPEC: &str = "hub/dashboard/spec";
     /// Preview listener management.
     pub const PREVIEW_PROXY: &str = "hub/preview/proxy";
     /// Window → hub. A tunnel to the target over this attach connection (P380).
@@ -1750,6 +1759,10 @@ pub struct DaemonSummary {
     /// The daemon runs schedules on forge events (P627).
     #[serde(default)]
     pub schedule_forge_events: bool,
+    /// The daemon keeps dashboards (feature `dashboards`, docs/19-dashboards.md): **New ▸
+    /// Dashboard** may start a dashboard thread there.
+    #[serde(default)]
+    pub dashboards: bool,
     /// The daemon finds and probes RDP endpoints (`desktop/endpoints`, `desktop/probe`, docs/18-desktop.md).
     #[serde(default)]
     pub remote_desktop: bool,

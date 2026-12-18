@@ -134,6 +134,12 @@ enum Call {
     TargetBrowser(target_browser::TbCall),
     /// `hub/inbox/list` (P418).
     Inboxes,
+    /// `hub/dashboard/watch` (docs/19-dashboards.md).
+    DashboardWatch(ThreadKey),
+    /// `dashboard/activity`.
+    DashboardActivity(ThreadKey),
+    /// A dashboard call whose answer changes nothing here (`unwatch`, `access/answer`).
+    DashboardIgnore,
     /// An import through the hub (P445, `client/imports.rs`): a theme; a font's blob begun,
     /// a piece of it, all of it; the font stored; the hub's fonts; a piece of one.
     ImportTheme(u64),
@@ -356,6 +362,7 @@ mod notices;
 pub use notices::{ClientError, NoticeTone, notice_sentence};
 use notices::NoticeCondition;
 pub use imports::{HubFont, ImportFailure, ImportOutcome};
+mod dashboards;
 mod inbox;
 mod limits;
 mod queue;
@@ -1911,6 +1918,7 @@ impl Client {
                 self.catalog_list();
                 self.hub_fonts_may_have_changed();
                 self.load_inboxes();
+                self.rewatch_dashboard();
                 self.load_rate_limits();
                 self.load_ssh_records();
                 self.load_tailnet_machines();
@@ -2301,6 +2309,7 @@ impl Client {
                 self.on_tailnet_result(c, result);
             }
             Call::Inboxes => self.on_inboxes(result),
+            c @ (Call::DashboardWatch(_) | Call::DashboardActivity(_) | Call::DashboardIgnore) => self.on_dashboard_result(c, result),
             Call::InboxRespond { target, request_id } => self.clear_dialog_request(&target, &request_id),
             Call::InboxCheck(target) => self.on_inbox_check(&target, result),
             Call::TurnStart { key, draft, op } => {
@@ -2380,6 +2389,7 @@ impl Client {
                         permission_mode: None,
                         turn_active: None,
                         running_commands: None,
+                        surface: None,
                     };
                     self.state.upsert_summary(&target, summary);
                 }
@@ -3246,6 +3256,7 @@ impl Client {
                 self.on_tailnet_error(c, error);
             }
             Call::Inboxes | Call::InboxCheck(_) => {}
+            c @ (Call::DashboardWatch(_) | Call::DashboardActivity(_) | Call::DashboardIgnore) => self.on_dashboard_error(c, &error),
             Call::InboxRespond { target, request_id } => self.on_inbox_respond_error(&target, &request_id, &error),
             c @ (Call::ForgePrs(_) | Call::ForgePrepare(_) | Call::ForgeCreate(_) | Call::ForgeAsk(_)) => self.on_forge_error(c, error),
             Call::BudgetStatus(root) if error.code == ErrorCode::ThreadNotFound => {
@@ -3349,6 +3360,8 @@ impl Client {
             }
             "hub/tailscale/status" => self.state.hub.tailscale_status = crate::state::tailscale_status_line(&params),
             attach::names::INBOX_CHANGED => self.on_inbox_changed(params),
+            attach::names::DASHBOARD_SPEC => self.on_dashboard_spec(params),
+            attach::names::DASHBOARD_DELTA => self.on_dashboard_delta(params),
             attach::names::NOTIFICATIONS_REQUESTS => {
                 if let Ok(feed) = serde_json::from_value(params) {
                     self.state.hub.request_feed = Some(feed);
@@ -4595,6 +4608,7 @@ impl Client {
             draft: Draft::default(),
             schedule: None,
             peers: Vec::new(),
+            surface: None,
         });
         self.state.selection = Selection::NewThread(id);
         id
@@ -4849,6 +4863,9 @@ impl Client {
         }
         if !draft.peers.is_empty() {
             params["peers"] = json!(draft.peers);
+        }
+        if let Some(surface) = &draft.surface {
+            params["surface"] = json!(surface);
         }
         let mut sent = draft.clone();
         sent.instance = Some(instance);

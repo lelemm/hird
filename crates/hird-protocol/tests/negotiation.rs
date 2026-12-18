@@ -436,6 +436,7 @@ fn start_thread_flow() {
         mode: None,
         fast: Some(true),
         ultrafast: None,
+        surface: None,
         input: vec![InputPart::text("go")],
     };
     let id = flows::start_thread(&mut session, &command).unwrap();

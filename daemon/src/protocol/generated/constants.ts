@@ -32,6 +32,14 @@ import type {
   DaemonHandoverParams,
   DaemonHandoverResult,
   DaemonStatusResult,
+  DashboardAccessAnswerParams,
+  DashboardActivityResult,
+  DashboardChangedParams,
+  DashboardListParams,
+  DashboardListResult,
+  DashboardSettledParams,
+  DashboardSnapshot,
+  DashboardThreadParams,
   DesktopEndpointsResult,
   DesktopEntraSignInParams,
   DesktopEntraSignInRemoveParams,
@@ -467,6 +475,13 @@ export const METHODS = {
   SCHEDULE_SET_PAUSED: "schedule/setPaused",
   SCHEDULE_RUN_NOW: "schedule/runNow",
   SCHEDULE_DELETE: "schedule/delete",
+  DASHBOARD_LIST: "dashboard/list",
+  DASHBOARD_GET: "dashboard/get",
+  DASHBOARD_WATCH: "dashboard/watch",
+  DASHBOARD_UNWATCH: "dashboard/unwatch",
+  DASHBOARD_ACTIVITY: "dashboard/activity",
+  DASHBOARD_SETTLED: "dashboard/settled",
+  DASHBOARD_ACCESS_ANSWER: "dashboard/access/answer",
   TARGET_BROWSER_LIST: "targetBrowser/list",
   TARGET_BROWSER_PAIR: "targetBrowser/pair",
   TARGET_BROWSER_UNPAIR: "targetBrowser/unpair",
@@ -501,6 +516,7 @@ export const METHODS = {
 
 /** Every notification method name. */
 export const NOTIFICATIONS = {
+  DASHBOARD_CHANGED: "dashboard/changed",
   PROVIDER_UPDATED: "provider/updated",
   PROVIDER_INSTANCE_MAINTENANCE: "providerInstance/maintenance",
   THREAD_UPDATED: "thread/updated",
@@ -899,6 +915,20 @@ export interface RequestMap {
   "schedule/runNow": { params: ScheduleIdParams; result: ScheduleResult };
   /** **Delete** a schedule. Its runs stay as ordinary threads. */
   "schedule/delete": { params: ScheduleIdParams; result: Empty };
+  /** Every dashboard of the target, published or not. */
+  "dashboard/list": { params: DashboardListParams; result: DashboardListResult };
+  /** One dashboard's snapshot: spec, values, revision, published, access. */
+  "dashboard/get": { params: DashboardThreadParams; result: DashboardSnapshot };
+  /** Start receiving a dashboard's changes in `dashboard/changed`; answers its snapshot. */
+  "dashboard/watch": { params: DashboardThreadParams; result: DashboardSnapshot };
+  /** Stop receiving a dashboard's changes. */
+  "dashboard/unwatch": { params: DashboardThreadParams; result: Empty };
+  /** A dashboard's last 200 accepted updates (**Activity**). */
+  "dashboard/activity": { params: DashboardThreadParams; result: DashboardActivityResult };
+  /** The owner thread's **Settled** flag (hub-owned): settled unpublishes, unsettled publishes. */
+  "dashboard/settled": { params: DashboardSettledParams; result: Empty };
+  /** The user changes a dashboard's **Access** list (revoke, or allow a thread). */
+  "dashboard/access/answer": { params: DashboardAccessAnswerParams; result: Empty };
   /** The target's browsers and profiles, with the extension's state in each. */
   "targetBrowser/list": { params: Empty; result: TargetBrowserListResult };
   /** Issue a one-time code for pairing a profile's extension. */
@@ -963,6 +993,8 @@ export interface RequestMap {
 
 /** Params type of every notification. */
 export interface NotificationMap {
+  /** A dashboard changed (docs/19-dashboards.md). */
+  "dashboard/changed": DashboardChangedParams;
   /** An instance's descriptor changed. */
   "provider/updated": ProviderUpdatedParams;
   /** A sign-in the user started has ended (P633, *Proposed*). */
@@ -1208,6 +1240,13 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "schedule/setPaused": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "schedule/runNow": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "schedule/delete": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "dashboard/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "dashboard/get": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
+  "dashboard/watch": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
+  "dashboard/unwatch": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "dashboard/activity": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "dashboard/settled": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "dashboard/access/answer": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "targetBrowser/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "targetBrowser/pair": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "targetBrowser/unpair": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
@@ -1248,6 +1287,7 @@ export interface NotificationInfo {
 
 /** Static facts about every notification. */
 export const NOTIFICATION_INFO: { readonly [N in keyof NotificationMap]: NotificationInfo } = {
+  "dashboard/changed": { direction: "daemonToHost", class: "control" },
   "provider/updated": { direction: "daemonToHost", class: "control" },
   "providerInstance/maintenance": { direction: "daemonToHost", class: "control" },
   "thread/updated": { direction: "daemonToHost", class: "control" },

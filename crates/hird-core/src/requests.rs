@@ -294,6 +294,20 @@ pub fn browser_permission_text(b: &hird_protocol::BrowserPermissionRequest, mach
     }
 }
 
+/// The title of a `dashboardAccess` request (docs/19-dashboards.md#who-may-write).
+pub const DASHBOARD_ACCESS_TITLE: &str = "An agent of another project wants to update this dashboard";
+
+/// Who asks, from which project and machine, why, and what allowing means.
+pub fn dashboard_access_text(d: &hird_protocol::DashboardAccessRequest, pending: bool) -> String {
+    let project = d.project.as_deref().map_or_else(|| " (no project)".to_owned(), |p| format!(" in project \"{p}\""));
+    let head = format!("\"{}\"{project} on {} wants to update this dashboard: {}", d.caller_title, d.machine, d.reason);
+    if pending {
+        format!("{head}\n\nAllowing lets that thread (not its whole project) write this dashboard's values until the dashboard stops being published or you revoke it from the dashboard's Access list.")
+    } else {
+        head
+    }
+}
+
 /// A one-line, masked summary of an answer.
 pub fn answer_summary(body: &RequestBody, answer: &RequestResponse) -> String {
     match (body, answer) {
@@ -322,6 +336,7 @@ pub fn answer_summary(body: &RequestBody, answer: &RequestResponse) -> String {
         (RequestBody::Dialog(d), RequestResponse::Dialog(ans)) => crate::dialogs::summary(d, ans),
         (_, RequestResponse::ScheduleProposal(_)) => crate::schedules::proposal_summary(answer).unwrap_or_default().to_owned(),
         (_, RequestResponse::BrowserPermission(ans)) => if ans.allow { "Allowed".to_owned() } else { "Denied".to_owned() },
+        (_, RequestResponse::DashboardAccess(ans)) => if ans.allow { "Allowed".to_owned() } else { "Denied".to_owned() },
         (_, RequestResponse::Unknown(_)) if crate::permission::summary(answer).is_some() => {
             crate::permission::summary(answer).unwrap_or_default()
         }
@@ -341,6 +356,7 @@ fn verb(body: &RequestBody, answer: Option<&RequestResponse>) -> &'static str {
             }
         }
         (_, Some(RequestResponse::BrowserPermission(ans))) => if ans.allow { "Allowed" } else { "Denied" },
+        (_, Some(RequestResponse::DashboardAccess(ans))) => if ans.allow { "Allowed" } else { "Denied" },
         _ => "Answered",
     }
 }

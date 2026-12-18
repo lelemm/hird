@@ -41,6 +41,8 @@ pub struct StartThread {
     /// Ultrafast mode.
     pub ultrafast: Option<bool>,
     /// The first message.
+    /// The thread's main view (`dashboard` from **New ▸ Dashboard**); the chat when absent.
+    pub surface: Option<crate::types::ThreadSurface>,
     pub input: Vec<InputPart>,
 }
 

@@ -146,6 +146,7 @@ impl Snapshot {
                 permission_mode: None,
                 turn_active: s.turn_active,
                 running_commands: None,
+                surface: None,
                 artifacts: None,
                 wake: None,
                 resource_incident: s.resource_incident.clone(),

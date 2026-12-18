@@ -349,6 +349,9 @@ open_union! {
         ScheduleProposal(super::ScheduleProposalRequest) = "scheduleProposal",
         /// Permission for an agent to use a browser profile on its machine (P680).
         BrowserPermission(BrowserPermissionRequest) = "browserPermission",
+        /// An agent of another project asks to update a dashboard (docs/19-dashboards.md).
+        /// Raised by `hirdd` in the owner thread, answered only by the user from a client.
+        DashboardAccess(super::DashboardAccessRequest) = "dashboardAccess",
     }
 }
 
@@ -447,6 +450,8 @@ open_union! {
         ScheduleProposal(super::ScheduleProposalAnswer) = "scheduleProposal",
         /// Answers a browser permission request.
         BrowserPermission(BrowserPermissionAnswer) = "browserPermission",
+        /// Answers a dashboard access request.
+        DashboardAccess(super::DashboardAccessAnswer) = "dashboardAccess",
     }
 }
 

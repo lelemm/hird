@@ -1,0 +1,102 @@
+{
+  "thread": "th_release",
+  "rev": 42,
+  "published": true,
+  "spec": {
+    "title": "Release health",
+    "description": "What ships today and what blocks it",
+    "metrics": {
+      "blockers": {
+        "type": "table",
+        "label": "Blockers",
+        "columns": [
+          { "id": "id", "label": "#" },
+          { "id": "what", "label": "What" },
+          { "id": "owner", "label": "Owner", "align": "right" }
+        ],
+        "key": "id"
+      },
+      "build_secs": { "type": "series", "label": "Build time", "unit": "s", "series": ["linux", "windows"], "retain": 200 },
+      "ci": { "type": "status", "label": "CI on main" },
+      "log": { "type": "list", "label": "Recent events", "retain": 50 },
+      "notes": { "type": "text", "label": "Notes", "format": "markdown" },
+      "open_prs": { "type": "number", "label": "Open PRs", "description": "Open pull requests against main", "staleAfter": 3600 },
+      "release": { "type": "progress", "label": "0.2 checklist" }
+    },
+    "layout": [
+      {
+        "title": "Now",
+        "widgets": [
+          { "type": "stat", "metric": "open_prs", "width": 3 },
+          { "type": "status", "metric": "ci", "width": 3 },
+          { "type": "progress", "metric": "release", "width": 6 }
+        ]
+      },
+      {
+        "widgets": [
+          { "type": "chart", "metric": "build_secs", "width": 8, "height": 2, "kind": "line" },
+          { "type": "list", "metric": "log", "width": 4, "height": 2 },
+          { "type": "table", "metric": "blockers", "width": 12 },
+          { "type": "markdown", "metric": "notes", "width": 12 },
+          { "type": "html", "metrics": ["open_prs", "ci"], "width": 12, "height": 2, "html": "<div id=x></div><script>hird.onValues(v => x.textContent = v.open_prs)</script>" }
+        ]
+      }
+    ]
+  },
+  "values": {
+    "blockers": {
+      "value": [
+        { "id": "171", "what": "Tailnet enrol on WSL", "owner": "lead" },
+        { "id": "174", "what": "Updates envelope", "owner": 2 }
+      ],
+      "updatedAt": 1797600000000,
+      "updatedBy": "t1/th_lead",
+      "updatedByLabel": "\"Lead\" on arch"
+    },
+    "build_secs": {
+      "value": [
+        { "t": 1797599000000, "values": { "linux": 412, "windows": 655 } },
+        { "t": 1797599600000, "values": { "linux": 398, "windows": 701 } }
+      ],
+      "updatedAt": 1797599600000,
+      "updatedBy": "t2/th_build",
+      "updatedByLabel": "\"build-bot\" on devbox"
+    },
+    "ci": {
+      "value": { "level": "warn", "text": "1 flaky test" },
+      "updatedAt": 1797600000000,
+      "updatedBy": "t2/th_build",
+      "updatedByLabel": "\"build-bot\" on devbox"
+    },
+    "log": {
+      "value": [
+        { "text": "Merged #174", "level": "ok", "at": 1797599000000 },
+        { "text": "CI red on windows", "level": "error", "at": 1797599500000 }
+      ],
+      "updatedAt": 1797599500000,
+      "updatedBy": "t1/th_lead",
+      "updatedByLabel": "\"Lead\" on arch"
+    },
+    "notes": {
+      "value": "**Freeze** on Friday.",
+      "updatedAt": 1797590000000,
+      "updatedBy": "t1/th_release",
+      "updatedByLabel": "\"Release dashboard\" on arch"
+    },
+    "open_prs": {
+      "value": 7,
+      "updatedAt": 1797600000000,
+      "updatedBy": "t1/th_lead",
+      "updatedByLabel": "\"Lead\" on arch"
+    },
+    "release": {
+      "value": { "value": 9, "max": 14 },
+      "updatedAt": 1797600000000,
+      "updatedBy": "t1/th_lead",
+      "updatedByLabel": "\"Lead\" on arch"
+    }
+  },
+  "access": [
+    { "caller": "t3/th_infra", "label": "\"infra-bot\" on nas", "project": "infra", "grantedAt": 1797500000000 }
+  ]
+}
