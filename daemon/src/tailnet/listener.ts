@@ -37,6 +37,8 @@ export const MAX_PENDING = 8;
 export const WHOIS_TIMEOUT_MS = 10_000;
 export const HEADER_TIMEOUT_MS = 15_000;
 export const MAX_HEADER_BYTES = 16 * 1024;
+/** The longest the Windows HIRD lookup may take: the hub waits 15 s for the reply line. */
+export const WINDOWS_HIRD_TIMEOUT_MS = 10_000;
 const MAX_ENV = 64;
 const MAX_STAGE0 = 65_536;
 /** How much of one child's standard error reaches the log. */
@@ -91,6 +93,8 @@ export interface ListenerConfig {
   /** Inside WSL: finds the PC's Windows HIRD for the header target `"windows"`, on each such
    *  connection ([`findWindowsHird`]). */
   windowsHird?: () => Promise<WindowsHird>;
+  /** How long that lookup may take before the hub hears `unavailable` ([`WINDOWS_HIRD_TIMEOUT_MS`]). */
+  windowsHirdTimeoutMs?: number;
   env: NodeJS.ProcessEnv;
   log: (line: string) => void;
   port?: number;
@@ -617,7 +621,8 @@ export class TailnetListener {
     }
     // Windows behind this distro's node: look for its HIRD now, once the hub has proved itself.
     const windows = header.target === "windows" && this.cfg.platform === "linux" && this.cfg.inWsl && this.cfg.windowsHird
-      ? await this.cfg.windowsHird().catch((e: unknown): WindowsHird => ({ error: "unavailable", message: `cannot look for HIRD on Windows: ${(e as Error).message}` }))
+      ? (await withDeadline(this.cfg.windowsHird().catch((e: unknown): WindowsHird => ({ error: "unavailable", message: `cannot look for HIRD on Windows: ${(e as Error).message}` })), this.cfg.windowsHirdTimeoutMs ?? WINDOWS_HIRD_TIMEOUT_MS))
+        ?? { error: "unavailable", message: "Windows on this PC did not say in time where HIRD is installed. Try again." }
       : undefined;
     if (sock.destroyed) return;
     const p = plan(header, this.cfg, windows);
@@ -783,32 +788,44 @@ export function windowsToWslPath(p: string): string | undefined {
 }
 
 export interface WindowsHirdDeps {
-  /** Runs a program (reg.exe through interop, wslpath). */
-  run: (program: string, args: string[], timeoutMs: number) => Promise<RunResult>;
+  /** Runs a program (cmd.exe through interop, wslpath), in `cwd` when given. */
+  run: (program: string, args: string[], timeoutMs: number, cwd?: string) => Promise<RunResult>;
   interop: () => boolean;
   /** Whether a regular file is at this path. */
   isFile: (p: string) => boolean;
+  /** Whether a directory is at this path. */
+  isDir?: (p: string) => boolean;
 }
 
 const NO_WINDOWS_HIRD = "HIRD is not installed on Windows on this PC for the Windows user who started this distro. Install it on Windows first.";
-const LOOKUP_MS = 10_000;
+/** One interop call. The whole lookup stays well inside the hub's 15 s wait for the reply. */
+const INTEROP_MS = 4_000;
+/** One `wslpath` (no interop). */
+const WSLPATH_MS = 2_000;
+
+/** The `cmd.exe` program line that prints the record in UTF-8: through a pipe `reg.exe` writes
+ *  the OEM code page (cp850 on pt-BR), so `C:\Users\João\…` would not survive as UTF-8.
+ *  The key has no spaces and no quotes, so interop's quoting of this one argument and `cmd /c`'s
+ *  stripping of it leave it as written. */
+export const REG_QUERY_LINE = `chcp 65001>nul & reg.exe query ${HIRD_UNINSTALL_KEY} /v InstallLocation`;
 
 /** The PC's Windows HIRD as this distro reaches it: the same rule as the `windowsInterop`
  *  transport (the WSL-side path of the installed Windows `hird.exe`), found from the
- *  installation Windows Setup records for the Windows user interop runs as. Runs `reg.exe`
- *  through interop once and `wslpath` here; nothing else. */
+ *  installation Windows Setup records for the Windows user interop runs as. Runs one `cmd.exe`
+ *  (with `reg.exe` in it) through interop and `wslpath` here; nothing else. */
 export async function findWindowsHird(deps: WindowsHirdDeps): Promise<WindowsHird> {
   if (!deps.interop()) {
     return { error: "unavailable", message: "Windows interop is off in this distro, so it cannot reach Windows on this PC. Turn it on ([interop] enabled=true in /etc/wsl.conf) and restart the distro." };
   }
-  const args = ["query", HIRD_UNINSTALL_KEY, "/v", "InstallLocation"];
-  let res = await deps.run("reg.exe", args, LOOKUP_MS);
-  if (res.failure === "ENOENT") {
-    // A service's PATH may lack the Windows folders: reg.exe where Windows keeps it.
-    const conv = await deps.run("wslpath", ["-u", "C:\\Windows\\System32\\reg.exe"], LOOKUP_MS);
-    const reg = conv.code === 0 ? conv.stdout.trim() : windowsToWslPath("C:\\Windows\\System32\\reg.exe");
-    if (reg) res = await deps.run(reg, args, LOOKUP_MS);
-  }
+  // Windows' own cmd.exe, run from its own folder (a Windows working directory keeps cmd quiet,
+  // and a service's PATH may lack the Windows folders); cmd.exe from PATH when Windows is not
+  // in C:\Windows.
+  const conv = await deps.run("wslpath", ["-u", "C:\\Windows\\System32"], WSLPATH_MS);
+  const sys32 = (conv.code === 0 && conv.stdout.trim()) || windowsToWslPath("C:\\Windows\\System32")!;
+  const here = (deps.isDir ?? (() => true))(sys32);
+  const args = ["/d", "/c", REG_QUERY_LINE];
+  let res = here ? await deps.run(`${sys32}/cmd.exe`, args, INTEROP_MS, sys32) : { code: null, stdout: "", stderr: "", failure: "ENOENT" } as RunResult;
+  if (res.failure === "ENOENT") res = await deps.run("cmd.exe", args, INTEROP_MS, here ? sys32 : undefined);
   if (res.code !== 0) {
     if (res.failure && res.failure !== "ENOENT") return { error: "unavailable", message: `cannot ask Windows where HIRD is installed: ${res.failure}` };
     return { error: "unavailable", message: NO_WINDOWS_HIRD };
@@ -816,10 +833,26 @@ export async function findWindowsHird(deps: WindowsHirdDeps): Promise<WindowsHir
   const dir = parseInstallLocation(res.stdout);
   if (!dir) return { error: "unavailable", message: NO_WINDOWS_HIRD };
   const winExe = `${dir.replace(/[\\/]+$/, "")}\\hird.exe`;
-  const conv = await deps.run("wslpath", ["-u", winExe], LOOKUP_MS);
-  const exe = conv.code === 0 && conv.stdout.trim() ? conv.stdout.trim() : windowsToWslPath(winExe);
+  const exeConv = await deps.run("wslpath", ["-u", winExe], WSLPATH_MS);
+  const exe = exeConv.code === 0 && exeConv.stdout.trim() ? exeConv.stdout.trim() : windowsToWslPath(winExe);
   if (!exe || !deps.isFile(exe)) return { error: "unavailable", message: NO_WINDOWS_HIRD };
   return { exe };
+}
+
+/** How long a found Windows HIRD is used without asking Windows again (while its file exists). */
+export const WINDOWS_HIRD_CACHE_MS = 5 * 60_000;
+
+/** [`findWindowsHird`] remembering what it found: a connection within `ttlMs` whose `hird.exe`
+ *  still exists starts it at once, with no interop call. A refusal is never remembered. */
+export function cachedWindowsHird(find: () => Promise<WindowsHird>, isFile: (p: string) => boolean, ttlMs = WINDOWS_HIRD_CACHE_MS, now: () => number = Date.now): () => Promise<WindowsHird> {
+  let found: { exe: string; at: number } | undefined;
+  return async () => {
+    if (found && now() - found.at < ttlMs && isFile(found.exe)) return { exe: found.exe };
+    found = undefined;
+    const r = await find();
+    if ("exe" in r) found = { exe: r.exe, at: now() };
+    return r;
+  };
 }
 
 const TAILSCALED_SOCKETS = ["/run/tailscale/tailscaled.sock", "/var/run/tailscale/tailscaled.sock"];
@@ -879,6 +912,7 @@ export const nodeSpawner: Spawner = (program, args, env) =>
  *  starts the newest itself and exits once that one is bound. */
 export async function runListen(env: NodeJS.ProcessEnv, home: string, script: string, build?: string): Promise<void> {
   const inWsl = runningInWsl();
+  const isFile = (p: string) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
   const log = (line: string) => { process.stderr.write(`${new Date().toISOString()} ${line}\n`); };
   let handingOver = false;
   const failed = new Set<string>();
@@ -892,11 +926,12 @@ export async function runListen(env: NodeJS.ProcessEnv, home: string, script: st
     selfConnect: { program: process.execPath, args: [...process.execArgv, script, "connect"] },
     wslExe: path.join(env.SystemRoot ?? env.windir ?? "C:\\Windows", "System32", "wsl.exe"),
     ...(inWsl ? {
-      windowsHird: () => findWindowsHird({
-        run: (program, args, timeoutMs) => run(program, args, { env, timeoutMs, cwd: "/" }),
+      windowsHird: cachedWindowsHird(() => findWindowsHird({
+        run: (program, args, timeoutMs, cwd) => run(program, args, { env, timeoutMs, cwd: cwd ?? "/" }),
         interop: () => interopEnabled(),
-        isFile: p => { try { return fs.statSync(p).isFile(); } catch { return false; } },
-      }),
+        isFile,
+        isDir: p => { try { return fs.statSync(p).isDirectory(); } catch { return false; } },
+      }), isFile),
     } : {}),
     env,
     log,

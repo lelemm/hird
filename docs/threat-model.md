@@ -217,8 +217,9 @@ A change that breaks one is a finding unless the same change adds a decision tha
     interop. Nothing new listens on Windows, and nothing reaches Windows unless interop is on.
     The target is the literal string `"windows"` (no path, program or argument comes from the
     header). Only after the hub's proof matched, the listener reads interop's state from
-    `/proc/sys/fs/binfmt_misc/WSLInterop` (or `-late`), runs `reg.exe query` (from `PATH`, else
-    Windows' own `System32\reg.exe` via `wslpath`) for Windows Setup's `InstallLocation` of HIRD
+    `/proc/sys/fs/binfmt_misc/WSLInterop` (or `-late`), runs `cmd.exe /d /c "chcp 65001>nul &
+    reg.exe query <fixed key> /v InstallLocation"` (Windows' own `System32\cmd.exe` via `wslpath`,
+    else the one on `PATH`; the line is a constant) for Windows Setup's `InstallLocation` of HIRD
     under the user's `HKCU`, converts it with `wslpath -u`, and runs that folder's `hird.exe
     local-daemon` if the file exists. Whoever can write that `HKCU` key or the install folder
     is already that Windows user, so the lookup trusts nothing the user does not own. The

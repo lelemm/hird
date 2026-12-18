@@ -309,7 +309,9 @@ has its parts:
 The distro's `hirdd listen` accepts `{"target":"windows"}` only inside WSL with its own node,
 and only after the hub's proof (the distro node's secret). It then checks interop
 (`WSLInterop`/`WSLInterop-late` reads `enabled`), finds the Windows HIRD from Windows Setup's
-`InstallLocation` (`reg.exe query HKCU\…\Uninstall\{D4E51E77-…}_is1`, then `wslpath -u`), and
+`InstallLocation` (`reg.exe query HKCU\…\Uninstall\{D4E51E77-…}_is1` inside `cmd.exe` after
+`chcp 65001`, so a non-ASCII path survives; then `wslpath -u`; at most 10 s, remembered 5
+minutes), and
 bridges one `hird.exe local-daemon` child with `"stage0":false, "os":"windows"`. It refuses with
 `unavailable` (*Windows interop is off in this distro…*, *HIRD is not installed on Windows on
 this PC…*) or `badRequest` (not a WSL distro). The hub's `TailnetTransport` has `windows: {}`
@@ -321,7 +323,10 @@ Verified 2026-12-18 in a Windows 11 VM (WSL 3.0.5, an Ubuntu 24.04 WSL2 distro, 
 0.1.0+1067 from Windows Setup): this listener code in the distro, with only `tailscale` faked,
 proved the secret, ran `hird.exe local-daemon` through interop, and the Windows `hirdd` answered
 `initialize`; interop off, `hird.exe` missing, `InstallLocation` missing and `reg.exe` off `PATH`
-each behaved as above. Not verified: two real tailnet nodes, and the listener as the distro's
+each behaved as above. Checked again after the UTF-8 fix with HIRD installed in
+`C:\Programas\Instalação\HIRD` (OEM code page 437): plain `reg.exe` through the pipe wrote
+`Instala\x87ao`, the `chcp 65001` query read the path whole, the lookup took about 0.2 s, and a
+second connection used the remembered `hird.exe`. Not verified: two real tailnet nodes, and the listener as the distro's
 systemd user service.
 
 **While the distro is stopped** (its node offline on the tailnet), the distro's targets and the

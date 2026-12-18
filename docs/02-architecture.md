@@ -1145,10 +1145,15 @@ listens nowhere and looks again every 30 s. Each connection then goes through th
    WSL-side path of the installed `hird.exe`): WSL interop must be on
    (`/proc/sys/fs/binfmt_misc/WSLInterop` or `WSLInterop-late` reads `enabled`), and
    `reg.exe query HKCU\…\Uninstall\{D4E51E77-CEB5-41FA-9AE5-81FBD3469914}_is1 /v
-   InstallLocation` (Windows Setup's record, [install](install.md#what-goes-where); `reg.exe`
-   from `PATH`, else Windows' own through `wslpath`) must name a folder whose `hird.exe`, as
-   `wslpath -u` gives it, exists. Otherwise the reply is `unavailable` with *Windows interop is
-   off in this distro…* or *HIRD is not installed on Windows on this PC…*. The child is that
+   InstallLocation` (Windows Setup's record, [install](install.md#what-goes-where)) must name a
+   folder whose `hird.exe`, as `wslpath -u` gives it, exists. The query runs as `cmd.exe /d /c
+   "chcp 65001>nul & reg.exe query …"`, so the path arrives in UTF-8 (through a pipe `reg.exe`
+   alone writes the OEM code page, which would garble `C:\Users\João\…`). `cmd.exe` is Windows'
+   own (`wslpath -u C:\Windows\System32`, run from that folder), else the one on `PATH`. Each
+   interop call has 4 s, each `wslpath` 2 s, and the whole lookup 10 s, inside the hub's 15 s
+   wait for the reply. A found `hird.exe` is remembered for 5 minutes while the file exists; a
+   refusal is not. Otherwise the reply is `unavailable` with *Windows interop is off in this
+   distro…*, *HIRD is not installed on Windows on this PC…* or *…did not say in time…*. The child is that
    `hird.exe local-daemon` (`stage0:false`, `os:"windows"`): the Windows HIRD's bridge to its
    own `hirdd`, as a hub in this PC's WSL reaches it ([15](15-hub-transfer.md#what-keeps-a-distro-running-verified-2026-11-28-wsl-2630-systemdtrue)).
    The header's `HIRD_` variables are added to its environment and named in `WSLENV`, so they

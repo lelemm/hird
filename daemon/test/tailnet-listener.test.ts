@@ -9,7 +9,7 @@ import { PassThrough } from "node:stream";
 import type { RunResult } from "../src/util/exec.js";
 import { randomBytes } from "node:crypto";
 import {
-  HIRD_UNINSTALL_KEY, MAX_HEADER_BYTES, TailnetListener, findWindowsHird, hubProof, interopEnabled, listenerProof, parseHeader, parseInstallLocation,
+  HIRD_UNINSTALL_KEY, MAX_HEADER_BYTES, REG_QUERY_LINE, TailnetListener, cachedWindowsHird, findWindowsHird, hubProof, interopEnabled, listenerProof, parseHeader, parseInstallLocation,
   parseStatus, parseWhois, plan, proofMatches, readHubs, whoisAddress, windowsToWslPath, withWslEnv, writeHubs, wslOwnTailscale,
   type BridgeChild, type HubEntry, type ListenerConfig, type WindowsHird, type WindowsHirdDeps,
 } from "../src/tailnet/listener.js";
@@ -574,27 +574,42 @@ test("windows on a listener that is not in WSL is a badRequest, and nothing is l
   } finally { await h.listener.stop(); }
 });
 
-function fakeDeps(over: Partial<WindowsHirdDeps> & { reg?: RunResult; wslpath?: (arg: string) => RunResult; files?: string[] } = {}): WindowsHirdDeps & { calls: string[][] } {
-  const calls: string[][] = [];
-  const reg = over.reg ?? { code: 0, stdout: `\r\n${HIRD_UNINSTALL_KEY}\r\n    InstallLocation    REG_SZ    C:\\Users\\me\\AppData\\Local\\Programs\\HIRD\\\r\n\r\n`, stderr: "" };
+const SYS32 = "/mnt/c/Windows/System32";
+const recordOf = (dir: string): RunResult => ({ code: 0, stdout: `\r\n${HIRD_UNINSTALL_KEY}\r\n    InstallLocation    REG_SZ    ${dir}\r\n\r\n`, stderr: "" });
+
+function fakeDeps(over: Partial<WindowsHirdDeps> & { reg?: RunResult; wslpath?: (arg: string) => RunResult; files?: string[]; ownCmd?: boolean } = {}): WindowsHirdDeps & { calls: Array<{ argv: string[]; cwd?: string }> } {
+  const calls: Array<{ argv: string[]; cwd?: string }> = [];
+  const reg = over.reg ?? recordOf("C:\\Users\\me\\AppData\\Local\\Programs\\HIRD\\");
   return {
     calls,
-    run: async (program, args) => {
-      calls.push([program, ...args]);
-      if (program.endsWith("reg.exe")) return reg;
+    run: async (program, args, _timeoutMs, cwd) => {
+      calls.push({ argv: [program, ...args], ...(cwd ? { cwd } : {}) });
+      if (program === `${SYS32}/cmd.exe` && over.ownCmd === false) return { code: null, stdout: "", stderr: "", failure: "ENOENT" };
+      if (program.endsWith("cmd.exe")) return reg;
       if (program === "wslpath") return over.wslpath ? over.wslpath(args[1]!) : { code: 0, stdout: `${windowsToWslPath(args[1]!)}\n`, stderr: "" };
       return { code: null, stdout: "", stderr: "", failure: "ENOENT" };
     },
     interop: over.interop ?? (() => true),
     isFile: p => (over.files ?? [WIN_EXE]).includes(p),
+    isDir: over.isDir ?? (p => p === SYS32),
   };
 }
 
-test("findWindowsHird: Windows Setup's record of the installed HIRD, as a WSL path", async () => {
+test("findWindowsHird: Windows Setup's record of the installed HIRD, read in UTF-8, as a WSL path", async () => {
   const d = fakeDeps();
   assert.deepEqual(await findWindowsHird(d), { exe: WIN_EXE });
-  assert.deepEqual(d.calls[0], ["reg.exe", "query", HIRD_UNINSTALL_KEY, "/v", "InstallLocation"]);
-  assert.deepEqual(d.calls[1], ["wslpath", "-u", "C:\\Users\\me\\AppData\\Local\\Programs\\HIRD\\hird.exe"]);
+  assert.deepEqual(d.calls[0], { argv: ["wslpath", "-u", "C:\\Windows\\System32"] });
+  // Windows' own cmd.exe, from its own folder, switched to UTF-8 before reg.exe prints.
+  assert.deepEqual(d.calls[1], { argv: [`${SYS32}/cmd.exe`, "/d", "/c", REG_QUERY_LINE], cwd: SYS32 });
+  assert.equal(REG_QUERY_LINE, `chcp 65001>nul & reg.exe query ${HIRD_UNINSTALL_KEY} /v InstallLocation`);
+  assert.ok(!/[\s"]/.test(HIRD_UNINSTALL_KEY), "the key needs no quoting inside cmd's line");
+  assert.deepEqual(d.calls[2], { argv: ["wslpath", "-u", "C:\\Users\\me\\AppData\\Local\\Programs\\HIRD\\hird.exe"] });
+
+  // A Windows user with a non-ASCII name: the path survives whole.
+  const joao = "/mnt/c/Users/João/AppData/Local/Programs/HIRD/hird.exe";
+  const nonAscii = fakeDeps({ reg: recordOf("C:\\Users\\João\\AppData\\Local\\Programs\\HIRD\\"), files: [joao] });
+  assert.deepEqual(await findWindowsHird(nonAscii), { exe: joao });
+  assert.deepEqual(nonAscii.calls[2]!.argv, ["wslpath", "-u", "C:\\Users\\João\\AppData\\Local\\Programs\\HIRD\\hird.exe"]);
 
   const off = await findWindowsHird(fakeDeps({ interop: () => false }));
   assert.ok("error" in off && /interop is off/.test(off.message), JSON.stringify(off));
@@ -609,21 +624,54 @@ test("findWindowsHird: Windows Setup's record of the installed HIRD, as a WSL pa
   const noWslpath = await findWindowsHird(fakeDeps({ wslpath: () => ({ code: null, stdout: "", stderr: "", failure: "ENOENT" }) }));
   assert.deepEqual(noWslpath, { exe: WIN_EXE });
 
-  // reg.exe not on PATH (a service): Windows' own copy, found through wslpath.
-  const calls: string[][] = [];
-  const offPath: WindowsHirdDeps = {
-    run: async (program, args) => {
-      calls.push([program, ...args]);
-      if (program === "reg.exe") return { code: null, stdout: "", stderr: "", failure: "ENOENT" };
-      if (program === "wslpath") return { code: 0, stdout: `${windowsToWslPath(args[1]!)}\n`, stderr: "" };
-      if (program === "/mnt/c/Windows/System32/reg.exe") return fakeDeps().run("reg.exe", args, 1);
-      return { code: null, stdout: "", stderr: "", failure: "ENOENT" };
-    },
-    interop: () => true,
-    isFile: p => p === WIN_EXE,
-  };
-  assert.deepEqual(await findWindowsHird(offPath), { exe: WIN_EXE });
-  assert.ok(calls.some(c => c[0] === "/mnt/c/Windows/System32/reg.exe"), JSON.stringify(calls));
+  // Windows not in C:\\Windows: cmd.exe from PATH.
+  const elsewhere = fakeDeps({ ownCmd: false });
+  assert.deepEqual(await findWindowsHird(elsewhere), { exe: WIN_EXE });
+  assert.deepEqual(elsewhere.calls[2]!.argv.slice(0, 1), ["cmd.exe"]);
+  const noSys32 = fakeDeps({ isDir: () => false });
+  assert.deepEqual(await findWindowsHird(noSys32), { exe: WIN_EXE });
+  assert.deepEqual(noSys32.calls[1], { argv: ["cmd.exe", "/d", "/c", REG_QUERY_LINE] }, "no folder that is not there");
+
+  // A timeout of the interop call is said as such.
+  const slow = await findWindowsHird(fakeDeps({ reg: { code: null, stdout: "", stderr: "", failure: "timeout" } }));
+  assert.ok("error" in slow && /cannot ask Windows/.test(slow.message), JSON.stringify(slow));
+});
+
+test("a found Windows HIRD is remembered while its file exists; a refusal is not", async () => {
+  let t = 0;
+  let calls = 0;
+  let result: WindowsHird = { error: "unavailable", message: "no" };
+  let exists = true;
+  const get = cachedWindowsHird(async () => { calls++; return result; }, () => exists, 1000, () => t);
+  assert.ok("error" in await get());
+  assert.ok("error" in await get());
+  assert.equal(calls, 2, "a refusal is asked again");
+  result = { exe: WIN_EXE };
+  assert.deepEqual(await get(), { exe: WIN_EXE });
+  t = 500;
+  assert.deepEqual(await get(), { exe: WIN_EXE });
+  assert.equal(calls, 3, "remembered");
+  exists = false;
+  result = { error: "unavailable", message: "gone" };
+  assert.ok("error" in await get(), "its file went away: asked again");
+  assert.equal(calls, 4);
+  exists = true;
+  result = { exe: WIN_EXE };
+  await get();
+  t = 2000;
+  await get();
+  assert.equal(calls, 6, "asked again once the time is up");
+});
+
+test("a Windows lookup that does not finish in time is answered unavailable", async () => {
+  const h = await start({ inWsl: true, wslOwnNode: () => true, windowsHirdTimeoutMs: 50, windowsHird: () => new Promise(() => {}) });
+  try {
+    const { reply, sock } = await asHub(h.port, { extra: { target: "windows" } });
+    assert.equal((reply!.error as { code: string }).code, "unavailable");
+    assert.match((reply!.error as { message: string }).message, /did not say in time/);
+    sock.destroy();
+    assert.equal(h.spawned.length, 0);
+  } finally { await h.listener.stop(); }
 });
 
 test("InstallLocation, Windows paths and the interop marker are read as WSL shows them", () => {
