@@ -140,6 +140,27 @@ fn a_waiting_worker_keeps_its_card_without_a_feed_and_an_idle_one_has_none() {
 
 #[cfg(test)]
 #[test]
+fn the_envelope_count_is_the_dialogs_card_count() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    let check = |app: &HirdApp, why: &str| {
+        let map = AttentionMap::compute(&app.client.state);
+        let cards = desktop_view(app, &map)["items"].as_array().unwrap().len();
+        assert_eq!(hird_core::sidebar::updates_count(&app.client.state, &map), cards, "{why}");
+    };
+    check(&app, "the demo as it starts");
+    for key in hird_core::sidebar::all_unseen_keys(&app.client.state) {
+        app.client.state.view.entry(key).or_default().unseen = false;
+    }
+    check(&app, "nothing unread: the waiting threads");
+    for key in [hird_core::demo::threads::users(), hird_core::demo::threads::notes(), hird_core::demo::threads::index()] {
+        app.client.state.view.entry(key).or_default().unseen = true;
+    }
+    check(&app, "an idle worker, a root and a waiting worker unread");
+}
+
+#[cfg(test)]
+#[test]
 fn updates_lists_unread_threads_with_their_gist_and_marks_one_read() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);

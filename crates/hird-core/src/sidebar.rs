@@ -2075,9 +2075,27 @@ pub(crate) fn unseen_with_descendants(state: &AppState, roots: &[ThreadKey]) -> 
 /// The envelope beside New opens Updates (updates-gist); its **Mark all as read** does what
 /// the envelope once did.
 pub const UPDATES: &str = "Updates";
-/// Tooltip for the envelope that opens Updates.
-pub fn updates_tooltip(unread: usize) -> String {
-    if unread > 0 { format!("{UPDATES} ({unread} unread)") } else { UPDATES.to_owned() }
+/// Tooltip for the envelope that opens Updates, with how many cards it holds.
+pub fn updates_tooltip(count: usize) -> String {
+    if count > 0 { format!("{UPDATES} ({count})") } else { UPDATES.to_owned() }
+}
+
+/// Whether `key` has a card in the desktop's Updates (updates-gist): it is unread or waits for
+/// the user, and a worker only while it waits (its parent's gist consolidates its work).
+pub fn in_updates(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> bool {
+    let Some(s) = state.summary(key) else { return false };
+    let waiting = map.own.contains_key(key);
+    (waiting || state.is_unseen(key)) && (waiting || s.spawned_by.is_none())
+}
+
+/// How many cards the desktop's Updates would show ([`in_updates`]), without allocating: the
+/// envelope is drawn only while it is not zero. From the marks and the attention map the frame
+/// already has.
+pub fn updates_count(state: &AppState, map: &AttentionMap) -> usize {
+    let unread = state.view.iter()
+        .filter(|(k, v)| v.unseen && !map.own.contains_key(*k) && in_updates(state, map, k))
+        .count();
+    unread + map.own.keys().filter(|k| state.summary(k).is_some()).count()
 }
 /// Why **Project** has no targets to offer.
 pub const NO_TARGETS: &str = "Add a machine in Settings first";
