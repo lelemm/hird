@@ -125,6 +125,171 @@ probed, by host name. A Windows PC shows its WSL distros under it.
 | macOS | probe | warning only | *Not checked on macOS yet.* until the open item of tailnet-transport (binding Tailscale addresses from a user process) is verified |
 | Windows | probe | warning only | *HIRD's service on ‹name› starts when you sign in to Windows. While nobody is signed in there, ‹name› is offline.* |
 
+### Three kinds of target, and how each moves
+
+Before it judges anything else, the check sorts every target into one of three kinds. The kind
+decides which listener serves it, which `hubs.json` holds this hub's entry, and where the secret
+lives. The row says the kind in plain words.
+
+**What the probe asks, on the target, over its live connection** (all read-only):
+
+- **Inside WSL?** `/proc/sys/fs/binfmt_misc/WSLInterop` exists, or `WSL_DISTRO_NAME` is set
+  (`runningInWsl()` today). If so, the distro's name (`WSL_DISTRO_NAME`), the Linux user it runs
+  as, and the networking mode (`wslinfo --networking-mode`: `nat` or `mirrored`).
+- **A Tailscale node of its own?** In WSL, only the distro's own Linux `tailscale` CLI pinned to
+  the distro's own `tailscaled` socket counts (`wslOwnTailscale()` today: never anything under
+  `/mnt/`, never a `.exe`). The evidence is `tailscale --socket=… status --json` answering
+  `BackendState: Running` with a `Self.ID`. A CLI or socket that exists but is not running is
+  *installed, not running*, not a node.
+- **Which PC is it on?** In WSL, the PC's name from `hostname.exe` through interop (read-only),
+  else the distro's hostname, which WSL sets to the PC's name unless `wsl.conf` overrides it.
+- **Can 47381 be bound here?** A test bind on the addresses the machine would listen on, closed
+  at once. Under mirrored networking a port Windows already holds fails here too, which `ss` on
+  Linux cannot see.
+
+**What the hub adds:** its own login and node, the online peers of its login (OS, HostName,
+`ID`), and the targets it already has. A distro's PC is the Windows peer of the hub's login
+whose HostName matches the PC name the probe gave. The match is confirmed once the PC's own
+HIRD (a Windows target of this hub) lists that distro.
+
+#### 1. A machine with Tailscale on it (Linux, macOS, Windows)
+
+- **Evidence:** not inside WSL, and the machine's `tailscale status` is `Running` with a
+  `Self.ID` of the hub's login.
+- **Row:** *‹name› · Linux · its own Tailscale* (or macOS, Windows).
+- **How it moves:** `tailnet/enroll` over the SSH connection. The listener is `hirdd listen` on
+  that machine, a systemd user unit (Linux), a LaunchAgent (macOS) or a start-at-sign-in entry
+  (Windows). This hub's entry and the secret go in that user's `~/.hird/hubs.json`. The hub keeps
+  its copy in `secrets.json` under the machine's node. Transport:
+  `{ kind: tailnet, node: <machine>, host }`.
+- **Typical blocks:** Tailscale not installed, not running, or another login; linger off
+  (Linux); no systemd user manager; 47381 held by another program; the machine already a
+  Tailscale target as another user (one user per machine); on Windows, offline while nobody is
+  signed in.
+
+#### 2. A WSL distro reached through its PC's Tailscale
+
+- **Evidence:** inside WSL; **no** node of its own signed in to the hub's login (installed but
+  stopped or signed in elsewhere counts as none); and the hub sees the PC (a Windows peer of its
+  login with the PC's name). That is, Windows is the machine's node (below).
+- **Row:** *Ubuntu on ‹PC› · through ‹PC›*, listed under the PC's group.
+- **How it moves:** nothing is installed in the distro. The listener is the **Windows** side's
+  `hirdd listen`. For a connection whose header names `{ wsl: { distro, user } }`, it runs
+  `wsl.exe -d <distro> -u <user> --exec sh -c <stage 0>` and bridges it to the distro's `hirdd`.
+  This hub's entry and the secret are in the **Windows user's** `hubs.json`, and the hub's
+  `secrets.json` keeps one secret under the **PC's** node, shared with the PC's own target. The
+  move is a reroute (`hub/tailnet/reroute`): transport
+  `{ kind: tailnet, node: <PC>, host: <PC>, wsl: { distro, user } }`, same id, no enrolment.
+  The user is the Linux user the SSH target logs in as.
+- **Needs first:** the PC's Windows side must already serve this hub, which means the PC is a
+  Tailscale target of this hub. If it is an SSH target, it moves in the same run, before its
+  distros. If it is not a target, the row says *Add ‹PC› first, then move this distro.* (Add
+  machine… needs OpenSSH Server on Windows; otherwise HIRD has to be installed on Windows. See
+  open question 12.)
+- **Typical blocks:** Tailscale on Windows missing, stopped or another login; the PC not a HIRD
+  target; nobody signed in to Windows (the listener starts at sign-in); the PC already a
+  Tailscale target as another Windows user (one user per machine: the distros of that PC go
+  through that user's listener, so `wsl.exe` runs as that Windows user and must see the distro).
+- **What it gains:** the Windows listener's `wsl.exe` **starts the distro** when the hub
+  connects. A stopped distro wakes up when the hub dials, as with the WSL transport today. No
+  linger or systemd is needed in the distro.
+
+#### 3. A WSL distro with its own Tailscale node
+
+- **Evidence:** inside WSL; the distro's own `tailscaled` is `Running` with a `Self.ID` of the
+  hub's login; and that node is **not** the PC's (`Self.ID` differs from the Windows peer's
+  `ID`, and the peer list shows the distro as a Linux node of its own).
+- **Row:** *‹distro-node› · Linux in WSL · its own Tailscale*. The machine's group is headed
+  by this node, and Windows, when it is a target, is listed behind it (see below).
+- **How it moves:** as kind 1, inside the distro: `tailnet/enroll`, the listener as a systemd
+  user unit in the distro, this hub's entry and secret in the distro user's `~/.hird/hubs.json`,
+  and `secrets.json` under the **distro's** node. Transport `{ kind: tailnet, node: <distro> }`
+  with no `wsl` field. It is a host target, so one user per distro-node.
+- **Typical blocks:**
+  - **The distro stops when idle.** A systemd service does not keep a WSL distro running, and
+    nothing starts one at Windows sign-in ([15](../15-hub-transfer.md#what-keeps-a-distro-running-verified-2026-11-28-wsl-2630-systemdtrue)).
+    Its listener runs only while something on Windows keeps the distro up. The row warns:
+    *HIRD can reach ‹distro› only while it runs; nothing on the PC starts it.*
+  - no `systemd=true` in `wsl.conf` (no user manager);
+  - linger off;
+  - under mirrored networking, 47381 already held by the Windows listener (the test bind fails):
+    *Port 47381 is in use by Windows on this PC.*
+
+### Tailscale on Windows and in the distro: one node per machine
+
+**The model.** A machine has **one tailnet node that serves this hub**, with **N targets behind
+it**. The node's side runs the one listener on 47381. This hub's entry and **the secret**
+live in that side's user's `hubs.json`. The hub keeps one secret per node in `secrets.json`, and
+every target behind the node proves the same secret. A Windows PC with WSL is one machine: its
+Windows side and its distros are targets behind whichever side is the node. A target's transport
+names the node, plus where the target is behind it:
+
+| Node | Targets behind it | Transport of each |
+| --- | --- | --- |
+| a Linux or macOS machine | its one host user | `{ node }` |
+| Windows | Windows itself, and any distro | `{ node: PC }`, `{ node: PC, wsl: { distro, user } }` |
+| a distro with its own Tailscale | the distro, and **Windows** (proposed below) | `{ node: D }`, `{ node: D, windows: {} }` |
+
+**Signed in, not installed.** Tailscale may be installed on both sides with only one of them
+signed in to the hub's tailnet. Installed counts for nothing. A side **is a candidate node**
+only when its `tailscale status` says `Running`, its login is the hub's login, it is not
+tagged, and the hub sees its node as an online peer of its own login. Each side's evidence:
+
+- **The distro:** the probe over the distro's connection, from the distro's own CLI and socket
+  only (`wslOwnTailscale()`).
+- **Windows:** the probe over the Windows target's connection, when Windows is a target of this
+  hub (SSH, `windowsInterop` or local). Otherwise, the hub's peer list: a Windows peer of its
+  login whose HostName is the PC's name. A Windows Tailscale that is signed in to another login
+  is invisible to the hub then. The row says only *Windows on ‹PC› is not on your tailnet*.
+
+**Which side is the node.** The wizard decides per machine:
+
+1. **Only one side is a candidate:** that side is the node. Everything on the machine moves
+   behind it.
+2. **Both are:** **Windows** by default. It starts the distro on demand through `wsl.exe`. It
+   starts at Windows sign-in. It needs no systemd or linger in the distro. It cannot fight a
+   distro listener for 47381 under mirrored networking. The machine's group offers the other
+   side as a choice:
+   `( ) Windows (recommended)   ( ) Ubuntu's own Tailscale`.
+   The side not chosen gets no listener for this hub: the wizard never enrols it.
+3. **Neither is:** the machine's targets *Cannot move*. The row reads *Sign in to Tailscale as
+   ‹login› on Windows (recommended) or in ‹distro›.* When a side is signed in to another login,
+   it adds *‹side› is signed in as ‹other›.*
+
+Never two nodes for one machine in this hub. A distro that later gets its own login does not
+change the route by itself. Changing sides is an explicit **Change node…** on the machine's
+group. It enrols the new side, reroutes every target behind it, then releases the old side. The
+order is the same as a move, one connection per target throughout.
+
+**Windows behind the distro's node (WSL on the tailnet, Windows not): feasible.** It is the
+mirror of the existing bridge, and HIRD already has its parts:
+
+- The distro listener accepts a new header target, `{"target":"windows"}`. For it, it runs the
+  Windows HIRD's `hird.exe local-daemon` through WSL interop and bridges the connection to it.
+  The executable is found by the same rule as the `windowsInterop` transport (`exe`, the
+  WSL-side path of the installed Windows HIRD). A hub inside WSL already reaches the PC's
+  Windows `hirdd` this way (15-hub-transfer, *What keeps a distro running*: interop works even
+  from a systemd service). It is one TCP connection and one interop child, as `wsl.exe` is one
+  child the other way. That holds invariant 1. Nothing is listening on the Windows side.
+- Interop runs as the Windows user who started the distro. So the Windows target behind the
+  distro's node is **that** Windows user, and one user per machine holds.
+- The hub's transport is `{ kind: tailnet, node: D, host, windows: {} }`, with the same id as
+  the Windows target had. The proof and secret are the distro node's.
+- **What the wizard shows for it:** *Windows on ‹PC› · through ‹distro›*, listed under the
+  distro's node, with one warning: *Reachable only while ‹distro› runs. Nothing starts the
+  distro by itself, so Windows is offline whenever the distro is stopped.* It is *Ready* when the
+  distro has interop on (`/proc/sys/fs/binfmt_misc/WSLInterop`) and the Windows HIRD is
+  installed with a `local-daemon` the distro can run. Otherwise it *Needs a fix*: *Turn on
+  interop in ‹distro›* or *Install HIRD on Windows on ‹PC›*.
+- **If it is not built in the first version**, the Windows target is *Cannot move yet*: *Windows
+  on ‹PC› is not on your tailnet, and HIRD cannot reach it through ‹distro› yet. Sign in to
+  Tailscale on Windows, or keep it on SSH.* It stays on SSH, and nothing else on the machine is
+  blocked.
+- **Why Windows as the node is still better when both can be:** the distro's node is up only
+  while the distro runs, so everything behind it (Windows too) is up only then. That fragility
+  is why rule 2 prefers Windows.
+
+
 The four states, and how each row reads:
 
 - **Ready** — ticked by default.
@@ -530,7 +695,7 @@ docs.
 
 | # | What | Where | Size |
 | --- | --- | --- | --- |
-| 1 | **`tailnet/probe {}`** (daemon, feature `tailnetProbe`), read-only. Returns `{ tailscale: { state, node?, host?, login?, userId?, tagged }, service: { kind: systemd \| launchd \| windows \| none, linger?: on \| off \| unknown }, port47381: free \| ours \| other, hubs: [{ node, name }] (no secrets), wsl?: { distro, ownNode, pcName? }, hirdKeyLine?: present \| absent \| unknown (for a line the hub names) }`. Reuses `selfStatus` and the service code in `daemon/src/tailnet/service.ts`. | `daemon/src/tailnet/`, `hird-protocol` | M |
+| 1 | **`tailnet/probe {}`** (daemon, feature `tailnetProbe`), read-only. Returns `{ tailscale: { state, node?, host?, login?, userId?, tagged }, service: { kind: systemd \| launchd \| windows \| none, linger?: on \| off \| unknown }, port47381: free \| ours \| other \| windows (test bind on the would-be addresses), hubs: [{ node, name }] (no secrets), wsl?: { distro, user, networkingMode, pcName?, ownNode?: { state, node?, login? } }, hirdKeyLine?: present \| absent \| unknown (for a line the hub names) }`. Reuses `selfStatus` and the service code in `daemon/src/tailnet/service.ts`. | `daemon/src/tailnet/`, `hird-protocol` | M |
 | 2 | **`hub/tailnet/plan {}`**: probes every connected SSH target in parallel (read-only, each on its own connection), adds the hub's checks (own node, same login, peer online, one user per machine by node, capabilities, `via`), groups by machine and returns rows with state, reason and fix. Also feeds the card. | `core/tailnet_targets.rs` (new `tailnet_migrate.rs`) | M |
 | 3 | **`hub/tailnet/migrate { opId, targets[], removeKey, waitIdle }`** with `hub/tailnet/migration` notifications (per target: step, state, text), `hub/tailnet/migration/get {}` for a client that attaches mid-run, and `…/stop {}` (stop after the current machine). Drives the existing switch per machine, sequentially, with the pause after a first failure. | hub core, `attach` types | L |
 | 4 | **Run record on disk** (`<data>/tailnet/migration.json`): written before each step and after each answer; on start, a step under way becomes *Not known*. | hub | M |
@@ -538,7 +703,8 @@ docs.
 | 6 | **`sshKey/remove { opId, line }`** (daemon, feature `sshKeyRemove`): removes exactly that line from the user's `authorized_keys` over the live connection, refuses when it is not found exactly once, and returns `{ removed, present }`. Replaces the short Revoke session for moved targets. A new remote command: threat model update. Shipped in the same `hirdd` build as `tailnetProbe`, so every target that can move can also do this. | daemon, hub, threat model | M |
 | 7 | **Same-login and node-based one-user checks before enrolling**, in the single switch too (closes gaps 2 and 4 above even without the wizard). | hub | S |
 | 8 | **`previousSsh` on the target** and **`hub/tailnet/revert { opId, id }`** (release over tailnet, switch back, connect over SSH or ask for Setup), plus **Forget SSH route**. Settings schema change, migrated on load. | hub settings, core | M |
-| 9 | **`hub/tailnet/reroute { opId, id, pc }`**: a WSL distro reached over SSH (its own sshd, or a `via` route) becomes `tailnet` with `wsl: { distro, user }` through its PC's node. No enrolment (the PC's `hubs.json` and secret cover it). The probe's `wsl.pcName` matches it to the PC. | hub | S–M |
+| 9 | **`hub/tailnet/reroute { opId, id, pc }`**: a WSL distro reached over SSH (its own sshd, or a `via` route) becomes `tailnet` with `wsl: { distro, user }` through its PC's node. No enrolment (the PC's `hubs.json` and secret cover it). The probe's `wsl.pcName` matches it to the PC, confirmed by the PC's HIRD listing the distro. Also the kind 2/3 choice for a distro with both. | hub | S–M |
+| 9b | **Node per machine:** decide the node side (rules above), **Change node…**, and the reverse bridge `{"target":"windows"}` in the distro listener with transport field `windows: {}` (threat model: a new child the listener may run). | daemon listener, hub, protocol | M |
 | 10 | **Send hold during the switch** (queue state-changing sends to that target for the switch window), as Update now does, and the running-turn count per target for Review. | hub | S |
 | 11 | **Wizard in the view controller** (`hird-core`/`hird-app`): state machine over plan, migrate and migration notifications; never blocks the UI thread, all calls async, repaint only on notifications. | `crates/hird-core` | L |
 | 12 | **egui pages** (five steps, the card, Back to SSH, Remove key on rows). | egui renderer | M |
@@ -592,3 +758,17 @@ runs while no connection to that target exists.
 11. **Should the wizard ever run `tailscale up` or `loginctl enable-linger` for the user?**
     *Recommended:* no. It shows the command with **Copy** and **Check again**, as today. HIRD
     does not install or configure Tailscale.
+12. **A distro whose PC is not a HIRD target: how does the Windows side get set up?**
+    *Recommended:* the row says *Add ‹PC› first*, through Add machine… (OpenSSH on Windows) or,
+    once it is built, the join from the machine. A later option is to install the Windows side
+    through WSL interop over the distro's live connection, with the user's consent, as the
+    tailnet-transport join already foresees. It is not part of the first version.
+13. **Tailscale signed in on both Windows and the distro: which side is the node?**
+    *Recommended:* Windows by default, with the distro's own Tailscale as an explicit choice on
+    the machine's group. Only signed-in sides of the hub's login count, and never two nodes per
+    machine.
+14. **Windows behind the distro's node (`{"target":"windows"}` through interop): build it in
+    the first version?**
+    *Recommended:* no. Ship the wizard with *Cannot move yet* for that Windows target, and add the
+    reverse bridge next (S–M: the header target, the interop spawn, the transport field, and the
+    threat model's listener entry).
