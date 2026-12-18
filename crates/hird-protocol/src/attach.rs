@@ -17,6 +17,8 @@ pub use project_icons::*;
 pub mod desktop;
 mod desktop_relay;
 pub use desktop_relay::*;
+mod tailnet;
+pub use tailnet::*;
 pub use desktop::*;
 
 use serde::{Deserialize, Serialize};
@@ -460,6 +462,20 @@ pub mod names {
     pub const TRANSFER_PROGRESS: &str = "hub/transfer/progress";
     /// Hub → clients: attach to the hub's new address ([`super::HubMoved`]).
     pub const MOVED: &str = "hub/moved";
+    /// Window → hub: the hub's own tailnet node and the machines of its login that no target
+    /// uses yet ([`super::HubTailnetMachinesResult`]).
+    pub const TAILNET_MACHINES: &str = "hub/tailnet/machines";
+    /// Window → hub: **Use Tailscale** on a connected SSH target
+    /// ([`super::HubTailnetSwitchParams`] → [`super::HubTailnetSwitchResult`]).
+    pub const TAILNET_SWITCH: &str = "hub/tailnet/switch";
+    /// Window → hub: **Add machine…** through one short SSH session
+    /// ([`super::HubTailnetAddParams`] → [`super::HubTailnetAddResult`]).
+    pub const TAILNET_ADD: &str = "hub/tailnet/add";
+    /// Window → hub: **Remove** a tailnet target, releasing it first when connected
+    /// ([`super::HubTailnetRemoveParams`] → [`super::HubTailnetRemoveResult`]).
+    pub const TAILNET_REMOVE: &str = "hub/tailnet/remove";
+    /// Hub → windows: a step of a tailnet operation began ([`super::HubTailnetProgress`]).
+    pub const TAILNET_PROGRESS: &str = "hub/tailnet/progress";
     /// Window → hub: list targets.
     pub const TARGETS_LIST: &str = "hub/targets/list";
     /// Window → hub: add a target.
@@ -1284,6 +1300,10 @@ pub struct HelloResult {
     /// shows no such group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailnet_machines: Option<bool>,
+    /// The hub answers `hub/tailnet/*` (**Use Tailscale**, **Add machine…**, tailnet Remove).
+    /// Absent from an older hub: none of them is offered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet_targets: Option<bool>,
     /// Latest journaled family operation, including a result that settled while no window was attached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_family_retention: Option<HubThreadFamilyUpdate>,
@@ -1447,6 +1467,9 @@ pub struct HubTailnetMachine {
     /// SSH setup runs as for any server.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tailscale_ssh: bool,
+    /// Its Tailscale stable node id (`ID`), for **Add machine…**. Empty from an older hub.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub node: String,
 }
 
 /// `hub/transfer/start` params: the selected destination and this attempt's operation id.
@@ -1730,6 +1753,10 @@ pub struct DaemonSummary {
     /// The daemon finds and probes RDP endpoints (`desktop/endpoints`, `desktop/probe`, docs/18-desktop.md).
     #[serde(default)]
     pub remote_desktop: bool,
+    /// The daemon answers `tailnet/enroll` and `tailnet/release` (feature `tailnetEnroll`):
+    /// **Use Tailscale** can be offered for it.
+    #[serde(default)]
+    pub tailnet_enroll: bool,
     /// Reason the native terminal backend could not load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_unavailable_reason: Option<String>,

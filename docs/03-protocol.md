@@ -156,8 +156,10 @@ that did not agree treats `0x03` as an unknown kind. When compression starts:
   large chunk to decompress. Nothing is held back to wait for more input. A frame above
   1 MiB − 16 KiB travels plain, so a `0x03` frame always fits the frame limit.
 - **Secrets stay out.** A message that names `request/respond`, `inbox/respond`,
-  `hub/ssh/signIn`, `desktop/entraSignIn` or `providerInstance/signInCode` (an answer to a
-  secret question or form field, an SSH password, an Entra sign-in, a harness sign-in code) is
+  `hub/ssh/signIn`, `hub/desktop/answer`, `hub/tailnet/add`, `tailnet/enroll`,
+  `desktop/entraSignIn` or `providerInstance/signInCode` (an answer to a secret question or form
+  field, an SSH or RDP password, a tailnet target's secret, an Entra sign-in, a harness sign-in
+  code) is
   written as
   a plain frame in its place, never into the shared context ([threat model](threat-model.md)).
 - **Opaque data streams (P697).** The hub sets `opaque: true` on `tunnel/open` for an
@@ -294,17 +296,46 @@ Feature `tailnetEnroll` ([tailnet-transport](decisions/tailnet-transport.md)). B
 an `opId`. The hub calls them on a connection it already has: a live target connection, or the
 short SSH session that adds a machine.
 
-- `tailnet/enroll { opId, hub: { node, name } }` asks the target to serve this hub over
-  Tailscale. `hirdd` adds the hub to `~/.hird/hubs.json`, and installs and starts `hirdd listen` as
-  a user service (or makes sure it runs). The call is idempotent for the same hub. It returns
+- `tailnet/enroll { opId, hub: { node, name, secret } }` asks the target to serve this hub over
+  Tailscale. `secret` is the per-target secret the hub generated (64 lowercase hex,
+  [tailnet-hub-secret](decisions/tailnet-hub-secret.md)); anything else is `invalid_params`.
+  `hirdd` adds the hub with its secret to `~/.hird/hubs.json` (re-enrolling the same node
+  replaces the entry and its secret), and installs and starts `hirdd listen` as a user service
+  (or makes sure it runs). The call is idempotent for the same hub. It is a secret method: its
+  frames are never compressed, the operation log records only its op id and result, and the
+  secret is never logged or returned. It returns
   `{ node, host, listening, needs }`: this machine's stable node id and MagicDNS name, whether
   the listener is bound now, and what still blocks it. Each `needs` entry is
   `{ kind: "tailscale" | "linger" | "service", message, command? }`. HIRD shows these and fixes
   none of them itself. The hub switches the target to a `tailnet` transport when `listening` is
   true. Any remaining `needs` (for example `linger`: it stops when the user logs out) are shown as
-  warnings.
-- `tailnet/release { opId, node }` removes that hub from `hubs.json`. It returns
-  `{ remaining, uninstalled }`. The service is stopped and uninstalled only when no hub is left.
+  warnings. When Tailscale is not installed, not running or not signed in, nothing is written:
+  the result has empty `node` and `host`, `listening: false` and one `tailscale` need. How the
+  service is installed on each system: [02-architecture](02-architecture.md#tailnet).
+- `tailnet/release { opId, node }` removes that hub, and its secret, from `hubs.json`. It returns
+  `{ remaining, uninstalled }`. The service is stopped and uninstalled only when no hub is left
+  (then `hubs.json` is removed too); the listener stops shortly after the answer, which may
+  travel through it. An unknown node changes nothing and returns the current hubs.
+
+The window drives these through the hub, never directly (attach protocol, `hub/hello`
+`tailnetTargets`; [02](02-architecture.md#getting-a-machine-onto-tailscale)):
+
+- `hub/tailnet/machines {}` → `{ hub?: { node, name }, tailnet: { machines[{ name, host, os,
+  tailscaleSsh, node }], unavailable? } }`: the hub's own node, and the machines of its login no
+  target uses yet.
+- `hub/tailnet/switch { opId, id }` → `{ switched, target, needs, key? }`: **Use Tailscale** on a
+  connected SSH target. `key` is `none`, `revoked`, `kept { reason }` or
+  `removeByHand { line, reason }`.
+- `hub/tailnet/add { opId, name, node, host, port?, user?, fingerprint, password?, keyFile?,
+  passphrase? }` → `{ target, needs }`: **Add machine…** through one short SSH session. Error
+  `ssh_sign_in_needed`: sign in with a password or key file and call it again (a new `opId`).
+- `hub/tailnet/remove { opId, id }` → `{ released?, note? }`.
+- `hub/tailnet/progress { opId, step, text }`, hub → windows, as each step begins.
+
+Errors: `tailnet_unavailable` (not connected, not an SSH target, the hub's node unknown),
+`tailnet_not_enrolled` (the machine's HIRD refused or is too old), and the `hub/ssh/*` codes for
+the add session. `DaemonSummary.tailnetEnroll` tells the window which targets can be offered
+**Use Tailscale**.
 
 ### Terminal
 

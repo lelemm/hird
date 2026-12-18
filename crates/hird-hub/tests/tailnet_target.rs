@@ -128,7 +128,7 @@ fn a_tailnet_target_is_dialled_where_tailscale_says_and_waits_while_offline() {
     });
     assert!(headers.lock().unwrap().is_empty());
     c.call(attach::names::TARGETS_ENABLE, json!({ "id": entry.id, "enabled": false })).expect("disable");
-    SecretStore::new(&home.paths().data_dir).put(&entry.id, NODE, &secret()).unwrap();
+    SecretStore::new(&home.paths().data_dir).put(NODE, &secret()).unwrap();
     c.call(attach::names::TARGETS_ENABLE, json!({ "id": entry.id, "enabled": true })).expect("enable");
 
     // Offline on the tailnet: shown so, and never dialled.
@@ -158,9 +158,9 @@ fn a_tailnet_target_is_dialled_where_tailscale_says_and_waits_while_offline() {
     c.wait_status(&entry.id, ConnectionStatus::Connected);
 
     // Removing the target forgets its secret: it is not carried by a move or reused.
-    assert!(SecretStore::new(&home.paths().data_dir).get(&entry.id, NODE).unwrap().is_some());
+    assert!(SecretStore::new(&home.paths().data_dir).get(NODE).unwrap().is_some());
     c.call(attach::names::TARGETS_REMOVE, json!({ "id": entry.id })).expect("remove");
-    assert!(SecretStore::new(&home.paths().data_dir).get(&entry.id, NODE).unwrap().is_none(), "the secret is gone");
+    assert!(SecretStore::new(&home.paths().data_dir).get(NODE).unwrap().is_none(), "the secret is gone");
 
     hub.shutdown();
     // The secret is in the secret store only: no other file of the hub holds it.

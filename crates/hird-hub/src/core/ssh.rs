@@ -72,7 +72,7 @@ fn fail(f: Fail) -> ErrorObject {
     hub_err(f.code, f.message)
 }
 
-fn record(kind: SshRecordKind, key: Option<&SshInstalledKey>) -> SshRecord {
+pub(super) fn record(kind: SshRecordKind, key: Option<&SshInstalledKey>) -> SshRecord {
     SshRecord { kind, line: key.map(|k| k.line.clone()), comment: key.map(|k| k.comment.clone()), at_ms: now_ms() }
 }
 
@@ -95,17 +95,25 @@ impl Task {
     }
 }
 
+impl SshState {
+    /// The host key `reach` read for this server, if the user confirmed this fingerprint.
+    /// Kept: a sign-in retry of the same add uses it again (trusting it twice changes nothing).
+    pub(super) fn confirmed(&self, ident: &Ident, fingerprint: &str) -> Option<Scanned> {
+        self.scanned.get(ident).filter(|k| k.fingerprint == fingerprint).cloned()
+    }
+}
+
 impl Core {
-    fn ssh_defaults(&self) -> Result<Arc<SshDefaults>, ErrorObject> {
+    pub(super) fn ssh_defaults(&self) -> Result<Arc<SshDefaults>, ErrorObject> {
         self.cfg.ssh.clone().ok_or_else(|| hub_err(codes::SSH_FAILED, "SSH is not available in this hub"))
     }
 
-    fn ssh_record(&self, ident: &Ident) -> Option<&SshRecord> {
+    pub(super) fn ssh_record(&self, ident: &Ident) -> Option<&SshRecord> {
         self.settings.ssh.iter().find(|e| Ident::from_params(&e.conn) == *ident).map(|e| &e.record)
     }
 
     /// The targets that reach this server.
-    fn ssh_targets(&self, ident: &Ident) -> Vec<TargetId> {
+    pub(super) fn ssh_targets(&self, ident: &Ident) -> Vec<TargetId> {
         self.targets
             .iter()
             .filter(|(_, t)| matches!(&t.def.transport, TargetTransport::Ssh(s) if Ident::from_transport(s) == *ident))

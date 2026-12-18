@@ -215,10 +215,26 @@ A change that breaks one is a finding unless the same change adds a decision tha
   proves first. This shuts out another local user who holds port 47381 on the target while
   `hirdd listen` is down, and another account or container on the hub's PC. The secret is
   `0600` on both ends and never crosses the network after enrolment. A target or entry without
-  a secret does not connect, and nothing falls back to the login-only check. Removing a target
-  deletes its secret on the hub (`hub/targets/remove`), so a move never carries it and a target
-  that comes back must be enrolled again. The proofs are not bound to the TCP connection: see the
+  a secret does not connect, and nothing falls back to the login-only check. There is one secret
+  per hub and machine, shared by the machine's targets; removing the machine's last target
+  deletes it on the hub (`hub/targets/remove`, `hub/tailnet/remove`), so a move never carries it
+  and a machine that comes back must be enrolled again. The proofs are not bound to the TCP connection: see the
   accepted relay risk below.
+- **The listener's user service (`tailnet/enroll`, `daemon/src/tailnet/service.ts`).** Enrol
+  and release are op-id requests on a connection the hub already has. They install nothing
+  that needs root and open no listener beyond `hirdd listen` above. They write, all owned by
+  the user: `hubs.json`; the launcher `$HIRD_HOME/bin/hird-listen` (`0700` in `0700`), which
+  runs only `hirdd listen` from `$HIRD_HOME/daemon/<build>/hirdd.mjs` (build names checked as
+  stage 0 checks them) with the runtime recorded at enrol; the systemd user unit
+  `~/.config/systemd/user/hird-listen.service`, the Windows Run value `HIRD listener` under
+  `HKCU`, or the LaunchAgent `~/Library/LaunchAgents/dev.hird.listen.plist`; `listen.json`
+  (`0600`: pid, build, bound addresses) and, on Windows and macOS, `listen.log`. Who can write
+  `$HIRD_HOME/daemon` can already run code as the user through stage 0, so the launcher picking
+  the newest build there adds no new authority. `loginctl enable-linger` is tried only with
+  `--no-ask-password` for the user itself; anything that needs an administrator is returned to
+  the user as a command, never run. The listener exits for a newer build only while no
+  connection is active, and on Windows it hands its port over only after the newer build has
+  bound.
 - **The hub's side of a tailnet target** (`hird_transport::tailnet`). The hub dials only the
   addresses its own Tailscale reports for the target's stable node id, and never a machine
   Tailscale says is offline; `host` is never dialled. It sends no credential: it proves the
@@ -229,6 +245,28 @@ A change that breaks one is a finding unless the same change adds a decision tha
   16 KiB. It reads at most 16 KiB of answer, within 15 s, before anything else, and a refusal
   fails the attempt with the listener's sentence; nothing is retried outside the supervisor's
   backoff.
+- **Use Tailscale, Add machine and tailnet Remove (`hub/tailnet/*`).** Window → hub methods
+  over the local attach (and from a same-login Tailscale client, as every target method is).
+  They act only on targets and machines the hub already knows: a switch only on a connected SSH
+  target whose `hirdd` has `tailnetEnroll`, a remove only on a `tailnet` target, an add only
+  after the user confirmed the host key the hub read with `hub/ssh/reach`. Each carries an
+  operation id and is never re-sent; a dropped answer is reported as unknown.
+  - **The add session** is one SSH session to a machine of the hub's own login, while no live
+    connection to it exists (invariant 1). It signs in with Tailscale SSH or the user's own
+    `ssh` setup (`BatchMode`, so it never prompts), or once with a password or key file through
+    the askpass helper, which is wiped when the sign-in ends. Over it the hub runs stage 0 (which
+    may install the runtime and `hirdd`, exactly as an SSH target's first connection does),
+    `hirdd connect`, `initialize` and `tailnet/enroll` — nothing else — and closes it. It can
+    therefore do on the machine what any SSH target's connection can, for the length of the
+    session. **Nothing of it is persisted on the hub**: no key is generated, no line is written
+    to `authorized_keys`, no SSH record is made; only the confirmed host key goes into HIRD's
+    own `known_hosts`, as for SSH Setup, and, only once the target is added, its tailnet secret in
+    `<data>/tailnet/secrets.json`. On the machine, `tailnet/enroll` writes this hub's node id and
+    the secret into `~/.hird/hubs.json` and installs the user service, as the decision says.
+    `tailnet/enroll` and `hub/tailnet/add` are secret methods (never compressed).
+  - **The switch** runs `tailnet/enroll` over the target's existing connection, then Revoke of
+    HIRD's own key (only that line) once that connection is closed. If Revoke fails, the record
+    and the key stay and the user is shown the line, as with Revoke.
 - The hub listens on TCP only when `tailscaleAttach` is on, only on
   the addresses `tailscale status` reports for this host — never `0.0.0.0`, `::`, or a LAN
   address — and only after `tailscale whois` names the **same login** (case-insensitive). A
@@ -292,8 +330,9 @@ No new listener, connection to a target or arbitrary probe destination is expose
   file an agent reads, a tool's output) shares the compressed context with whatever else flows in
   that direction, and the encrypted transport (SSH, WireGuard) still shows lengths. Messages that
   may carry a secret therefore never enter the context: a message frame naming
-  `request/respond`, `inbox/respond`, `desktop/entraSignIn`, `hub/ssh/signIn` or
-  `providerInstance/signInCode` is always written plain
+  `request/respond`, `inbox/respond`, `desktop/entraSignIn`, `hub/ssh/signIn`,
+  `hub/desktop/answer`, `hub/tailnet/add`, `tailnet/enroll` or `providerInstance/signInCode` is
+  always written plain
   (`hird_protocol::compress::SECRET_METHODS`, mirrored in `daemon/src/protocol/compression.ts`),
   and so is every fragment of an oversized JSON message (data stream `0`), whose method a
   fragment cannot show. Replies omit the method name, so the daemon marks Entra reply

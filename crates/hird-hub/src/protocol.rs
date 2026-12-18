@@ -276,6 +276,15 @@ pub mod codes {
     pub const SSH_FAILED: &str = "ssh_failed";
     /// Revoke on a server where HIRD installed nothing.
     pub const NOTHING_TO_REVOKE: &str = "nothing_to_revoke";
+    /// `hub/tailnet/add`: the server refused a sign-in without credentials; ask for a
+    /// password or a key file and call it again.
+    pub const SSH_SIGN_IN_NEEDED: &str = "ssh_sign_in_needed";
+    /// `hub/tailnet/*`: the machine's HIRD could not be enrolled (too old, refused, or the
+    /// session broke); the message says why.
+    pub const TAILNET_NOT_ENROLLED: &str = "tailnet_not_enrolled";
+    /// `hub/tailnet/*`: the hub cannot do it now (Tailscale does not know this hub's node, the
+    /// target is not connected or not of the right kind); the message says why.
+    pub const TAILNET_UNAVAILABLE: &str = "tailnet_unavailable";
 }
 
 /// `hub/thread/reset` params.

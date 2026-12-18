@@ -20,6 +20,7 @@ mod project_icon_generation;
 mod retention;
 mod retention_views;
 mod ssh;
+mod tailnet_targets;
 mod telemetry;
 mod stream;
 mod target_browser;
@@ -281,6 +282,8 @@ pub(crate) enum CoreEvent {
     HostUpdate(host_update::Event),
     /// Moving the hub to another machine moved on (`hub/transfer/*`).
     Transfer(transfer::Event),
+    /// A `hub/tailnet/*` task's report ([`tailnet_targets`]).
+    Tailnet(tailnet_targets::Event),
 }
 
 /// Why the hub stopped.
@@ -478,6 +481,8 @@ enum Pending {
     RateLimits,
     /// `hubHost/*` for moving the hub ([`transfer`]).
     Transfer(transfer::Ask),
+    /// `tailnet/enroll` or `tailnet/release` ([`tailnet_targets`]).
+    Tailnet(tailnet_targets::Ask),
     Ignore,
 }
 
@@ -835,6 +840,7 @@ pub(crate) struct Core {
     starts: HashMap<TargetId, Vec<(ClientKey, RpcId)>>,
     /// SSH setup state: host keys to confirm, open install sessions.
     ssh: ssh::SshState,
+    tailnet_ops: tailnet_targets::TailnetOps,
     /// Hand-overs asked of older daemons, per target ([`Handover`]).
     handovers: HashMap<TargetId, Handover>,
     /// Rate limits of every account on every target (D161).
@@ -1011,6 +1017,7 @@ impl Core {
             pool,
             starts: HashMap::new(),
             ssh: ssh::SshState::default(),
+            tailnet_ops: tailnet_targets::TailnetOps::default(),
             handovers: HashMap::new(),
             limits: limits::LimitsState::new(loaded.rate_limits),
             exit: None,
@@ -1377,6 +1384,7 @@ impl Core {
             CoreEvent::Signal => self.exit = Some(ExitReason::Signal),
             CoreEvent::HostUpdate(event) => self.host_update_event(event),
             CoreEvent::Transfer(event) => self.transfer_event(event),
+            CoreEvent::Tailnet(event) => self.tailnet_event(event),
             CoreEvent::Tailscale(status) => {
                 if status != self.tailscale {
                     self.tailscale = status;
@@ -1780,7 +1788,7 @@ impl Core {
             return Some(Err(hub_err(ext::codes::REMOTE_NOT_ALLOWED, "The hub is stopped only from its own computer, never from a client over Tailscale.")));
         }
         if (self.installing_wsl_update() && method == attach::names::SHUTDOWN)
-            || (self.wsl_update_running() && matches!(method, attach::names::TARGETS_ADD | attach::names::TARGETS_UPDATE | attach::names::TARGETS_REMOVE | attach::names::TARGETS_ENABLE)) {
+            || (self.wsl_update_running() && matches!(method, attach::names::TARGETS_ADD | attach::names::TARGETS_UPDATE | attach::names::TARGETS_REMOVE | attach::names::TARGETS_ENABLE | attach::names::TAILNET_SWITCH | attach::names::TAILNET_ADD | attach::names::TAILNET_REMOVE)) {
             return Some(Err(hub_err(attach::host_update::codes::IN_PROGRESS, "HIRD is installing an update on this PC.")));
         }
         if method == attach::names::TRANSFER_START && self.wsl_update_running() {
@@ -1860,6 +1868,9 @@ impl Core {
                 None
             }
             attach::names::TRANSFER_START => self.transfer_start(client, id, params),
+            attach::names::TAILNET_MACHINES | attach::names::TAILNET_SWITCH | attach::names::TAILNET_ADD | attach::names::TAILNET_REMOVE => {
+                self.tailnet_request(client, id, method, params)
+            }
             attach::names::TRANSFER_CONFIRM => Some(self.transfer_confirm(params)),
             attach::names::RATE_LIMITS_GET => Some(parse(params).and_then(|p| self.limits_get(&p))),
             attach::names::TARGETS_ADD => Some(parse(params).and_then(|p| self.targets_add(p))),
@@ -2513,6 +2524,7 @@ impl Core {
             thread_wake: Some(true),
             finish_notice: Some(true),
             tailnet_machines: Some(true),
+            tailnet_targets: Some(true),
             latest_family_retention: self.retention.latest_report().cloned(),
             compression: hello.compression.as_deref().and_then(hird_protocol::compress::choose).map(|a| a.name().to_owned()),
         }))
@@ -2805,7 +2817,7 @@ impl Core {
             // Its secret is read here, never kept in settings or shown.
             (attach::TargetTransport::Tailnet(n), _) => match &self.cfg.tailnet_targets {
                 Some(defaults) => {
-                    let secret = crate::tailnet_secrets::SecretStore::new(&self.cfg.paths.data_dir).get(id, &n.node).unwrap_or_else(|e| {
+                    let secret = crate::tailnet_secrets::SecretStore::new(&self.cfg.paths.data_dir).get(&n.node).unwrap_or_else(|e| {
                         log(format!("tailnet target {id}: {e}"));
                         None
                     });
@@ -2911,6 +2923,12 @@ impl Core {
     }
 
     fn targets_add(&mut self, p: TargetsAddParams) -> Result<Value, ErrorObject> {
+        self.targets_add_with_secret(p, None)
+    }
+
+    /// [`Self::targets_add`], keeping a tailnet target's secret (for the machine `node`) under
+    /// the new id before the target is saved and started, so its first connector proves it.
+    fn targets_add_with_secret(&mut self, p: TargetsAddParams, secret: Option<(&str, &hird_transport::tailnet::TailnetSecret)>) -> Result<Value, ErrorObject> {
         let name = p.name.as_str().trim();
         if name.is_empty() || !self.settings.name_is_free(name, None) {
             return Err(hub_err(ext::codes::NAME_TAKEN, format!("a target named {name:?} already exists, or the name is empty")));
@@ -2923,10 +2941,23 @@ impl Core {
             default_tier: None,
             extra: serde_json::Map::new(),
         };
+        let secrets = crate::tailnet_secrets::SecretStore::new(&self.cfg.paths.data_dir);
+        let mut previous = None;
+        if let Some((node, secret)) = secret {
+            let err = |e: String| hub_err(ext::codes::TAILNET_UNAVAILABLE, format!("the hub could not keep the machine's secret: {e}"));
+            previous = Some(secrets.get(node).map_err(err)?);
+            secrets.put(node, secret).map_err(err)?;
+        }
         self.settings.targets.push(def.clone());
         if let Err(e) = self.save_settings() {
             self.settings.targets.pop();
+            if let (Some((node, _)), Some(before)) = (secret, previous) {
+                let _ = secrets.restore(node, before.as_ref());
+            }
             return Err(e);
+        }
+        if let Some((node, _)) = secret {
+            self.tailnet_secret_renewed(node, &def.id);
         }
         let id = def.id.clone();
         let initial = if def.enabled { state(ConnectionStatus::Connecting, None) } else { state(ConnectionStatus::Disabled, None) };
@@ -3029,8 +3060,12 @@ impl Core {
             self.settings.targets.insert(index, removed);
             return Err(e);
         }
-        // Its tailnet secret goes with it (tailnet-hub-secret): it is never moved or reused.
-        if let Err(e) = crate::tailnet_secrets::SecretStore::new(&self.cfg.paths.data_dir).remove(&p.id) {
+        // The machine's tailnet secret goes with its last target (tailnet-hub-secret): it is never
+        // moved or reused. Another target of the same machine (its host or a WSL distro) keeps it.
+        if let attach::TargetTransport::Tailnet(t) = &removed.transport
+            && !self.tailnet_node_in_use(&t.node)
+            && let Err(e) = crate::tailnet_secrets::SecretStore::new(&self.cfg.paths.data_dir).remove(&t.node)
+        {
             log(format!("tailnet: cannot forget the secret of a removed target: {e}"));
         }
         self.stop_target(&p.id, state(ConnectionStatus::Disabled, None));
@@ -3067,7 +3102,9 @@ impl Core {
             for error in [
                 stores.project_icons.reconcile(&id, &[]).err(),
                 stores.cache.remove_target(&id).err().map(|e| e.to_string()),
-                stores.drafts.view_remove_target(&id).err().map(|e| e.to_string()),
+                // The threads' view state (settled, pinned, muted) is kept by target id: the
+                // same id coming back (a hub move, a switch) finds it again (tailnet-transport
+                // defect 4).
             ].into_iter().flatten() {
                 log(format!("store: {error}"));
             }
@@ -3221,10 +3258,12 @@ impl Core {
         self.flush_batches();
         let mut transfer_asks = Vec::new();
         let mut renames = Vec::new();
+        let mut tailnet_asks = Vec::new();
         for (_, pending) in conn.pending {
             match pending {
                 Pending::ProjectName { op } => renames.push(op),
                 Pending::Transfer(ask) => transfer_asks.push(ask),
+                Pending::Tailnet(ask) => tailnet_asks.push(ask),
                 Pending::Routed { client, id: rid, method, op, read, .. } => {
                     if let Some(thread) = read && let Some(c) = self.clients.get_mut(&client) {
                         c.outbox.read_finished(&(id.clone(), thread), None);
@@ -3294,6 +3333,7 @@ impl Core {
         }
         self.uploads_on_closed(id);
         self.transfer_closed(id, &transfer_asks);
+        self.tailnet_closed(id, tailnet_asks);
         if was_ready {
             self.send_rosters();
         }
@@ -3406,6 +3446,7 @@ impl Core {
         let schedules = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Schedules));
         let schedule_forge_events = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ScheduleForgeEvents));
         let remote_desktop = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::RemoteDesktop));
+        let tailnet_enroll = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TailnetEnroll));
         let port_forward = self.preview_check(id).is_ok();
         let can_update = self.handover_on_ready(id, &info.daemon.build);
         let new = ConnectionState {
@@ -3431,6 +3472,7 @@ impl Core {
                 schedules,
                 schedule_forge_events,
                 remote_desktop,
+                tailnet_enroll,
                 terminal_unavailable_reason: info.terminal_unavailable_reason.clone(),
             }),
             update: None,
@@ -3848,6 +3890,7 @@ impl Core {
             }
             Pending::RateLimits => self.limits_answered(id, outcome),
             Pending::Transfer(ask) => self.transfer_response(id, &ask, outcome),
+            Pending::Tailnet(ask) => self.tailnet_response(id, ask, outcome),
             Pending::Deliver { message_id } => self.on_delivered(id, message_id, outcome),
             Pending::UploadBegin { handle } => self.on_upload_begun(id, &handle, outcome),
             Pending::UploadEnd { handle } => self.on_upload_ended(id, &handle, outcome),

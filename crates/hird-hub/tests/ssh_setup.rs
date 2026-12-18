@@ -65,9 +65,11 @@ struct Opts {
     bundle: bool,
     /// The hub's tailnet lists the sshd's machine (`127.0.0.1`) among its other machines (P632).
     tailnet_machine: bool,
+    /// A daemon bundle that is not a daemon: stage 0 runs and fails after the sign-in.
+    fake_bundle: bool,
 }
 
-const NO: Opts = Opts { own_key_works: false, password_server: false, wrong_authorized_keys: false, bundle: false, tailnet_machine: false };
+const NO: Opts = Opts { own_key_works: false, password_server: false, wrong_authorized_keys: false, bundle: false, tailnet_machine: false, fake_bundle: false };
 
 /// A tailnet on which the throwaway sshd's machine is another machine of the hub's login, with
 /// no MagicDNS (so its host is its address) and Tailscale SSH advertised.
@@ -80,10 +82,13 @@ impl hird_hub::tailnet::Tailnet for LoopbackTailnet {
     fn login_of(&self, _peer: std::net::IpAddr) -> hird_transport::BoxFuture<'static, Result<String, String>> {
         Box::pin(async { Ok("me@example.com".to_owned()) })
     }
+    fn hub_node(&self) -> hird_transport::BoxFuture<'static, Result<hird_protocol::TailnetHub, String>> {
+        Box::pin(async { Ok(hird_protocol::TailnetHub { node: "nHub".into(), name: "hub.tail0.ts.net".into() }) })
+    }
     fn machines(&self) -> hird_transport::BoxFuture<'static, Result<Vec<hird_hub::tailnet::TailnetPeer>, String>> {
         Box::pin(async {
             Ok(vec![hird_hub::tailnet::TailnetPeer {
-                name: "spare".into(), dns_name: None, addresses: vec![[127, 0, 0, 1].into()], os: "linux".into(), tailscale_ssh: true,
+                name: "spare".into(), dns_name: None, addresses: vec![[127, 0, 0, 1].into()], os: "linux".into(), tailscale_ssh: true, node: "nspare".into(),
             }])
         })
     }
@@ -146,7 +151,8 @@ fn rig(name: &str, opts: &Opts) -> Option<Rig> {
                 .map(|(k, v)| (k.to_owned(), v.to_owned())),
         );
     }
-    let mut d = SshDefaults::new(&paths.data_dir, &paths.runtime_dir, if opts.bundle { bundle() } else { None }, env);
+    let daemon = if opts.fake_bundle { Some(hird_transport::DaemonBundle::new("0.0.0-not-a-daemon", b"process.exit(3)\n".to_vec())) } else if opts.bundle { bundle() } else { None };
+    let mut d = SshDefaults::new(&paths.data_dir, &paths.runtime_dir, daemon, env);
     d.askpass_exe = Some(PathBuf::from(env!("CARGO_BIN_EXE_hird-askpass")));
     d.authorized_keys = Some(if opts.wrong_authorized_keys { sshd.dir.join("elsewhere") } else { sshd.authorized_keys.clone() }.display().to_string());
     d.runtime = None;
@@ -162,7 +168,7 @@ fn rig(name: &str, opts: &Opts) -> Option<Rig> {
     }
     let mut config = home.config();
     config.ssh = Some(Arc::new(d));
-    if opts.tailnet_machine {
+    if opts.tailnet_machine || opts.fake_bundle {
         config.tailnet = Arc::new(LoopbackTailnet);
         config.tailscale_port = 0;
     }
@@ -426,4 +432,46 @@ fn wait_connected(c: &support::Client, target: &hird_protocol::TargetId) {
         assert!(std::time::Instant::now() < deadline, "never connected: {:?}", t.state);
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// **Add machine…** (`hub/tailnet/add`, docs/02-architecture.md#getting-a-machine-onto-tailscale):
+/// the host key must be the confirmed one; without credentials a refused sign-in asks for one;
+/// a wrong password is said; the right one signs in once through askpass and runs stage 0 in
+/// that one session (here it fails: the bundle is not a daemon). Whatever happens, HIRD
+/// generates no key, adds no line, records nothing and adds no target.
+#[test]
+fn adding_a_tailnet_machine_signs_in_once_and_installs_no_key() {
+    let Some(r) = rig("tailnet-add", &Opts { password_server: true, fake_bundle: true, ..NO }) else { return };
+    let key = r.call(names::SSH_REACH, r.conn()).expect("reach");
+    let add = |op: &str, extra: Value| {
+        let mut p = json!({ "opId": op, "name": "spare", "node": "nspare", "host": "127.0.0.1", "port": r.sshd.port, "fingerprint": key["fingerprint"] });
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        r.call(attach::names::TAILNET_ADD, p)
+    };
+    let e = add("op-0", json!({ "fingerprint": "SHA256:not-the-key" })).unwrap_err();
+    assert!(e.message.contains("reach it again"), "{e:?}");
+
+    // One user per machine over Tailscale: a machine with a host tailnet target takes no second.
+    let other = r.c.call(attach::names::TARGETS_ADD, json!({ "name": "alice", "transport": { "kind": "tailnet", "node": "nspare", "host": "spare.tail0.ts.net" }, "enabled": false })).unwrap();
+    let e = add("op-taken", json!({})).unwrap_err();
+    assert!(e.message.contains("already a Tailscale target as alice") && e.message.contains("one user per machine"), "{e:?}");
+    r.c.call(attach::names::TARGETS_REMOVE, json!({ "id": other["target"]["id"] })).unwrap();
+
+    let e = add("op-1", json!({})).unwrap_err();
+    assert_eq!(code(&e), codes::SSH_SIGN_IN_NEEDED, "{e:?}");
+
+    let e = add("op-2", json!({ "password": "wrong" })).unwrap_err();
+    assert!(e.message.contains("did not accept the password"), "{e:?}");
+
+    let e = add("op-3", json!({ "password": PASSWORD })).unwrap_err();
+    assert_ne!(code(&e), codes::SSH_SIGN_IN_NEEDED, "signed in: {e:?}");
+    assert!(!e.message.contains("password"), "the sign-in worked; stage 0 failed: {e:?}");
+    assert!(std::fs::read_to_string(r.sshd.dir.join("askpass-used")).unwrap_or_default().lines().count() >= 2, "the password came through SSH_ASKPASS");
+
+    assert_eq!(r.sshd.authorized_lines(), r.original, "no line was added");
+    assert_eq!(r.hird_keys(), 0, "no key was generated");
+    assert!(r.record().is_none(), "nothing was recorded as HIRD's SSH key");
+    assert!(r.c.targets().is_empty(), "no target without an enrolled machine");
+    assert!(!hird_hub::tailnet_secrets::SecretStore::new(&r.home.paths().data_dir).path().exists(), "no enrolment: no tailnet secret kept");
+    r.nowhere_on_disk(PASSWORD);
 }

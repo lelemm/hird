@@ -24,6 +24,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { run, type RunResult } from "../util/exec.js";
+import { buildToRun, installedBuilds } from "./builds.js";
 
 export const TAILNET_PORT = 47381;
 /** How often the machine's Tailscale addresses are checked while Tailscale is up. */
@@ -40,6 +41,8 @@ const MAX_STAGE0 = 65_536;
 const MAX_CHILD_STDERR = 16 * 1024;
 /** How long an error reply waits for the hub to close before the socket is destroyed. */
 const ERROR_LINGER_MS = 5_000;
+/** How often the listener looks for a newer installed build while no connection is active. */
+export const SELF_UPDATE_MS = 60_000;
 
 export type ErrorCode = "notOwner" | "notSetUp" | "noSecret" | "badProof" | "badRequest" | "unavailable";
 export type TargetSpec = "host" | { wsl: { distro: string; user: string | null } };
@@ -87,6 +90,12 @@ export interface ListenerConfig {
   whoisTimeoutMs?: number;
   headerTimeoutMs?: number;
   maxPending?: number;
+  /** This build. With it, `listen.json` is written while bound and the listener looks for a
+   *  newer installed build every `selfUpdateMs` (when `onNewerBuild` is set). */
+  build?: string;
+  selfUpdateMs?: number;
+  /** A newer build than `build` is installed and no connection is active. */
+  onNewerBuild?: (build: string) => void;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -269,6 +278,55 @@ export function writeHubs(home: string, hubs: HubEntry[]): void {
 }
 
 // ---------------------------------------------------------------------------------------------
+// listen.json: the running listener says it is bound (read by tailnet/enroll and the hand-over)
+
+export interface ListenState { pid: number; build: string; addresses: string[]; atMs: number }
+
+export function listenStatePath(home: string): string {
+  return path.join(home, "listen.json");
+}
+
+export function readListenState(home: string): ListenState | undefined {
+  try {
+    const d: unknown = JSON.parse(fs.readFileSync(listenStatePath(home), "utf8"));
+    if (!isObject(d) || typeof d.pid !== "number" || !Number.isInteger(d.pid) || d.pid <= 0) return undefined;
+    return {
+      pid: d.pid,
+      build: typeof d.build === "string" ? d.build : "",
+      addresses: Array.isArray(d.addresses) ? d.addresses.filter((a): a is string => typeof a === "string") : [],
+      atMs: typeof d.atMs === "number" ? d.atMs : 0,
+    };
+  } catch { return undefined; }
+}
+
+/** Writes listen.json user-only, atomically. */
+export function writeListenState(home: string, state: ListenState): void {
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  const file = listenStatePath(home);
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state) + "\n", { mode: 0o600 });
+  if (process.platform !== "win32") fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, file);
+}
+
+/** Removes listen.json when it is this process's (`pid`). */
+export function clearListenState(home: string, pid: number): void {
+  if (readListenState(home)?.pid !== pid) return;
+  try { fs.unlinkSync(listenStatePath(home)); } catch { /* gone */ }
+}
+
+export function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+/** The newer build the listener should hand over to: only while no connection is active. */
+export function selfUpdateDue(active: number, own: string, installed: readonly string[]): string | undefined {
+  if (active > 0) return undefined;
+  const run = buildToRun(installed, own);
+  return run === own ? undefined : run;
+}
+
+// ---------------------------------------------------------------------------------------------
 // The listener
 
 export class TailnetListener {
@@ -282,14 +340,64 @@ export class TailnetListener {
   private wslLogged = false;
   private readonly children = new Set<BridgeChild>();
   private readonly sockets = new Set<net.Socket>();
+  private updateTimer: NodeJS.Timeout | undefined;
+  private stateKey = "";
+  private paused = false;
 
   constructor(private readonly cfg: ListenerConfig) {}
+
+  /** Connections being checked or bridged now. */
+  get active(): number { return this.pending + this.children.size; }
 
   private get port(): number { return this.cfg.port ?? TAILNET_PORT; }
 
   /** Starts checking addresses and binding. Resolves after the first check. */
   async start(): Promise<void> {
     await this.refresh();
+    if (this.cfg.build && this.cfg.onNewerBuild) {
+      this.updateTimer = setInterval(() => this.checkForUpdate(), this.cfg.selfUpdateMs ?? SELF_UPDATE_MS);
+      this.updateTimer.unref?.();
+    }
+  }
+
+  /** Hands a newer installed build to `onNewerBuild` when no connection is active. */
+  checkForUpdate(): void {
+    if (this.stopped || this.paused || !this.cfg.build || !this.cfg.onNewerBuild) return;
+    const newer = selfUpdateDue(this.active, this.cfg.build, installedBuilds(this.cfg.home));
+    if (newer) {
+      this.cfg.log(`hirdd listen: build ${newer} is installed; handing over from ${this.cfg.build}`);
+      this.cfg.onNewerBuild(newer);
+    }
+  }
+
+  /** Closes every listening socket and stops re-checking (a hand-over to a newer build);
+   *  `resume` binds again. Bridged connections are not touched. */
+  async pause(): Promise<void> {
+    this.paused = true;
+    if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
+    await Promise.all([...this.servers.values()].map(s => new Promise<void>(r => s.close(() => r()))));
+    this.servers.clear();
+    this.publishState();
+  }
+
+  async resume(): Promise<void> {
+    this.paused = false;
+    await this.refresh();
+  }
+
+  /** listen.json follows what is bound: written while bound, removed when nothing is. */
+  private publishState(): void {
+    if (!this.cfg.build) return;
+    const addresses = this.stopped ? [] : this.bound().map(b => whoisAddress(b.address, b.port)).sort();
+    const key = addresses.join(",");
+    if (key === this.stateKey) return;
+    this.stateKey = key;
+    try {
+      if (addresses.length === 0) clearListenState(this.cfg.home, process.pid);
+      else writeListenState(this.cfg.home, { pid: process.pid, build: this.cfg.build, addresses, atMs: Date.now() });
+    } catch (e) {
+      this.cfg.log(`hirdd listen: cannot write ${listenStatePath(this.cfg.home)}: ${(e as Error).message}`);
+    }
   }
 
   /** The addresses and ports bound now. */
@@ -303,15 +411,18 @@ export class TailnetListener {
   async stop(): Promise<void> {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
+    if (this.updateTimer) clearInterval(this.updateTimer);
     for (const c of this.children) c.kill();
     for (const s of this.sockets) s.destroy();
     await Promise.all([...this.servers.values()].map(s => new Promise<void>(r => s.close(() => r()))));
     this.servers.clear();
+    this.publishState();
   }
 
   /** One check of the machine's addresses; binds new ones and closes vanished ones. */
   async refresh(): Promise<void> {
     if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
+    if (this.paused) return;
     const recheck = this.cfg.recheckMs ?? RECHECK_MS;
     if (this.cfg.platform === "linux" && this.cfg.inWsl && !(this.cfg.wslOwnNode?.() ?? false)) {
       // A distro without its own tailscaled: the Windows side owns these addresses (mirrored
@@ -319,6 +430,7 @@ export class TailnetListener {
       if (!this.wslLogged) this.cfg.log("hirdd listen: inside WSL with no Tailscale node of its own; the Windows side listens for this PC");
       this.wslLogged = true;
       this.closeAll();
+      this.publishState();
       this.schedule(false, recheck);
       return;
     }
@@ -349,6 +461,8 @@ export class TailnetListener {
       }
     }
     if (this.stopped) return;
+    this.publishState();
+    if (this.paused) return;
     this.schedule(ok, recheck);
   }
 
@@ -379,7 +493,7 @@ export class TailnetListener {
       server.listen({ host: ip, port: this.port, exclusive: true, ipv6Only: net.isIPv6(ip) }, () => {
         server.off("error", fail);
         server.on("error", e => this.cfg.log(`hirdd listen: ${ip}: ${e.message}`));
-        if (this.stopped) { server.close(); resolve(false); return; }
+        if (this.stopped || this.paused) { server.close(); resolve(false); return; }
         this.servers.set(ip, server);
         this.cfg.log(`hirdd listen: listening on ${whoisAddress(ip, this.port)}`);
         resolve(true);
@@ -650,10 +764,16 @@ export function tailscaleRunner(env: NodeJS.ProcessEnv, platform: NodeJS.Platfor
 export const nodeSpawner: Spawner = (program, args, env) =>
   nodeSpawn(program, args, { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, shell: false });
 
-/** `hirdd listen`: runs until a signal. */
-export async function runListen(env: NodeJS.ProcessEnv, home: string, script: string): Promise<void> {
+/** `hirdd listen`: runs until a signal. `HIRD_LISTEN_SUPERVISED=1` (set by the user service
+ *  HIRD installs) lets it exit for a newer installed build: the service manager starts it again
+ *  through the launcher, which runs the newest. On Windows (a Run value, no supervisor) it
+ *  starts the newest itself and exits once that one is bound. */
+export async function runListen(env: NodeJS.ProcessEnv, home: string, script: string, build?: string): Promise<void> {
   const inWsl = runningInWsl();
-  const listener = new TailnetListener({
+  const log = (line: string) => { process.stderr.write(`${new Date().toISOString()} ${line}\n`); };
+  let handingOver = false;
+  const failed = new Set<string>();
+  const listener: TailnetListener = new TailnetListener({
     home,
     tailscale: tailscaleRunner(env, process.platform, inWsl),
     spawn: nodeSpawner,
@@ -663,7 +783,24 @@ export async function runListen(env: NodeJS.ProcessEnv, home: string, script: st
     selfConnect: { program: process.execPath, args: [...process.execArgv, script, "connect"] },
     wslExe: path.join(env.SystemRoot ?? env.windir ?? "C:\\Windows", "System32", "wsl.exe"),
     env,
-    log: line => { process.stderr.write(`${new Date().toISOString()} ${line}\n`); },
+    log,
+    ...(build ? { build } : {}),
+    onNewerBuild: newer => {
+      if (handingOver || failed.has(newer)) return;
+      if (process.platform === "win32") {
+        handingOver = true;
+        void (async () => {
+          const { handOverWindows } = await import("./service.js");
+          const ok = await handOverWindows({ home, env, runtime: process.execPath, newer, listener, log });
+          if (ok) { await listener.stop(); process.exit(0); }
+          failed.add(newer);
+          handingOver = false;
+        })();
+      } else if (env.HIRD_LISTEN_SUPERVISED === "1") {
+        handingOver = true;
+        void listener.stop().then(() => process.exit(0));
+      }
+    },
   });
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
     process.on(sig, () => void listener.stop().then(() => process.exit(0)));

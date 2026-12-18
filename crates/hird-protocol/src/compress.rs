@@ -140,7 +140,18 @@ pub const SYNC_TAIL: [u8; 4] = [0x00, 0x00, 0xff, 0xff];
 
 /// Methods whose messages may carry a secret (an answer to a secret question or form field, an
 /// SSH password). A message frame naming one never enters the compressed context.
-pub const SECRET_METHODS: [&str; 6] = ["\"desktop/entraSignIn\"", "\"request/respond\"", "\"inbox/respond\"", "\"hub/ssh/signIn\"", "\"hub/desktop/answer\"", "\"providerInstance/signInCode\""];
+pub const SECRET_METHODS: [&str; 8] = [
+    "\"desktop/entraSignIn\"",
+    "\"request/respond\"",
+    "\"inbox/respond\"",
+    "\"hub/ssh/signIn\"",
+    "\"hub/desktop/answer\"",
+    "\"providerInstance/signInCode\"",
+    // A password or key passphrase for the add session.
+    "\"hub/tailnet/add\"",
+    // The per-target tailnet secret (docs/decisions/tailnet-hub-secret.md).
+    "\"tailnet/enroll\"",
+];
 
 fn data_stream(frame: &[u8]) -> Option<StreamId> {
     if frame.get(LENGTH_PREFIX) != Some(&KIND_DATA) {
@@ -816,6 +827,8 @@ mod tests {
         let routed = message(r#"{"id":5,"method":"hub/request","params":{"method":"inbox/respond","params":{}}}"#);
         let password = message(r#"{"id":6,"method":"hub/ssh/signIn","params":{"password":"pw"}}"#);
         assert!(stays_plain(&message(r#"{"id":7,"method":"desktop/entraSignIn"}"#)));
+        assert!(stays_plain(&message(r#"{"id":7,"method":"tailnet/enroll","params":{"hub":{"secret":"00"}}}"#)));
+        assert!(stays_plain(&message(r#"{"id":7,"method":"hub/tailnet/add","params":{"password":"pw"}}"#)));
         assert!(stays_plain(&message(r#"{"id":7,"result":{"aadNonce":"private"}}"#)));
         assert!(stays_plain(&secret) && stays_plain(&routed) && stays_plain(&password));
         // A fragment of an oversized message (stream 0) cannot be told apart from its method:

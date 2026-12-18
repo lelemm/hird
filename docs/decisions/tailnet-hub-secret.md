@@ -25,9 +25,27 @@ trusted machine.
   sends them in `hub.secret` (64 lowercase hex). Enrolment only travels a path already
   authenticated: the live target connection, or the short SSH session of **Add machine**.
 - **On the target.** The secret is stored in that hub's entry in `~/.hird/hubs.json` (`0600` in
-  `0700`). Re-enrolling the same hub replaces it.
+  `0700`). Re-enrolling the same hub replaces it. An enrolment that fails, or after which the
+  machine does not listen, puts the previous entry (or no file) back: the hub keeps the new
+  secret only on success, so both ends keep the same one.
+- **One user per machine.** `hubs.json` and the listener belong to one OS user, while the hub
+  knows a machine by its node. So a machine has **at most one host (non-WSL) tailnet target**;
+  WSL targets reached through it are fine. **Use Tailscale** and **Add machine** refuse a second
+  user's target of a machine that has one (*‹machine› is already a Tailscale target as ‹name›;
+  one user per machine over Tailscale*): the switch by the machine's name before enrolling, and
+  by its node once the machine answers, when it releases the enrolment it just made over the
+  same live connection. Otherwise that user's listener could take port 47381 and the other
+  target would prove the new secret into that user's `hirdd`.
 - **On the hub.** It is stored in `<data>/tailnet/secrets.json` (`0600` in `0700`), keyed by
-  target id, beside the target's node id. It is never in settings, the target list, the attach
+  the machine's stable node id: **one secret per hub and machine**, as the listener keeps one
+  `hubs.json` entry per hub. Every target of one machine (its host and the WSL distros reached
+  through it) proves the same secret. Re-enrolling the machine from any of its targets replaces
+  it on both ends, and the machine's other running targets reconnect with the new one. The
+  secret is deleted when the machine's last tailnet target is removed (`hub/targets/remove` or
+  `hub/tailnet/remove`); while another target of the machine stays, `hub/tailnet/remove` does
+  not send `tailnet/release` and says so. `tailnet/release` goes only over the connection of the
+  machine's host target, whose `hubs.json` holds the entry: removing a WSL target last forgets it
+  and the secret, and says the machine still lists this hub. It is never in settings, the target list, the attach
   protocol, the cache, logs, journals, diagnostics or the operation log. The operation log
   records that an enrolment happened, never its params.
 - **A move.** Until the move wizard exists, a hub move carries `secrets.json` as it carries
@@ -68,5 +86,5 @@ as an accepted risk in the threat model.
 
 The secret is HIRD-generated: not a password and not one of the user's keys. It follows the
 rules for HIRD's own SSH keys. It is user-only wherever it is written. It is never shown or
-copied except by an interim move. It is deleted when the target is removed (`tailnet/release`
-removes the target's copy).
+copied except by an interim move. The hub deletes its copy when the machine's last tailnet
+target is removed, and `tailnet/release` removes the machine's copy with the hub's entry.

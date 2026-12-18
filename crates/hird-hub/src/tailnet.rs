@@ -271,6 +271,8 @@ pub struct TailnetPeer {
     pub os: String,
     /// It advertises SSH host keys: Tailscale SSH runs there.
     pub tailscale_ssh: bool,
+    /// Its stable node id (`ID`); empty when Tailscale did not give one.
+    pub node: String,
 }
 
 impl TailnetPeer {
@@ -431,7 +433,8 @@ pub fn parse_machines(status: &Value) -> Result<Vec<TailnetPeer>, String> {
                 .map(|d| d.trim_end_matches('.').to_owned())
                 .filter(|d| magic_dns && !d.is_empty());
             let tailscale_ssh = p.get("sshHostKeys").and_then(Value::as_array).is_some_and(|k| !k.is_empty());
-            Some(TailnetPeer { name, dns_name, addresses, os, tailscale_ssh })
+            let node = p.get("ID").and_then(Value::as_str).unwrap_or_default().to_owned();
+            Some(TailnetPeer { name, dns_name, addresses, os, tailscale_ssh, node })
         })
         .collect();
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.host().cmp(&b.host())));

@@ -251,7 +251,7 @@ impl Tailnet for MachinesTailnet {
 }
 
 fn peer(name: &str, dns: &str, ip: [u8; 4], tailscale_ssh: bool) -> TailnetPeer {
-    TailnetPeer { name: name.into(), dns_name: Some(dns.into()), addresses: vec![IpAddr::from(ip)], os: "linux".into(), tailscale_ssh }
+    TailnetPeer { name: name.into(), dns_name: Some(dns.into()), addresses: vec![IpAddr::from(ip)], os: "linux".into(), tailscale_ssh, node: format!("n{name}") }
 }
 
 /// P632: the machines of the hub's tailnet that are not targets yet are listed beside the
@@ -279,7 +279,7 @@ fn other_machines_of_the_tailnet_are_listed_and_grant_nothing() {
     let group = r.tailnet.expect("the tailnet group");
     assert_eq!(group.unavailable, None);
     assert_eq!(group.machines, vec![attach::HubTailnetMachine {
-        name: "spare".into(), host: "spare.tail0.ts.net".into(), os: "linux".into(), tailscale_ssh: true,
+        name: "spare".into(), host: "spare.tail0.ts.net".into(), os: "linux".into(), tailscale_ssh: true, node: "nspare".into(),
     }]);
     // Being on the tailnet grants nothing: there is no target by that name to move to.
     let e = c.call(attach::names::TRANSFER_START, json!({ "opId": "op-tailnet", "targetId": "spare" }));

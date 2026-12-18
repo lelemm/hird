@@ -762,8 +762,9 @@ The hub builds the connector itself (`hird_transport::tailnet::TailnetConnector`
 2. **Dial.** It connects to each of the machine's Tailscale addresses in turn on port 47381
    (20 s each), with the same TCP keepalive as an attach over Tailscale. The listener asks
    `tailscale whois` who is connecting before reading a byte. Before it dials, the hub reads
-   the target's secret from `<data>/tailnet/secrets.json` (`0600` in `0700`, keyed by target
-   id beside the node id it was made for, read when the target's connector is built) and its
+   the machine's secret from `<data>/tailnet/secrets.json` (`0600` in `0700`, keyed by the
+   machine's node id and shared by every target of that machine, read when the target's
+   connector is built) and its
    own stable node id (`Self.ID`). A target with no secret for its node is not dialled: *HIRD
    has no secret for this machine; use Use Tailscale or Add machine again.*
 3. **Header.** One line of JSON, at most 16 KiB:
@@ -791,6 +792,58 @@ The hub builds the connector itself (`hird_transport::tailnet::TailnetConnector`
    stream at once.
 
 The TCP connection is the target's one connection: no child, no second channel.
+
+#### Getting a machine onto Tailscale
+
+The hub runs these steps itself, over connections it owns, through the attach methods
+`hub/tailnet/*` ([03](03-protocol.md#tailnet-enrolment)). Each carries the window's operation
+id; every step is announced with `hub/tailnet/progress`, and an answer lost with a dropped
+connection is reported as unknown, never sent again.
+
+- **Use Tailscale** (`hub/tailnet/switch`) on an SSH target that is connected and whose
+  `hirdd` has the `tailnetEnroll` feature, when Tailscale tells the hub its own node
+  (`Self.ID`):
+  1. `tailnet/enroll { opId, hub: { node, name, secret } }` on the live SSH connection, with a
+     fresh secret from the OS CSPRNG ([tailnet-hub-secret](decisions/tailnet-hub-secret.md)).
+     If the machine answers `listening: false`, or refuses, nothing changes, no secret is kept,
+     and the reason (its `needs`, or the error) is shown.
+  2. The hub keeps the secret in `<data>/tailnet/secrets.json` under the machine's node,
+     replacing an earlier one; the machine's other running tailnet targets reconnect with it. The target's transport becomes `{ kind: "tailnet", node, host }` under the
+     **same id**, so its threads and their view state stay. The SSH connection is closed.
+  3. If HIRD installed its key on that server, Revoke runs now, while there is no live
+     connection to the server (invariant 1). If another target still reaches that server over
+     SSH, the key is kept and the window says so. If Revoke cannot remove it (or SSH is not
+     available in this hub), the switch still goes on and the window shows the complete line to
+     remove by hand, as Revoke does; the record stays until it is gone.
+  4. The hub connects over Tailscale. The answer carries the machine's `needs` (for example
+     `linger`, with the command the user can run), which the window shows as warnings on the
+     row. HIRD runs none of them.
+- **Add machine…** (`hub/tailnet/add`) for a machine `hub/tailnet/machines` lists: an online
+  machine of the hub's own Tailscale login that no target uses yet (by name, address or node
+  id). The window first reads and confirms the host key with `hub/ssh/reach` as SSH Setup does;
+  the confirmed key goes into HIRD's `known_hosts`. Then the hub runs **one short SSH session**,
+  only while no live connection to that server exists: it signs in with Tailscale SSH or the
+  user's own `ssh` setup (`BatchMode`, never prompting), or, after the server refused that
+  (`ssh_sign_in_needed`), with the password or key file the user then gives, used once through
+  the askpass helper and wiped. That session runs stage 0 and `hirdd connect`, then `initialize`
+  and `tailnet/enroll` (with a fresh secret), and closes. HIRD generates no SSH key, writes
+  nothing to `authorized_keys` and records no SSH key, so there is nothing to revoke. Only if the
+  machine says `listening` does the hub add a `tailnet` target (`hub/targets/add`), keep the
+  machine's secret before the target first connects, and connect. A machine with no SSH
+  server must join from the machine itself ([tailnet-transport](decisions/tailnet-transport.md#joining-from-the-machine-owner-2026-12-17)).
+- **Remove** (`hub/tailnet/remove`) of a `tailnet` target: when it is connected and has the
+  feature, `tailnet/release { opId, node }` first, then the target is forgotten. When it is not
+  connected (or cannot be told), it is forgotten anyway and the window says the machine still
+  lists this hub in its `~/.hird/hubs.json`. When another target of the same machine stays (its
+  host or a WSL distro on it), the machine is not told and the window says why. A WSL target is
+  never asked to release (the entry is in the host side's `hubs.json`): removing it last
+  forgets it and says the machine still lists this hub. The hub deletes the machine's secret
+  with its last tailnet target. A machine has at most one host tailnet target (one user per
+  machine over Tailscale, [tailnet-hub-secret](decisions/tailnet-hub-secret.md)); Use Tailscale
+  and Add machine refuse a second.
+
+Removing any target keeps its threads' view state (settled, pinned, muted) in the drafts store
+under the target id, so the same id coming back finds it again.
 
 ### Paths
 
@@ -977,6 +1030,53 @@ listens nowhere and looks again every 30 s. Each connection then goes through th
    piped both ways, and bytes that came after the hub's proof line go to the child first. The child's
    standard error goes to `hirdd listen`'s log, at most 16 KiB per connection. When the socket
    closes the child is killed, and when the child ends the socket is closed.
+
+**The listener as a user service (`tailnet/enroll`, `daemon/src/tailnet/service.ts`).** The
+hub asks a target to serve it over Tailscale with `tailnet/enroll`
+([protocol](03-protocol.md#tailnet-enrolment)). `hirdd` checks Tailscale (`tailscale status
+--json`, with the WSL rule above: inside WSL only the distro's own node), adds the hub to
+`hubs.json` with its secret (the same node replaces its name and secret), then installs and starts `hirdd listen` as a
+service **of this user, never root**:
+
+- **Linux** (and a WSL distro with its own node): a systemd user unit,
+  `~/.config/systemd/user/hird-listen.service` (`HIRD_LISTEN_UNIT` renames it, for tests),
+  with `Restart=always`, `RestartSec=5`, `KillMode=process` (a `hirdd serve` started from a
+  bridged connection outlives the listener) and `HIRD_HOME` only when it is not the default.
+  Its `ExecStart` is a launcher, `$HIRD_HOME/bin/hird-listen` (`0700`), which runs the newest
+  installed `$HIRD_HOME/daemon/<build>/hirdd.mjs` in stage 0's order (the highest build number;
+  a development build runs itself) with the runtime that enrolled it, as `hirdd listen`. Then
+  `systemctl --user daemon-reload` (when a file changed) and `enable --now`. A running listener
+  is never restarted by enrol: it may carry the very connection. Linger is read with `loginctl
+  show-user`; when it is off, `loginctl --no-ask-password enable-linger` is tried once, and if
+  that is refused the result carries a `linger` need with `sudo loginctl enable-linger <user>`.
+  Without a user manager the result carries a `service` need.
+- **Windows:** the per-user Run value `HIRD listener` under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, quoted as the hub's own:
+  `"<runtime>" "<newest bundle>" listen` (plus `--home <dir>` for a non-default home), and the
+  listener started detached at once, its output in `$HIRD_HOME/listen.log`.
+- **macOS** (not yet tried on a Mac): a LaunchAgent, `~/Library/LaunchAgents/dev.hird.listen.plist`,
+  running the launcher with `KeepAlive` and `AbandonProcessGroup`, loaded with `launchctl
+  bootstrap gui/<uid>` (or `kickstart` when it is loaded already).
+
+While bound, the listener writes `$HIRD_HOME/listen.json` (`{pid, build, addresses, atMs}`,
+`0600`) and removes it when nothing is bound or it stops. Enrol waits up to 10 s for that file
+with a live pid and answers `listening` accordingly. `needs` are warnings: the hub switches the
+target as soon as `listening` is true.
+
+**Self-update.** Every 60 s, while no connection is being checked or bridged, the listener
+looks for a newer installed build than its own (the order above). Under the Linux unit or the
+LaunchAgent (`HIRD_LISTEN_SUPERVISED=1`) it exits, and the service manager starts the launcher
+again, which runs the newest. On Windows it closes its sockets, starts the newer build
+detached, and exits once that one has written `listen.json`; only then does the Run value name
+the newer build. If the newer one does not bind within 20 s, the old one binds again and does
+not try that build again. A listener started by hand is never asked to exit. At start,
+`hirdd serve` with a hub in `hubs.json` checks that the service definition names a runtime and
+a build that exist, and rewrites the launcher (or the Run value) when not, without restarting
+a running listener.
+
+**Release.** `tailnet/release` removes the hub. When none is left it deletes `hubs.json`,
+disables and removes the unit (or the Run value, or the LaunchAgent) and the launcher, and
+stops the listener about 2 s after answering, since the answer may travel through it.
 
 If the previous daemon is sealing inherited journals after an upgrade, the successor waits
 for its writer claim. It reports `hirdd startup sealing: N/M` on standard error while it waits.

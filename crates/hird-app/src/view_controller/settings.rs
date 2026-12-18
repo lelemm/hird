@@ -23,6 +23,7 @@ mod appearance_surface;
 mod auxiliary;
 mod hubs;
 mod targets;
+mod tailnet;
 pub(super) mod projects;
 mod browsers;
 mod tags;
@@ -520,6 +521,11 @@ fn targets(app: &HirdApp) -> Value {
                         action("ssh.revoke", "Revoke", false),
                         json!({ "detail": why }),
                     ),
+                    SshAction::UseTailscale => action("tailnet.useTailscale", "Use Tailscale…", true),
+                    SshAction::UseTailscaleUnavailable(why) => with(
+                        action("tailnet.useTailscale", "Use Tailscale…", false),
+                        json!({ "detail": why }),
+                    ),
                     SshAction::Remove => action("target.remove", "Remove", true),
                 },
                 context.clone(),
@@ -530,17 +536,20 @@ fn targets(app: &HirdApp) -> Value {
             "detail": row.address, "tone": tone(row.mark), "actions": actions }),
         );
         if app.ui.set.remove_confirm.as_ref() == Some(&row.id) {
-            ssh.push(json!({ "id": format!("confirm:{}", row.id),
-                "label": format!("HIRD installed a key on {}. Revoke it before removing?", row.name), "layout": "form",
-                "actions": [
-                    args(action("ssh.revoke", "Revoke first", true), context.clone()),
-                    args(action("target.removeOnly", "Remove only", true), context),
-                    cancel("target.removeCancel", "Cancel")
-                ]
-            }));
+            ssh.extend(tailnet::confirm_row(app, &row.id, model::targets_page::ActionId::Remove));
+        }
+        if app.ui.set.tailnet_confirm.as_ref() == Some(&row.id) {
+            ssh.extend(tailnet::confirm_row(app, &row.id, model::targets_page::ActionId::UseTailscale));
         }
     }
     ssh.push(json!({ "id": "legend", "detail": model::LEGEND }));
+    // Machines reached over Tailscale, with Add machine… when the hub can add them.
+    if let Some(group) = tailnet::android_section(app) {
+        sections.push(group);
+    }
+    if let Some(flow) = tailnet::flow(app) {
+        sections.push(tailnet::panel(app, &flow));
+    }
     sections.push(section("ssh", "SSH", ssh));
     if app.host_windows {
         sections.push(wsl(app, v.wsl));
@@ -596,13 +605,16 @@ fn wsl(app: &HirdApp, targets: Vec<model::WslRow>) -> Value {
         rows.push(json!({ "id": "off", "detail": "Off. Turn it on to run agents inside a Linux distro on this PC." }));
         return section("wsl", "WSL", rows);
     }
-    rows.extend(targets.into_iter().map(|row| {
+    for row in targets {
         let context = json!({ "target": row.id });
-        json!({ "id": format!("wsl:{}", row.id), "label": format!("{} · {}", row.distro, row.user),
+        rows.push(json!({ "id": format!("wsl:{}", row.id), "label": format!("{} · {}", row.distro, row.user),
             "status": if row.enabled { row.note.as_deref().unwrap_or("") } else { "Off" }, "tone": tone(row.mark),
             "actions": [args(toggle("target.enabled", "Enabled", row.enabled, true), context.clone()), args(action("target.remove", "Remove", true), context)]
-        })
-    }));
+        }));
+        if app.ui.set.remove_confirm.as_ref() == Some(&row.id) {
+            rows.extend(tailnet::confirm_row(app, &row.id, model::targets_page::ActionId::Remove));
+        }
+    }
     let (distro, note, ready) = match model::distro_picker(state) {
         DistroPicker::Loading => (
             json!({ "id": "distro", "label": "Distro", "type": "choice", "enabled": false, "placeholder": "Loading…" }),
@@ -1899,18 +1911,10 @@ pub(super) fn command(
             if app.ui.platform != hird_core::input::Platform::Android {
                 return targets::begin_confirmation(app, &target, model::targets_page::ActionId::Remove);
             }
-            if app
-                .client
-                .state
-                .ssh_records
-                .get(&target)
-                .and_then(SetupRecord::installed)
-                .is_some()
-            {
-                app.ui.set.remove_confirm = Some(target);
-                return Ok(());
-            }
-            Action::RemoveTarget(target)
+            // Inline, with the shared confirmation's words: what Remove forgets and keeps.
+            tailnet::confirm_row(app, &target, model::targets_page::ActionId::Remove).ok_or("Remove is unavailable.")?;
+            app.ui.set.remove_confirm = Some(target);
+            return Ok(());
         }
         "target.removeOnly" => {
             let target = target_id(app, values)?;
@@ -2468,6 +2472,7 @@ pub(super) fn command(
         }
         _ if id.starts_with("keys.") => return keyboard_command(app, id, values),
         _ if id.starts_with("ssh.") => return ssh_command(app, id, values),
+        _ if id.starts_with("tailnet.") => return tailnet::command(app, id, values),
         _ => return Err("This settings action is unavailable.".into()),
     };
     app.apply(vec![action]);
@@ -3072,6 +3077,72 @@ mod tests {
     }
 
 
+    /// Tailnet phase 2 on Android: **Use Tailscale…** on a connected SSH row with its inline
+    /// confirmation, the Tailscale section's **Add machine…**, and the machine list.
+    #[test]
+    fn android_offers_use_tailscale_and_add_machine_with_inline_confirmations() {
+        use hird_protocol::attach::{HubTailnetMachine, HubTailnetMachines, HubTailnetMachinesResult};
+        use hird_core::tailnet_targets::{AddPhase, TailnetOpKind};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.ui.platform = hird_core::input::Platform::Android;
+        let mut entries: Vec<_> = app.client.state.targets.iter().map(|t| t.entry.clone()).collect();
+        entries.push(serde_json::from_value(json!({
+            "id": "box", "name": "box", "transport": { "kind": "ssh", "host": "box.example.com" }, "enabled": true,
+            "state": { "status": "connected", "daemon": { "build": "b", "older": false, "canUpdate": false, "schemaHashMatches": true, "tailnetEnroll": true } }
+        })).unwrap());
+        app.client.state.set_targets(entries);
+        let section = |app: &HirdApp, id: &str| targets(app)["sections"].as_array().unwrap().iter().find(|s| s["id"] == id).cloned();
+        let ids = |row: &Value| row["actions"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let ssh_row = |app: &HirdApp| section(app, "ssh").unwrap()["rows"].as_array().unwrap().iter().find(|r| r["id"] == "ssh:box").cloned().unwrap();
+        assert!(!ids(&ssh_row(&app)).contains(&"tailnet.useTailscale".to_owned()), "an older hub");
+        assert!(section(&app, "tailnet").is_none());
+
+        app.client.state.hub.tailnet_targets = true;
+        let machines = HubTailnetMachinesResult {
+            hub: Some(hird_protocol::TailnetHub { node: "nHub".into(), name: "hub".into() }),
+            tailnet: HubTailnetMachines {
+                machines: vec![HubTailnetMachine { name: "spare".into(), host: "spare.tail0.ts.net".into(), os: "linux".into(), tailscale_ssh: false, node: "nSpare".into() }],
+                unavailable: None,
+            },
+        };
+        app.client.state.tailnet.machines = Some(Ok(machines.clone()));
+        assert!(ids(&ssh_row(&app)).contains(&"tailnet.useTailscale".to_owned()));
+        let tailnet = section(&app, "tailnet").expect("shown with no rows");
+        let add = tailnet["rows"].as_array().unwrap().iter().find(|r| r["id"] == "addMachine").unwrap();
+        assert_eq!((add["actions"][0]["id"].as_str(), add["actions"][0]["enabled"].as_bool()), (Some("tailnet.add"), Some(true)));
+
+        let target = json!({ "target": "box" });
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "tailnet.useTailscale", "values": target })).unwrap();
+        let rows = section(&app, "ssh").unwrap()["rows"].as_array().unwrap().clone();
+        let confirm = rows.iter().find(|r| r["id"] == "confirm:box").expect("inline confirmation");
+        assert!(confirm["label"].as_str().unwrap().contains("serve this hub over Tailscale on box"));
+        assert_eq!(ids(confirm), ["tailnet.switch", "tailnet.confirmCancel"]);
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "tailnet.switch", "values": target })).unwrap();
+        assert_eq!(app.client.state.tailnet.op.as_ref().map(|op| op.kind), Some(TailnetOpKind::Switch));
+        assert!(command(&mut app, &mut None, "settings.action", &json!({ "id": "tailnet.switch", "values": target })).is_err(), "the confirmation closed");
+        app.client.state.tailnet.op = None;
+
+        // Remove asks first, with what it forgets and keeps.
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "target.remove", "values": target })).unwrap();
+        assert!(app.client.state.target(&TargetId::new("box")).is_some(), "not removed before the confirmation");
+        let rows = section(&app, "ssh").unwrap()["rows"].as_array().unwrap().clone();
+        let confirm = rows.iter().find(|r| r["id"] == "confirm:box").unwrap();
+        assert!(confirm["label"].as_str().unwrap().contains(model::targets_page::REMOVE_KEEPS));
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "target.removeCancel" })).unwrap();
+
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "tailnet.add" })).unwrap();
+        app.client.state.tailnet.machines = Some(Ok(machines));
+        let flow = section(&app, "tailnetFlow").expect("the Add machine panel");
+        let choice = &flow["rows"].as_array().unwrap().iter().find(|r| r["id"] == "machines").unwrap()["actions"][0];
+        assert_eq!((choice["id"].as_str(), choice["values"]["node"].as_str()), (Some("tailnet.choose.0"), Some("nSpare")));
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "tailnet.choose.0", "values": choice["values"] })).unwrap();
+        assert_eq!(app.client.state.tailnet.add.as_ref().unwrap().phase, AddPhase::Form);
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "tailnet.reach", "values": { "name": "spare", "user": "dev" } })).unwrap();
+        let add = app.client.state.tailnet.add.as_ref().unwrap();
+        assert_eq!((add.phase.clone(), add.user.as_deref()), (AddPhase::Reaching, Some("dev")));
+    }
+
     #[test]
     fn the_pcs_windows_target_is_listed_with_its_hirdd_and_update_now() {
         let ctx = egui::Context::default();
@@ -3421,7 +3492,7 @@ mod tests {
         app.client.state.hub.attached = true;
         app.client.state.hub.transfer_candidates = Some(Ok(Vec::new()));
         app.client.state.hub.transfer_tailnet = Some(HubTailnetMachines {
-            machines: vec![HubTailnetMachine { name: "spare".into(), host: "spare.tail0.ts.net".into(), os: "linux".into(), tailscale_ssh: true }],
+            machines: vec![HubTailnetMachine { name: "spare".into(), host: "spare.tail0.ts.net".into(), os: "linux".into(), tailscale_ssh: true, node: String::new() }],
             unavailable: None,
         });
         let rows = |app: &HirdApp| {

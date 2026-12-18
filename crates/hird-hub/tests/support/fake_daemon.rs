@@ -1051,6 +1051,13 @@ impl FakeDaemon {
                     ))
                 })
             }
+            names::TAILNET_ENROLL | names::TAILNET_RELEASE => {
+                // Answered as set with `set_family_answer`; recorded in `family_calls`.
+                s.family_calls.push((method.into(), params));
+                s.family_answers.get(method).cloned().unwrap_or_else(|| {
+                    Err(ErrorObject::new(ErrorCode::MethodNotFound, format!("{method} is not set up in this fixture")))
+                })
+            }
             names::INITIALIZE => {
                 let p: InitializeParams = serde_json::from_value(params).map_err(bad)?;
                 let negotiated =

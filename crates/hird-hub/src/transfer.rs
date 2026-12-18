@@ -788,7 +788,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(tailnet_secret_file(dir.path()).is_none());
         let store = crate::tailnet_secrets::SecretStore::new(dir.path());
-        store.put(&TargetId::new("box"), "nBox", &hird_transport::tailnet::TailnetSecret::from_bytes([9; 32])).unwrap();
+        store.put("nBox", &hird_transport::tailnet::TailnetSecret::from_bytes([9; 32])).unwrap();
         let file = tailnet_secret_file(dir.path()).expect("the secrets go");
         assert_eq!(file.name, "data/tailnet/secrets.json");
         assert_eq!(file.path, store.path());

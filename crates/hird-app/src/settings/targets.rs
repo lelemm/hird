@@ -32,9 +32,36 @@ pub(super) struct PendingConfirmation {
     opener: Id,
 }
 
+/// Which inline flow: the SSH section's, or the Tailscale section's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FlowKind {
+    Ssh,
+    Tailnet,
+}
+
+impl FlowKind {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Ssh => "settings.flow",
+            Self::Tailnet => "settings.tailnetFlow",
+        }
+    }
+
+    fn step_key(self) -> Id {
+        match self {
+            Self::Ssh => Id::unique("settings.currentFlowStep"),
+            Self::Tailnet => Id::unique("settings.currentTailnetFlowStep"),
+        }
+    }
+}
+
 pub(super) fn show(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
     poll_import(app);
     record_ready(app, actions);
+    if app.client.state.tailnet.add.is_none() {
+        // The flow closed (or a switch replaced it): its draft and secrets go with it.
+        app.ui.set.tailnet_draft = None;
+    }
     if !app.ui.set.wsl_add_open {
         ui.data_mut(|data| data.remove::<bool>(Id::unique("settings.distroFocused")));
     }
@@ -42,7 +69,8 @@ pub(super) fn show(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
         distro: &app.ui.set.wsl_distro,
         user: &app.ui.set.wsl_user,
     });
-    let view = model::targets_page(&app.client.state, app.host_windows, distro, flow_view(app));
+    let mut view = model::targets_page(&app.client.state, app.host_windows, distro, flow_view(app));
+    view.tailnet_flow = tailnet_flow_view(app);
     let p = app.p;
     ui.spacing_mut().item_spacing = vec2(space::S, 0.0);
     heading(ui, &p, &view.title, text::TITLE, "settings.title");
@@ -59,6 +87,9 @@ pub(super) fn show(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
                 defaults_plate(ui, app, &row.name);
                 ui.add_space(space::S);
             }
+            for warning in &row.warnings {
+                status_row(ui, &p, warning);
+            }
         }
         if let Some(note) = &section.note {
             ui.add_space(section.note_gap());
@@ -67,9 +98,17 @@ pub(super) fn show(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
         if section.id == SectionId::Ssh {
             if let Some(ref flow) = view.ssh_flow {
                 ui.add_space(space::L);
-                inline_flow(ui, app, actions, flow);
+                inline_flow(ui, app, actions, flow, FlowKind::Ssh);
             } else {
                 reset_flow_focus(ui);
+            }
+        }
+        if section.id == SectionId::Tailnet {
+            if let Some(ref flow) = view.tailnet_flow {
+                ui.add_space(space::L);
+                inline_flow(ui, app, actions, flow, FlowKind::Tailnet);
+            } else {
+                ui.data_mut(|data| data.remove::<Step>(FlowKind::Tailnet.step_key()));
             }
         }
         if section.id == SectionId::Wsl
@@ -809,8 +848,13 @@ pub(crate) fn poll_import(app: &mut HirdApp) {
             Err(mpsc::TryRecvError::Empty) => {}
         }
     }
-    if let Some(panel) = &mut app.ui.set.ssh
-        && let Some(receiver) = &panel.key_picker
+    for panel in [app.ui.set.ssh.as_mut(), app.ui.set.tailnet_draft.as_mut()].into_iter().flatten() {
+        poll_key_picker(panel);
+    }
+}
+
+fn poll_key_picker(panel: &mut SshPanel) {
+    if let Some(receiver) = &panel.key_picker
     {
         match receiver.try_recv() {
             Ok(path) => {
@@ -844,6 +888,10 @@ fn open_header_action(ui: &Ui, app: &mut HirdApp, action: ActionId, opener: Id) 
     if action == ActionId::OpenDistro {
         app.ui.set.wsl_add_open = true;
         ui.ctx().request_repaint();
+    } else if action == ActionId::AddMachine {
+        open_add_machine(app);
+        ui.data_mut(|data| data.remove::<Step>(FlowKind::Tailnet.step_key()));
+        ui.ctx().request_repaint();
     } else {
         open_ssh_flow(ui, app, action, opener);
         ui.ctx().request_repaint();
@@ -865,6 +913,34 @@ fn open_ssh_flow(ui: &Ui, app: &mut HirdApp, action: ActionId, opener: Id) {
         ActionId::Import => start_import(app),
         _ => {}
     }
+}
+
+/// **Add machine…**: the client's flow, and a fresh draft for its name, user and sign-in.
+pub(crate) fn open_add_machine(app: &mut HirdApp) -> bool {
+    if !app.client.tailnet_add_open() {
+        return false;
+    }
+    let mut draft = SshPanel::new(app.now(), None);
+    draft.user.clear();
+    app.ui.set.tailnet_draft = Some(draft);
+    true
+}
+
+/// The Tailscale section's flow, bound to the Add machine draft.
+pub(crate) fn tailnet_flow_view(app: &HirdApp) -> Option<Flow> {
+    let draft = app.ui.set.tailnet_draft.as_ref();
+    let method = draft.map_or(SignInMethod::Password, |d| d.method);
+    model::tailnet_flow(
+        &app.client.state,
+        model::TailnetFlowInput {
+            method,
+            credential_revealed: draft.is_some_and(|d| match method {
+                SignInMethod::Password => d.show,
+                SignInMethod::KeyFile => d.show_passphrase,
+            }),
+            local_key_picker: local_key_picker(app),
+        },
+    )
 }
 
 pub(crate) fn start_import(app: &mut HirdApp) {
@@ -1028,10 +1104,10 @@ fn reveal_flow(ui: &Ui, rect: Rect) {
     }
 }
 
-fn inline_flow(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>, flow: &Flow) {
+fn inline_flow(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>, flow: &Flow, kind: FlowKind) {
     let p = app.p;
-    let id = format!("settings.flow.{}", flow.step.as_str());
-    let step_key = Id::unique("settings.currentFlowStep");
+    let id = format!("{}.{}", kind.prefix(), flow.step.as_str());
+    let step_key = kind.step_key();
     let focus_new = ui.data_mut(|data| {
         let old = data.get_temp::<Step>(step_key);
         data.insert_temp(step_key, flow.step);
@@ -1077,7 +1153,11 @@ fn inline_flow(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>, flow: 
         }
         if !flow.fields.is_empty() {
             ui.add_space(depth::DIALOG_GROUP_GAP);
-            if let Some(panel) = &mut app.ui.set.ssh {
+            let panel = match kind {
+                FlowKind::Ssh => app.ui.set.ssh.as_mut(),
+                FlowKind::Tailnet => app.ui.set.tailnet_draft.as_mut(),
+            };
+            if let Some(panel) = panel {
                 let enter = flow_fields(ui, p, panel, flow, &id, &mut focus, &mut activated);
                 if enter
                     && let Some(primary) = flow
@@ -1156,6 +1236,8 @@ fn inline_flow(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>, flow: 
                 target: None,
                 opener,
             });
+        } else if kind == FlowKind::Tailnet {
+            apply_tailnet_flow(ui, app, flow, action);
         } else {
             apply_flow(ui, app, actions, flow, action);
         }
@@ -1533,6 +1615,82 @@ fn apply_flow(
     ui.ctx().request_repaint();
 }
 
+/// An action of the Tailscale section's flow. Every hub call goes through the client, which
+/// gives each state-changing one its own operation id.
+fn apply_tailnet_flow(ui: &Ui, app: &mut HirdApp, flow: &Flow, action: &ActionView) {
+    use ActionId as A;
+    match action.id {
+        A::ChooseMachine => {
+            if let Some(node) = &action.argument
+                && app.client.tailnet_add_choose(node)
+                && let Some(draft) = &mut app.ui.set.tailnet_draft
+            {
+                draft.name = app.client.state.tailnet.add.as_ref().map(|a| a.name.clone()).unwrap_or_default();
+            }
+        }
+        A::Back => app.client.tailnet_add_back(),
+        A::ReachMachine => {
+            if let Some(draft) = &app.ui.set.tailnet_draft {
+                let (name, user) = (draft.name.clone(), draft.user.clone());
+                app.client.tailnet_add_reach(&name, &user);
+            }
+        }
+        A::ConfirmHost => {
+            app.client.tailnet_add_confirm();
+        }
+        A::Copy => {
+            if let Some(code) = &flow.code {
+                ui.ctx().copy_text(code.text.clone());
+            }
+        }
+        A::TryAgain => app.client.tailnet_add_try_again(),
+        A::Close | A::Done => {
+            if app.client.state.tailnet.op.is_some() {
+                app.client.tailnet_close_op();
+            } else {
+                app.client.tailnet_add_close();
+                if app.client.state.tailnet.add.is_none() {
+                    app.ui.set.tailnet_draft = None;
+                }
+            }
+        }
+        id => {
+            let Some(draft) = &mut app.ui.set.tailnet_draft else { return };
+            match id {
+                A::Password => draft.method = SignInMethod::Password,
+                A::KeyFile => draft.method = SignInMethod::KeyFile,
+                A::Reveal => match draft.method {
+                    SignInMethod::Password => draft.show = !draft.show,
+                    SignInMethod::KeyFile => draft.show_passphrase = !draft.show_passphrase,
+                },
+                A::Browse if draft.key_picker.is_none() => {
+                    let (tx, rx) = mpsc::channel();
+                    draft.key_picker = Some(rx);
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::platform::pick_file(Some("Choose an SSH key file"), None));
+                        ctx.request_repaint();
+                    });
+                }
+                A::Connect => {
+                    let credential = match draft.method {
+                        SignInMethod::Password => Credential::Password(draft.password.take()),
+                        SignInMethod::KeyFile => Credential::KeyFile {
+                            path: draft.key_path.trim().to_owned(),
+                            passphrase: (!draft.passphrase.is_empty()).then(|| draft.passphrase.take()),
+                        },
+                    };
+                    draft.show = false;
+                    draft.show_passphrase = false;
+                    app.client.tailnet_add_sign_in(credential);
+                }
+                _ => {}
+            }
+        }
+    }
+    ui.ctx().request_repaint();
+}
+
 fn start_revoke(app: &mut HirdApp, target: Option<&TargetId>) {
     let input = if let Some(id) = target {
         if let Some(t) = app.client.state.target(id)
@@ -1599,12 +1757,24 @@ pub(crate) fn resolve_confirmation(app: &mut HirdApp, name: &str) {
         return;
     }
     let pending = app.ui.set.target_confirmation.take().unwrap();
-    if name == ActionId::RemoveOnly.as_str() {
-        if let Some(target) = pending.target {
-            app.apply(vec![Action::RemoveTarget(target)]);
-        }
+    if let Some(action) = confirmed_target_action(name, pending.target.as_ref()) {
+        app.apply(vec![action]);
     } else if pending.view.actions.iter().any(|action| action.id.as_str() == name && action.id.starts_revoke()) {
         start_revoke(app, pending.target.as_ref());
+    }
+}
+
+/// What a confirmation's button does to its target: Remove, a tailnet Remove, Use Tailscale.
+fn confirmed_target_action(name: &str, target: Option<&TargetId>) -> Option<Action> {
+    let target = target?.clone();
+    if name == ActionId::RemoveOnly.as_str() {
+        Some(Action::RemoveTarget(target))
+    } else if name == ActionId::RemoveTailnet.as_str() {
+        Some(Action::TailnetRemove(target))
+    } else if name == ActionId::SwitchTailnet.as_str() {
+        Some(Action::TailnetSwitch(target))
+    } else {
+        None
     }
 }
 
@@ -1618,10 +1788,8 @@ fn confirmation(ui: &Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
         let ux_dialog::Event::Action(name) = event else {
             continue;
         };
-        if name == ActionId::RemoveOnly.as_str() {
-            if let Some(target) = pending.target {
-                actions.push(Action::RemoveTarget(target));
-            }
+        if let Some(action) = confirmed_target_action(&name, pending.target.as_ref()) {
+            actions.push(action);
         } else if pending
             .view
             .actions
@@ -2167,6 +2335,60 @@ mod tests {
         keys.clipboard.clear();
         keys.activate("settings.flow.failed.action.copy");
         assert_eq!(keys.clipboard, [leftover]);
+    }
+
+    fn hub_on_tailnet() -> hird_protocol::attach::HubTailnetMachinesResult {
+        use hird_protocol::attach::{HubTailnetMachine, HubTailnetMachines, HubTailnetMachinesResult};
+        HubTailnetMachinesResult {
+            hub: Some(hird_protocol::TailnetHub { node: "nHub".into(), name: "hub".into() }),
+            tailnet: HubTailnetMachines {
+                machines: vec![HubTailnetMachine { name: "spare".into(), host: "spare.tail0.ts.net".into(), os: "linux".into(), tailscale_ssh: true, node: "nSpare".into() }],
+                unavailable: None,
+            },
+        }
+    }
+
+    #[test]
+    fn keyboard_opens_add_machine_and_reaches_the_chosen_machine_with_its_name_and_user() {
+        let mut keys = Keyboard::new(SshScript::Happy);
+        keys.app.client.state.hub.tailnet_targets = true;
+        keys.app.client.state.tailnet.machines = Some(Ok(hub_on_tailnet()));
+        keys.frame(Vec::new());
+        keys.activate("settings.section.tailnet.action.addMachine");
+        assert!(keys.app.client.state.tailnet.add.is_some() && keys.app.ui.set.tailnet_draft.is_some());
+        // The demo hub does not answer hub/tailnet/machines: give the list back.
+        keys.app.client.state.tailnet.machines = Some(Ok(hub_on_tailnet()));
+        keys.frame(Vec::new());
+        keys.activate("settings.tailnetFlow.machines.action.chooseMachine.nSpare");
+        assert_eq!(tailnet_flow_view(&keys.app).map(|f| f.step), Some(Step::Form));
+        assert_eq!(keys.app.ui.set.tailnet_draft.as_ref().unwrap().name, "spare");
+        keys.tab_to(Id::unique("settings.tailnetFlow.form.field.user"));
+        keys.type_text("dev");
+        keys.activate("settings.tailnetFlow.form.action.reachMachine");
+        let add = keys.app.client.state.tailnet.add.as_ref().unwrap();
+        assert_eq!((add.name.as_str(), add.user.as_deref()), ("spare", Some("dev")));
+        assert_ne!(add.phase, hird_core::tailnet_targets::AddPhase::Form, "the host key was asked for");
+    }
+
+    #[test]
+    fn use_tailscale_and_a_tailnet_remove_dispatch_from_their_confirmations() {
+        let target = TargetId::new("box");
+        for (choice, expect) in [(ActionId::SwitchTailnet, "switch"), (ActionId::RemoveTailnet, "remove")] {
+            let mut keys = Keyboard::new(SshScript::Happy);
+            let view = Confirmation { title: "t".into(), body: "b".into(), actions: vec![
+                ActionView::new(choice, "Go"), ActionView::new(ActionId::Close, "Cancel"),
+            ] };
+            begin_confirmation(&mut keys.app, view, Some(target.clone()));
+            keys.app.ui.applied.clear();
+            resolve_confirmation(&mut keys.app, choice.as_str());
+            let applied: Vec<_> = keys.app.ui.applied.iter().filter_map(|a| match a {
+                Action::TailnetSwitch(t) if *t == target => Some("switch"),
+                Action::TailnetRemove(t) if *t == target => Some("remove"),
+                Action::RemoveTarget(_) => Some("plain remove"),
+                _ => None,
+            }).collect();
+            assert_eq!(applied, [expect]);
+        }
     }
 
     #[test]

@@ -168,9 +168,12 @@ place of `ssh … hird hub-bridge`. This is the second phase; the target transpo
 
 ## Existing SSH targets
 
-While the old SSH connection is still up, the hub installs the service and authorises itself.
-It then switches the target to `tailnet` and runs Revoke on HIRD's own key over the same
-connection. Each step is an explicit user action, shown with what it will do. The target id,
+While the old SSH connection is still up, the hub installs the service and authorises itself
+(`tailnet/enroll`, with the target's new secret: [tailnet-hub-secret](tailnet-hub-secret.md)).
+It then switches the target to `tailnet` and closes the SSH connection. Only then does Revoke of
+HIRD's own key run, in its own short SSH session, so no SSH session is ever open beside the
+tailnet connection (invariant 1). The built order is enrol → switch → close → Revoke. Each step is
+an explicit user action, shown with what it will do. The target id,
 threads and view state stay the same.
 
 ## Defects found on 2026-12-17, fixed in this work

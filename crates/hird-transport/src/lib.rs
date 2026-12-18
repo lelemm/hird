@@ -36,7 +36,7 @@ pub mod wsl;
 pub use bootstrap::DaemonBundle;
 pub use local::{LocalConfig, LocalConnector};
 pub use runtime::RuntimeSource;
-pub use ssh::{SshConfig, SshConnector, SshTarget};
+pub use ssh::{SshConfig, SshConnector, SshSignIn, SshTarget};
 pub use tailnet::{NodeResolver, TailnetConfig, TailnetConnector, TailnetTarget};
 pub use wsl::{WslConfig, WslConnector};
 
