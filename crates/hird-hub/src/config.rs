@@ -470,7 +470,7 @@ mod tests {
     use hird_protocol::attach::{TailnetTransport, WslTransport};
 
     fn def(transport: TargetTransport) -> TargetDef {
-        TargetDef { id: hird_protocol::TargetId::new("t1"), name: hird_protocol::TargetName::new("box"), transport, enabled: true, extra: serde_json::Map::new() }
+        TargetDef { id: hird_protocol::TargetId::new("t1"), name: hird_protocol::TargetName::new("box"), transport, enabled: true, default_tier: None, extra: serde_json::Map::new() }
     }
 
     #[test]
