@@ -357,6 +357,9 @@ pub struct Header {
     pub target: Option<TargetId>,
     /// A registration of the project, whose icon the header draws.
     pub icon: Option<String>,
+    /// The section's machine is named by a heading (grouping by machine), so its rows do not
+    /// repeat it.
+    pub machine_named: bool,
 }
 
 /// A section of the list.
@@ -525,6 +528,16 @@ pub fn heading_depth(grouping: Grouping, section: &Section) -> usize {
         SectionKind::Machine(_) => usize::from(grouping.project && project_heads),
         SectionKind::Group if section.header.is_some() => usize::from(project_heads) + usize::from(machine_heads),
         _ => 0,
+    }
+}
+
+/// Whether `section`'s heading names a machine: a machine heading, or (machine is the last
+/// level ticked) a group named by its machine. Such a heading is led by the monitor glyph.
+pub fn heading_names_machine(grouping: Grouping, section: &Section) -> bool {
+    match section.kind {
+        SectionKind::Machine(_) => true,
+        SectionKind::Group => section.header.is_some() && grouping.machine && !grouping.worktree && !grouping.tag,
+        _ => false,
     }
 }
 
@@ -1062,6 +1075,7 @@ fn group_parts(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping
     let name = state.target_name(&key.target);
     if g.machine {
         (header.connection, header.older_daemon, header.retry) = connection(state, &key.target);
+        header.machine_named = true;
     }
     if left.is_empty() {
         header.left = name;

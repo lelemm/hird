@@ -172,17 +172,26 @@ fn the_strip_has_one_button_per_project() {
 }
 
 #[test]
-fn every_row_names_its_machine_on_line_two() {
+fn a_row_names_its_machine_on_line_two_unless_a_heading_does() {
     let c = fleet();
-    let grouping = Grouping::default();
-    for s in list(&c, grouping).iter().filter(|s| s.kind == SectionKind::Group) {
-        for r in &s.rows {
-            let view = hird_core::row_view::sidebar_row(&c.state, s, r);
-            let machine = c.state.target_name(&r.key.target);
-            assert!(view.meta.iter().any(|m| m.kind == hird_core::row_view::MetaKind::Target { name: machine.clone() } && m.drop.is_none()),
-                "{} names {machine}", r.title);
+    let named = |grouping: Grouping, want: bool| {
+        for s in list(&c, grouping).iter().filter(|s| s.kind == SectionKind::Group) {
+            for r in &s.rows {
+                let view = hird_core::row_view::sidebar_row(&c.state, s, r);
+                let has = view.meta.iter().any(|m| matches!(m.kind, hird_core::row_view::MetaKind::Target { .. }));
+                assert_eq!(has, want, "{} under {}", r.title, s.id);
+                if want {
+                    let machine = c.state.target_name(&r.key.target);
+                    assert!(view.meta.iter().any(|m| m.kind == hird_core::row_view::MetaKind::Target { name: machine.clone() } && m.drop.is_none()),
+                        "{} names {machine}", r.title);
+                }
+            }
         }
-    }
+    };
+    // Grouped by machine: the machine's heading names it; the rows do not repeat it.
+    named(Grouping::default(), false);
+    // Without the machine level, every row names its machine.
+    named(Grouping { machine: false, ..Grouping::default() }, true);
 }
 
 #[test]
