@@ -162,6 +162,14 @@ widgets. Every widget may have `title` (default: the metric's label).
 | `markdown` | `text` (static) or a `text` metric | `text` |
 | `html` | the owner's own HTML (≤ 32 KiB), for what the rest cannot show | any listed in `metrics` |
 
+### Further limits
+
+`hirdd` also refuses a field that does not belong to the metric's or widget's type, and
+holds labels and titles to 200 characters, units to 32, at most 32 sections, 16 series names
+of up to 48 characters, table cells to 1 000 characters, list item text to 1 000, a status
+text to 500 and a static `markdown` text to 16 KiB. A `table` `append` that repeats a key is
+refused (use `upsert`).
+
 ### The `html` widget
 
 Drawn in a sandboxed `<iframe srcdoc>` (`sandbox="allow-scripts"`, opaque origin) with the CSP
@@ -176,7 +184,9 @@ change values.
 
 On the standard `hird` MCP server ([10](10-agent-mesh.md#the-tools)), on every thread of a
 target that advertises `dashboards`. Errors are ordinary tool errors with a code and a
-sentence.
+sentence, written `code: sentence`: `not_a_dashboard`, `invalid_spec` and `invalid_update`
+(naming the JSON path), `not_found`, `dashboard_unpublished`, `needs_approval`,
+`rate_limited` (with the wait), `invalid_params`. `dashboard_get` answers JSON.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
@@ -213,18 +223,31 @@ sentence.
 
 ## Storage and protocol
 
-- `hirdd` on the owner's target keeps `<data>/dashboards/<thread>/spec.json` and an
-  append-only `updates.jsonl` (every accepted update, journaled before it is acknowledged),
-  compacted into `values.json` past 4 MiB. Nothing is lost while the host is away
-  (invariant 8): agents on the owner's target keep updating; agents on other targets need the
-  hub to reach it.
-- Daemon methods (host → daemon): `dashboard/list`, `dashboard/get { thread, values? }`,
-  `dashboard/watch { thread }` → snapshot, `dashboard/unwatch`, `dashboard/activity`,
-  `dashboard/update { thread, caller, updates, operationId }`, `dashboard/access/answer`,
-  `dashboard/settled { thread, settled }`; notification `dashboard/changed { thread, rev,
-  published, summary?, spec?, values?, access? }` (the summary on every change; what changed
-  only for a watched dashboard). Cross-target tool calls go through the hub like other mesh
-  queries; the hub stamps the caller.
+- `hirdd` on the owner's target keeps `<data>/dashboards/<thread>/`: `spec.json` (`{ spec,
+  rev }`), an append-only `updates.jsonl` (one accepted batch per line, normalised — `t` and
+  `at` filled — and stamped with the writer; written and synced before the tool answers),
+  `values.json` (the compacted values, revision and **Activity**; the journal is compacted
+  into it past 4 MiB, and at once on every define, so the journal only holds updates checked
+  against the current spec) and `meta.json` (Settled, the **Access** grants, the last 512
+  operation ids: an update with an id already applied answers its revision again). Nothing is
+  lost while the host is away (invariant 8): agents on the owner's target keep updating;
+  agents on other targets need the hub to reach it.
+- A dashboard thread's first message carries the mesh block's dashboard paragraph as text for
+  the harness only (as a schedule's forge data is); later sessions get it in the identity
+  block. Neither shows in the transcript.
+- Daemon methods (host → daemon): `dashboard/list` → `{ dashboards: [summary] }`,
+  `dashboard/get { thread }` and `dashboard/watch { thread }` → snapshot,
+  `dashboard/unwatch { thread }`, `dashboard/activity { thread }` → `{ entries }` (newest
+  first), `dashboard/settled { thread, settled }`, and `dashboard/access/answer { opId,
+  thread, caller, allow, requestId? }` — with `requestId` it answers that `dashboardAccess`
+  request (as `request/respond` with `{ requestKind: "dashboardAccess", allow }` does);
+  without one it revokes `caller`'s grant. Notification `dashboard/changed { thread, rev,
+  published, summary?, spec?, values?, access? }`: the summary on every change (absent: the
+  dashboard was removed); what changed only to a host that watches it, coalesced to at most
+  10 a second. There is no `dashboard/update` daemon method: updates come from agents, through
+  the tool or, from another target, the hub-routed `dashboardUpdate` mesh query, whose caller
+  the hub checks belongs to the sending target and whose title, machine and project that
+  target's `hirdd` stamps from the caller's ticket.
 - Hub (attach protocol): `hub/dashboard/watch { target, thread }` → snapshot `{ spec, values,
   rev, published, access }`, then `hub/dashboard/delta { target, thread, rev, published,
   values, reset, access? }` (changed metrics only; sent when values, access or `published`

@@ -3256,7 +3256,7 @@ impl Client {
                 self.on_tailnet_error(c, error);
             }
             Call::Inboxes | Call::InboxCheck(_) => {}
-            c @ (Call::DashboardWatch(_) | Call::DashboardActivity(_) | Call::DashboardIgnore) => self.on_dashboard_error(c, &error),
+            c @ (Call::DashboardWatch(_) | Call::DashboardActivity(_) | Call::DashboardIgnore) => self.on_dashboard_error(c, error),
             Call::InboxRespond { target, request_id } => self.on_inbox_respond_error(&target, &request_id, &error),
             c @ (Call::ForgePrs(_) | Call::ForgePrepare(_) | Call::ForgeCreate(_) | Call::ForgeAsk(_)) => self.on_forge_error(c, error),
             Call::BudgetStatus(root) if error.code == ErrorCode::ThreadNotFound => {

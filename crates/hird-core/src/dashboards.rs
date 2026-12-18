@@ -156,3 +156,37 @@ pub fn supported(state: &AppState, target: &hird_protocol::TargetId) -> bool {
 pub fn offered(state: &AppState) -> bool {
     state.targets.iter().any(|t| t.entry.state.daemon.as_ref().is_some_and(|d| d.dashboards))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../hird-protocol/tests/fixtures").join(name);
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_snapshot_then_deltas_track_what_changed() {
+        let key = ThreadKey::new(hird_protocol::TargetId::new("t1"), hird_protocol::ThreadId::new("th_release"));
+        let mut view = DashboardView::loading(key);
+        view.apply_snapshot(serde_json::from_value(fixture("dashboard-snapshot.json")).unwrap());
+        assert!(!view.loading);
+        assert!(view.take_changes().all);
+        assert!(view.take_changes().is_empty());
+        view.apply_delta(serde_json::from_value(fixture("dashboard-delta.json")).unwrap());
+        assert_eq!(view.values["open_prs"].value, serde_json::json!(6));
+        assert!(!view.values.contains_key("notes"), "null removes the value");
+        let changes = view.take_changes();
+        assert!(!changes.all);
+        assert_eq!(changes.metrics.into_iter().collect::<Vec<_>>(), ["notes", "open_prs"]);
+        // An older delta is ignored.
+        let mut old: HubDashboardDelta = serde_json::from_value(fixture("dashboard-delta.json")).unwrap();
+        old.rev = 40;
+        old.values.clear();
+        old.published = false;
+        view.apply_delta(old);
+        assert!(view.published);
+        assert!(view.take_changes().is_empty());
+    }
+}
