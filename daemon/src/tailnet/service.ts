@@ -467,17 +467,11 @@ export class TailnetService {
     const show = await this.d.run("loginctl", ["show-user", user, "-p", "Linger"]);
     const value = show.code === 0 ? /^Linger=(yes|no)$/m.exec(show.stdout)?.[1] : undefined;
     if (value === "yes") return;
-    if (value === "no") {
-      const enable = await this.d.run("loginctl", ["--no-ask-password", "enable-linger", user]);
-      if (enable.code === 0) {
-        this.d.log(`tailnet: turned on linger for ${user}`);
-        return;
-      }
-    }
+    // HIRD never turns linger on itself (owner, 2026-12-18): it says so and gives the command.
     needs.push({
       kind: "linger",
       message: value === "no"
-        ? `Linger is off for ${user}, so the listener stops when ${user} logs out and starts again at the next login. Turning it on needs an administrator.`
+        ? `Linger is off for ${user}, so the listener stops when ${user} logs out and starts again at the next login.`
         : `Could not tell whether linger is on for ${user} (loginctl: ${why(show)}). Without it the listener stops when ${user} logs out.`,
       command,
     });

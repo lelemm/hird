@@ -1075,8 +1075,8 @@ service **of this user, never root**:
   a development build runs itself) with the runtime that enrolled it, as `hirdd listen`. Then
   `systemctl --user daemon-reload` (when a file changed) and `enable --now`. A running listener
   is never restarted by enrol: it may carry the very connection. Linger is read with `loginctl
-  show-user`; when it is off, `loginctl --no-ask-password enable-linger` is tried once, and if
-  that is refused the result carries a `linger` need with `sudo loginctl enable-linger <user>`.
+  show-user`; when it is off, HIRD changes nothing and the result carries a `linger` need with
+  `sudo loginctl enable-linger <user>` (owner, 2026-12-18: HIRD never turns linger on itself).
   Without a user manager the result carries a `service` need.
 - **Windows:** the per-user Run value `HIRD listener` under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, quoted as the hub's own:

@@ -230,9 +230,9 @@ A change that breaks one is a finding unless the same change adds a decision tha
   `HKCU`, or the LaunchAgent `~/Library/LaunchAgents/dev.hird.listen.plist`; `listen.json`
   (`0600`: pid, build, bound addresses) and, on Windows and macOS, `listen.log`. Who can write
   `$HIRD_HOME/daemon` can already run code as the user through stage 0, so the launcher picking
-  the newest build there adds no new authority. `loginctl enable-linger` is tried only with
-  `--no-ask-password` for the user itself; anything that needs an administrator is returned to
-  the user as a command, never run. The listener exits for a newer build only while no
+  the newest build there adds no new authority. HIRD never runs `loginctl enable-linger` (owner,
+  2026-12-18): when linger is off, the result carries the command for the user to run. Anything
+  that needs an administrator is returned to the user as a command, never run. The listener exits for a newer build only while no
   connection is active, and on Windows it hands its port over only after the newer build has
   bound.
 - **The hub's side of a tailnet target** (`hird_transport::tailnet`). The hub dials only the

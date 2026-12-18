@@ -37,8 +37,8 @@ A new transport kind, `tailnet`:
 
 - **`hirdd` is resident.** `hirdd serve` already outlives the connection. It now also starts at
   login, by a user-level service. On Linux, a systemd user unit, with linger so it runs without
-  a session; when enabling linger needs root, HIRD shows the command (`sudo loginctl
-  enable-linger <user>`) and changes nothing itself. On macOS, a LaunchAgent. On Windows, a
+  a session; when linger is off, HIRD shows the command (`sudo loginctl enable-linger <user>`)
+  and changes nothing itself, even where it could (owner, 2026-12-18). On macOS, a LaunchAgent. On Windows, a
   per-user logon task, as the hub's own start at login.
 - **It listens on the tailnet only.** It binds exactly the addresses Tailscale reports for the
   machine, never a wildcard, on port 47381 (owner, 2026-12-17; beside the hub's 47380). As the
