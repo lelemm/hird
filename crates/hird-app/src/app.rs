@@ -941,6 +941,14 @@ pub(crate) enum Action {
     StartDraft(u64),
     Compact(ThreadKey),
     NewThread,
+    /// **New ▸ Dashboard** (docs/19): the new-thread composer with the dashboard surface.
+    NewDashboard,
+    /// The header's **Dashboard | Chat** switch.
+    DashboardMode(ThreadKey, crate::dashboard::Mode),
+    /// **Allow** or **Deny** on a dashboard access request; only the user answers it.
+    DashboardAccessAnswer(ThreadKey, String, bool),
+    /// **Revoke** in a dashboard's Access list.
+    DashboardRevoke(ThreadKey, String),
     /// The sidebar's **Threads | Schedules | Desktops** switch (P627).
     SidebarTab(hird_core::schedules::SidebarTab),
     /// **New** in the Schedules tab.
@@ -1578,6 +1586,8 @@ pub(crate) struct HirdApp {
     startup_revision: u64,
     pub client: Client,
     pub browsers: crate::preview_controller::Browsers,
+    /// Dashboard threads (docs/19): view choice, models, the renderer page.
+    pub(crate) dashboards: crate::dashboard::Dashboards,
     pub preview_ui: crate::preview_ui::Renderer,
     /// Agent browser calls being carried out on this window's tabs.
     pub browser_agent: crate::preview_agent::Agent,
@@ -2092,6 +2102,7 @@ impl HirdApp {
             shell,
             display: launch.display,
             browsers: Default::default(),
+            dashboards: Default::default(),
             preview_ui: Default::default(),
             browser_agent: Default::default(),
             updater: launch.updater,
@@ -2867,6 +2878,14 @@ impl HirdApp {
                     }
                 }
                 Action::NewThread => self.new_thread(),
+                Action::NewDashboard => {
+                    let id = self.client.blank_thread();
+                    self.dashboards.drafts.insert(id);
+                    self.show_new_draft(id);
+                }
+                Action::DashboardMode(key, mode) => self.dashboards.set_mode(&key, mode),
+                Action::DashboardAccessAnswer(key, request, allow) => crate::dashboard::answer_access(self, &key, &request, allow),
+                Action::DashboardRevoke(key, grant) => crate::dashboard::revoke(self, &key, &grant),
                 Action::SidebarTab(tab) => self.ui.sidebar_tab = tab,
                 Action::Desktop(key) => crate::desktop_ui::select(self, key),
                 Action::NewSchedule => {
@@ -4756,6 +4775,7 @@ impl eframe::App for HirdApp {
             ctx.request_repaint_after(delay);
         }
         self.preview_ui.sync(&self.browsers, visible.as_ref());
+        crate::dashboard_ui::upkeep(self, ctx);
         crate::preview_ui::target::upkeep(self, visible.as_ref());
         // Agent browser calls (docs/11-preview.md#agents), on the calling thread's tabs.
         #[cfg(feature = "preview")]

@@ -49,7 +49,8 @@ pub(crate) struct Choice {
 
 #[derive(Clone, Default, Serialize)]
 pub(crate) struct NativeFont {
-    name: String,
+    /// The family name (empty: the bundled default). The dashboard page asks for it by name.
+    pub(crate) name: String,
     folder: Option<PathBuf>,
 }
 

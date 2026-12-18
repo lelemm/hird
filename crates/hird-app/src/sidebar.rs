@@ -653,6 +653,7 @@ pub(crate) fn new_menu_popup(app: &HirdApp, resp: &egui::Response, actions: &mut
         let path = ux_side::menu_body_path(ui, &p, egui::Id::unique("sidebar-new-menu"), &entries, 160.0, resp.id);
         match path.as_deref().and_then(|path| ux_side::chosen_path_id(&entries, path)) {
             Some(hird_core::sidebar::NEW_THREAD_ID) => actions.push(Action::NewThread),
+            Some(crate::dashboard::NEW_DASHBOARD_ID) => actions.push(Action::NewDashboard),
             Some(id) => {
                 if let Some(target) = hird_core::sidebar::new_project_choice(&app.client.state, id) {
                     actions.push(Action::NewProject(target));
@@ -663,7 +664,8 @@ pub(crate) fn new_menu_popup(app: &HirdApp, resp: &egui::Response, actions: &mut
     });
 }
 
-/// The New menu's rows (P607): **Thread**, then **Project**, a submenu of the targets.
+/// The New menu's rows (P607): **Thread**, **Dashboard** (docs/19), then **Project**, a
+/// submenu of the targets.
 pub(crate) fn new_menu_entries(app: &HirdApp) -> Vec<Entry> {
     use hird_core::sidebar as side;
     let targets = side::new_project_targets(&app.client.state);
@@ -677,9 +679,13 @@ pub(crate) fn new_menu_entries(app: &HirdApp) -> Vec<Entry> {
         submenu,
         ..MenuRow::new(side::NEW_PROJECT_LABEL).id(side::NEW_PROJECT_ID)
     };
+    let why = crate::dashboard::new_unavailable(&app.client.state);
+    let dashboard = MenuRow { disabled: why.is_some(), reason: why.map(str::to_owned),
+        ..MenuRow::new(crate::dashboard::NEW_DASHBOARD_LABEL).id(crate::dashboard::NEW_DASHBOARD_ID) };
     vec![
         Entry::Scope("sidebar.new".into()),
         Entry::Item(MenuRow::new(side::NEW_THREAD_LABEL).trailing(app.ui.bindings.label(Cmd::NewThread)).id(side::NEW_THREAD_ID)),
+        Entry::Item(dashboard),
         Entry::Item(project),
     ]
 }

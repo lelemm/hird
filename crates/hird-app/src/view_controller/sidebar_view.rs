@@ -80,7 +80,8 @@ fn menu_item(item: &thread_menu::MenuItem) -> Value {
     v
 }
 
-/// The New button's menu (P607): **Thread**, then **Project** with a child per target.
+/// The New button's menu (P607): **Thread**, **Dashboard** (docs/19), then **Project** with a
+/// child per target.
 /// Android displays the children as a group under the Project header.
 fn new_menu(app: &HirdApp, stale: bool) -> Vec<Value> {
     use hird_core::sidebar as side;
@@ -95,7 +96,12 @@ fn new_menu(app: &HirdApp, stale: bool) -> Vec<Value> {
     if targets.is_empty() {
         project["detail"] = json!(side::NO_TARGETS);
     }
-    vec![thread, project]
+    let why = crate::dashboard::new_unavailable(&app.client.state);
+    let mut dashboard = action(crate::dashboard::NEW_DASHBOARD_ID, crate::dashboard::NEW_DASHBOARD_LABEL, !stale && why.is_none());
+    if let Some(why) = why {
+        dashboard["detail"] = json!(why);
+    }
+    vec![thread, dashboard, project]
 }
 
 fn sections(app: &HirdApp, map: &AttentionMap) -> std::rc::Rc<Vec<Section>> {
@@ -409,8 +415,9 @@ fn new_menu_offers_thread_and_project_on_each_target() {
     let snapshot = view(&app, &AttentionMap::compute(&app.client.state), 0);
     let menu = snapshot["newMenu"].as_array().unwrap();
     assert_eq!((menu[0]["id"].as_str(), menu[0]["label"].as_str()), (Some("new.thread"), Some("Thread")));
-    assert_eq!((menu[1]["id"].as_str(), menu[1]["label"].as_str()), (Some("new.project"), Some("Project")));
-    let children = menu[1]["children"].as_array().unwrap();
+    assert_eq!((menu[1]["id"].as_str(), menu[1]["label"].as_str()), (Some("new.dashboard"), Some("Dashboard")));
+    assert_eq!((menu[2]["id"].as_str(), menu[2]["label"].as_str()), (Some("new.project"), Some("Project")));
+    let children = menu[2]["children"].as_array().unwrap();
     assert_eq!(children.len(), targets.len());
     for (child, t) in children.iter().zip(&targets) {
         assert_eq!(child["id"], t.id());
@@ -431,6 +438,10 @@ fn new_menu_offers_thread_and_project_on_each_target() {
     app.ui.create_project = None;
     command(&mut app, &ctx, "sidebar.action", &json!({ "action": "new.thread", "ids": [] })).unwrap();
     assert!(matches!(app.client.state.selection, Selection::NewThread(_)));
+    // New ▸ Dashboard opens the same composer with the dashboard surface chosen.
+    command(&mut app, &ctx, "sidebar.action", &json!({ "action": "new.dashboard", "ids": [] })).unwrap();
+    let Selection::NewThread(id) = app.client.state.selection else { panic!("a draft") };
+    assert!(app.dashboards.drafts.contains(&id));
 }
 
 #[cfg(test)]
@@ -1194,6 +1205,7 @@ pub(super) fn command(
             (!unread.is_empty()).then_some(Action::MarkRead(unread))
         }
         hird_core::sidebar::NEW_THREAD_ID => Some(Action::NewThread),
+        crate::dashboard::NEW_DASHBOARD_ID => Some(Action::NewDashboard),
         s if s.starts_with(hird_core::sidebar::NEW_PROJECT_ID) => {
             hird_core::sidebar::new_project_choice(&app.client.state, s).map(Action::NewProject)
         }

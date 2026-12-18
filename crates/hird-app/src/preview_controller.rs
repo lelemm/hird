@@ -279,7 +279,36 @@ pub(crate) fn supported(client: &Client, key: &ThreadKey) -> bool {
     })
 }
 
+/// The external-link confirmation of a dashboard page has no browser tab (docs/19).
+pub(crate) const DASHBOARD_TAB: u64 = u64::MAX;
+
 impl Browsers {
+    /// Opens the dashboard renderer (docs/19) in this window's browser host.
+    #[cfg(feature = "preview")]
+    pub(crate) fn open_dashboard(&mut self) -> hird_preview::Tab {
+        self.host.open_dashboard(|| {})
+    }
+
+    /// Why no dashboard page can open in this window, if it cannot.
+    #[cfg(feature = "preview")]
+    pub(crate) fn dashboard_reason(&self) -> Option<String> {
+        if let Some(e) = &self.engine_error {
+            return Some(e.clone());
+        }
+        (!self.checked).then(|| "Checking the browser host…".into())
+    }
+
+    /// A Markdown link in a dashboard asks **Open in your browser?** first, like an isolated
+    /// HTML tab.
+    pub(crate) fn request_dashboard_link(&mut self, key: &ThreadKey, input: &str) {
+        let Ok(url) = Url::parse(input) else { return };
+        if self.external_confirmation.is_some() || !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+            return;
+        }
+        self.next_confirmation += 1;
+        self.external_confirmation = Some(ExternalConfirmation { serial: self.next_confirmation, thread: key.clone(), tab: DASHBOARD_TAB, url });
+    }
+
     #[cfg(all(any(windows, target_os = "linux"), feature = "preview"))]
     pub(crate) fn runtime_reason(&self) -> Option<&str> {
         self.runtime_error.as_deref().or_else(|| (!self.checked).then_some("Checking the browser host…"))
@@ -919,6 +948,9 @@ impl Browsers {
     }
 
     fn is_active_tab(&self, key: &ThreadKey, id: u64) -> bool {
+        if id == DASHBOARD_TAB {
+            return true;
+        }
         self.areas.get(key).is_some_and(|area| !area.chat && area.active == id)
     }
 
