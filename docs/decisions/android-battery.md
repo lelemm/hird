@@ -10,7 +10,7 @@ Explicitly supersedes P620 on three background rules — non-exhausted root turn
 
 1. **Blocking JNI frame reader (0 idle CPU wakeups):** `ViewController::next_frame` blocks on the frame channel and `hird-android` `wait_frame(handle, -1)` blocks until a frame arrives or the controller stops, replacing `NativeTransport`'s 500 ms polling loop (7,200 CPU wakeups/hour per saved hub).
 2. **Tailscale-safe keepalives and activity interval:**
-   - Foreground `KEEPALIVE_IDLE`: 30 s → 90 s (above Tailscale's 45 s `sessionActiveTimeout` so an idle reading screen lets disco heartbeats settle while active sends keep the 2.5 s liveness probe).
+   - *Superseded by [foreground-keepalive](foreground-keepalive.md) (back to 30 s):* Foreground `KEEPALIVE_IDLE`: 30 s → 90 s (above Tailscale's 45 s `sessionActiveTimeout` so an idle reading screen lets disco heartbeats settle while active sends keep the 2.5 s liveness probe).
    - Background keepalive: 300 s → 900 s (15 min) on the client and 600 s → 1200 s (20 min) on the hub (3× fewer idle radio wakeups per saved hub; a silently dead hub is noticed within ~15 min, a vanished phone reaped within ~20 min, and screen-on P703 / network changes P618 probe immediately).
    - Ongoing notification `hub/notifications/activity` interval (P711): 30 s → 60 s (above Tailscale's 45 s heartbeat window), projected only while at least one subscribed client is in the background (foreground computes from its sidebar), reusing the cached snapshot on backgrounding when clean.
 3. **Narrow background hub forwarding:**

@@ -387,9 +387,11 @@ and open WebViews in `BrowserHost` call `onPause()` and `pauseTimers()` when the
 backgrounded without an active agent browser call (resuming both on return or an agent call).
 
 The attach's TCP keepalive waits 15 minutes on the phone's end (20 on the hub's) in the
-background and 90 s in the foreground ([02](02-architecture.md#attaching-over-tailscale)):
-with Tailscale each probe restarts 45 s of its own 3-second heartbeat, so shorter intervals
-kept the radio awake. A request still arrives at once on a live link; a hub machine that died
+background and 30 s in the foreground ([02](02-architecture.md#attaching-over-tailscale),
+[foreground-keepalive](decisions/foreground-keepalive.md)): with Tailscale each probe restarts
+45 s of its own 3-second heartbeat, so short intervals keep the radio awake. That is wanted
+while the screen is on and the app in front (the path stays warm, sends answer at once) and
+avoided in the background. A request still arrives at once on a live link; a hub machine that died
 silently is noticed within about 15 minutes, a network change probes immediately (P618), and
 unlocking the screen wakes the link (P703). While Android is hidden and disconnected, reattach
 backoff caps at 5 minutes instead of 30 s and pauses to a 30-minute safety fallback while
@@ -441,7 +443,8 @@ Not in those numbers (below the application): the TCP keepalive. Before P620, bo
 30 s, and each probe kept Tailscale's 3-second heartbeat going for 45 s, so the radio of an
 idle phone never rested; P620 raised that to 5 minutes from the phone and 10 from the hub, and
 the battery follow-up raised background keepalive further to 15 minutes from the phone and 20
-from the hub (90 s in the foreground), each followed by at most 45 s of heartbeat.
+from the hub (30 s in the foreground, where a warm path is worth it), each followed by at most
+45 s of heartbeat.
 
 A fresh phone's first index is packed by the hub (P619,
 [02](02-architecture.md#index-forwarding-and-background-windows-p619)): on a live hub of 833
