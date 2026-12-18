@@ -58,6 +58,9 @@ pub(crate) enum Ask {
     Undo,
     /// `sshKey/remove` of a switch, over the new Tailscale connection.
     KeyRemove(OpId),
+    /// `sshKey/remove` of a later Revoke (`hub/ssh/revoke`) of a switched server's key, over its
+    /// tailnet target's connection.
+    Revoke { client: ClientKey, id: RpcId, ident: Ident },
 }
 
 /// What a task tells the core.
@@ -426,6 +429,24 @@ impl Core {
             }
             Ask::Undo => {}
             Ask::KeyRemove(op) => self.tailnet_on_key_removed(target, &op, outcome),
+            Ask::Revoke { client, id, ident } => {
+                let name = self.targets.get(target).map(|t| t.def.name.as_str().to_owned()).unwrap_or_default();
+                let reply = match outcome.and_then(|wire| self.decode_typed::<SshKeyRemove>(target, wire)) {
+                    Ok(r) => {
+                        if let Some(d) = self.cfg.ssh.clone() {
+                            crate::ssh::setup::forget_key(&d, &ident);
+                        }
+                        self.on_ssh(super::ssh::SshEvent::Record { ident, record: super::ssh::record(SshRecordKind::Revoked, None) });
+                        Ok(to_value(&crate::protocol::SshRevokeResult { removed: r.removed }))
+                    }
+                    Err(e) if e.code == ErrorCode::OutcomeUnknown => Err(hub_err(
+                        codes::SSH_UNREACHABLE,
+                        format!("The connection to {name} dropped before it answered, so HIRD's key may or may not be gone. Try again once {name} is connected."),
+                    )),
+                    Err(e) => Err(hub_err(codes::SSH_FAILED, format!("{name} could not remove HIRD's key: {}", e.message))),
+                };
+                self.reply(client, id, reply);
+            }
             Ask::Release(op) => {
                 let name = self.targets.get(target).map(|t| t.def.name.as_str().to_owned()).unwrap_or_default();
                 let (released, note) = match outcome.and_then(|wire| self.decode_typed::<TailnetRelease>(target, wire)) {
@@ -524,6 +545,14 @@ impl Core {
             t.def = def;
         }
         self.tailnet_secret_renewed(&r.node, target);
+        // While HIRD's key stays on the server (until it is removed over Tailscale, or for good
+        // when this ends without removing it), a Revoke goes through this target's connection.
+        if others.is_empty()
+            && let Some(mut rec) = record.clone().filter(crate::protocol::SshRecord::has_key)
+        {
+            rec.tailnet = Some(target.clone());
+            self.on_ssh(super::ssh::SshEvent::Record { ident: ident.clone(), record: rec });
+        }
         // Closing the SSH connection releases the server for Revoke (invariant 1).
         self.stop_target(target, state(ConnectionStatus::Connecting, Some("switching to Tailscale".into())));
         self.targets_changed();
@@ -686,6 +715,32 @@ impl Core {
             Err(e) => HubTailnetKey::RemoveByHand { line: after.line, reason: format!("{name} could not remove it: {}", e.message) },
         };
         self.tailnet_key_done(op, key);
+    }
+
+    /// **Revoke** of HIRD's key on a server whose machine is the tailnet target `target` now:
+    /// `sshKey/remove` over that target's live connection, or a refusal saying why. Never an SSH
+    /// session beside the live connection (invariant 1).
+    pub(super) fn tailnet_revoke(&mut self, client: ClientKey, id: &RpcId, target: &TargetId, ident: Ident, line: &str, comment: &str) -> Result<(), ErrorObject> {
+        let name = self.targets.get(target).map(|t| t.def.name.as_str().to_owned()).unwrap_or_default();
+        let removes = self
+            .targets
+            .get(target)
+            .and_then(|t| t.conn.as_ref().filter(|c| c.ready))
+            .and_then(|c| c.session.features())
+            .is_some_and(|f| f.allows(&Capability::SshKeyRemove));
+        if !removes {
+            return Err(hub_err(
+                codes::TARGET_CONNECTED,
+                format!("{name} is reached over Tailscale now, so HIRD removes its SSH key over that connection, not by signing in over SSH. Connect {name} and try again, or remove the line by hand."),
+            ));
+        }
+        let key = line.split_whitespace().nth(1).unwrap_or_default().to_owned();
+        let key_id = comment.rsplit(':').next().unwrap_or_default().to_owned();
+        let op_id = OpId::new(format!("revoke-{key_id}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())));
+        let params = SshKeyRemoveParams { op_id, key, id: key_id };
+        let sent = self.send::<SshKeyRemove>(target, &params, Pending::Tailnet(Ask::Revoke { client, id: id.clone(), ident }));
+        self.flush(target);
+        if sent { Ok(()) } else { Err(hub_err(codes::TARGET_CONNECTED, format!("{name} is not connected any more; try again once it is"))) }
     }
 
     fn tailnet_key_done(&mut self, op: &OpId, key: HubTailnetKey) {

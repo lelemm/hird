@@ -571,3 +571,51 @@ fn an_operation_the_hubs_stop_cut_short_is_shown_until_dismissed() {
     assert!(rig.daemon.family_calls().is_empty(), "nothing was sent again");
     hub.shutdown();
 }
+
+/// HIRD's key kept on a switched server (its removal failed) is revoked later over the tailnet
+/// target's connection, never in an SSH session beside it; with the target disconnected, Revoke
+/// is refused.
+#[test]
+fn a_kept_key_is_revoked_over_the_tailnet_connection_never_over_ssh_beside_it() {
+    let line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBV0dJ hird:test-host:abc123";
+    let mut rig = Rig::new("box");
+    rig.daemon.set_features(vec![Capability::TailnetEnroll, Capability::SshKeyRemove]);
+    rig.daemon.set_family_answer(names::TAILNET_ENROLL, Ok(enrolled(true)));
+    rig.daemon.set_family_answer(names::SSH_KEY_REMOVE, Err(hird_protocol::rpc::ErrorObject::new(hird_protocol::rpc::ErrorCode::InternalError, "read-only file system")));
+    rig.seed(
+        &json!([{ "id": "t-box", "name": "box", "transport": { "kind": "ssh", "host": "box.lan", "user": "dev" }, "enabled": true }]),
+        &json!([{ "host": "box.lan", "port": 22, "user": "dev", "record": { "kind": "installedByHird", "line": line, "comment": "hird:test-host:abc123", "atMs": 1 } }]),
+    );
+    let hub = rig.start();
+    let c = hub.client();
+    let id = hird_protocol::TargetId::new("t-box");
+    c.wait_status(&id, ConnectionStatus::Connected);
+    let r = c.call(attach::names::TAILNET_SWITCH, json!({ "opId": "op-1", "id": id })).expect("switched");
+    assert_eq!(r["key"]["kind"], "removeByHand", "{r}");
+    let records = c.call(hird_hub::protocol::names::SSH_RECORDS, json!({})).unwrap();
+    assert_eq!(records["records"][0]["record"]["kind"], "installedByHird");
+    assert_eq!(records["records"][0]["record"]["tailnet"], "t-box", "the kept key names its tailnet target");
+
+    // Revoke goes over the tailnet connection.
+    rig.daemon.set_family_answer(names::SSH_KEY_REMOVE, Ok(json!({ "removed": true })));
+    let r = c.call(hird_hub::protocol::names::SSH_REVOKE, json!({ "host": "box.lan", "port": 22, "user": "dev" })).expect("revoked");
+    assert_eq!(r["removed"], true);
+    let sent: Vec<_> = rig.daemon.family_calls().into_iter().filter(|(m, _)| m == names::SSH_KEY_REMOVE).collect();
+    assert_eq!(sent.len(), 2, "the switch's attempt and the Revoke's");
+    let records = c.call(hird_hub::protocol::names::SSH_RECORDS, json!({})).unwrap();
+    assert_eq!(records["records"][0]["record"]["kind"], "revoked", "{records}");
+
+    // Kept again and the target off: Revoke is refused instead of signing in over SSH.
+    let rec = json!([{ "host": "box.lan", "port": 22, "user": "dev", "record": { "kind": "installedByHird", "line": line, "comment": "hird:test-host:abc123", "atMs": 1, "tailnet": "t-box" } }]);
+    hub.shutdown();
+    let file = rig.home.paths().settings_file();
+    let mut settings: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    settings["ssh"] = rec;
+    settings["targets"][0]["enabled"] = json!(false);
+    std::fs::write(&file, serde_json::to_vec(&settings).unwrap()).unwrap();
+    let hub = rig.start();
+    let c = hub.client();
+    let e = c.call(hird_hub::protocol::names::SSH_REVOKE, json!({ "host": "box.lan", "port": 22, "user": "dev" })).unwrap_err();
+    assert!(e.message.contains("reached over Tailscale now") && e.message.contains("not by signing in over SSH"), "{e:?}");
+    hub.shutdown();
+}

@@ -7,8 +7,8 @@
 // - Linux (and a WSL distro with its own Tailscale node): a systemd user unit
 //   (`~/.config/systemd/user/hird-listen.service`) whose ExecStart is a launcher script,
 //   `$HIRD_HOME/bin/hird-listen`, that runs the newest installed `hirdd` with the runtime that
-//   enrolled it. Linger is checked; when it is off and cannot be turned on without a password,
-//   the result says which command turns it on.
+//   enrolled it. Linger is checked; when it is off, the result says which command turns it on.
+//   HIRD never turns it on itself.
 // - Windows: a per-user Run value, `HIRD listener`, and the listener started detached now.
 // - macOS: a LaunchAgent, `~/Library/LaunchAgents/dev.hird.listen.plist`, running the launcher.
 //

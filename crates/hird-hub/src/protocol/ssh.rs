@@ -129,6 +129,11 @@ pub struct SshRecord {
     pub comment: Option<String>,
     /// When, milliseconds since the epoch.
     pub at_ms: i64,
+    /// The tailnet target this server's machine became with **Use Tailscale** while HIRD's key
+    /// stayed there. HIRD's key is then removed over that target's connection
+    /// (`sshKey/remove`), never in an SSH session beside it (invariant 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet: Option<hird_protocol::TargetId>,
 }
 
 impl SshRecord {

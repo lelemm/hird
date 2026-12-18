@@ -793,6 +793,12 @@ pub fn targets_page(
                         }
                     })
                     .collect();
+                // HIRD's SSH key stayed on this machine when it switched: Revoke removes it over
+                // the Tailscale connection.
+                if state.ssh_records.get(&row.id).and_then(SetupRecord::installed).is_some() {
+                    let revoke = revoke_action(A::Revoke, &row.name);
+                    actions.push(if state.tailnet.busy() { revoke.unavailable(super::TAILNET_BUSY) } else { revoke });
+                }
                 actions.push(if view.tailnet_targets {
                     let remove = tailnet_remove_action(&row.name);
                     if state.tailnet.busy() { remove.unavailable(super::TAILNET_BUSY) } else { remove }
@@ -1877,6 +1883,13 @@ mod tests {
         }]);
         let row = &tailnet_section(&s).unwrap().rows[0];
         assert_eq!(row.warnings[0].tone, Tone::Warning);
+        assert!(!row.actions.iter().any(|a| a.id == ActionId::Revoke), "no key of HIRD's there");
+        s.ssh_records.insert(TargetId::new("t1"), crate::ssh_setup::SetupRecord::InstalledByHird {
+            key: crate::ssh_setup::InstalledKey { line: "ssh-ed25519 AAAA hird:h:1".into(), comment: "hird:h:1".into() },
+            date: "2026-12-18".into(),
+        });
+        let row = &tailnet_section(&s).unwrap().rows[0];
+        assert!(row.actions.iter().any(|a| a.id == ActionId::Revoke), "the key kept by a switch is revoked from the tailnet row");
         assert_eq!(row.warnings[0].detail.as_deref(), Some("sudo loginctl enable-linger me"));
         let remove = row.actions.iter().find(|a| a.id == ActionId::Remove).unwrap().confirm.as_deref().unwrap();
         assert!(remove.actions.iter().any(|a| a.id == ActionId::RemoveOnly), "an older hub: hub/targets/remove");

@@ -2853,14 +2853,8 @@ fn ssh_command(app: &mut HirdApp, id: &str, values: &Value) -> Result<(), String
             if app.ui.platform != hird_core::input::Platform::Android {
                 return targets::begin_confirmation(app, &target, model::targets_page::ActionId::Revoke);
             }
-            let record = app
-                .client
-                .state
-                .target(&target)
-                .ok_or("The target is unavailable.")?;
-            let TargetTransport::Ssh(transport) = &record.entry.transport else {
-                return Err("Choose an SSH target.".into());
-            };
+            app.client.state.target(&target).ok_or("The target is unavailable.")?;
+            let conn = app.client.state.revoke_conn(&target).ok_or("Choose an SSH target.")?;
             let key = app
                 .client
                 .state
@@ -2869,12 +2863,6 @@ fn ssh_command(app: &mut HirdApp, id: &str, values: &Value) -> Result<(), String
                 .and_then(SetupRecord::installed)
                 .ok_or("HIRD installed no key on this server.")?
                 .clone();
-            let conn = SshConn {
-                name: record.entry.name.to_string(),
-                host: transport.host.clone(),
-                port: transport.port.unwrap_or(22),
-                user: transport.user.clone().unwrap_or_default(),
-            };
             start_revoke(app, target, conn, key);
         }
         "ssh.revokeReady" => {

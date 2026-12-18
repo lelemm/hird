@@ -834,7 +834,10 @@ connection is reported as unknown, never sent again.
        deletes its copy of the key and records it as revoked. No SSH session is opened beside the
        Tailscale connection (invariant 1). A target that does not answer within the minute keeps
        the key, so it can still be reached over SSH; the window says so. A refusal, or an answer
-       lost with the connection, shows the complete line to remove by hand.
+       lost with the connection, shows the complete line to remove by hand. While the key stays,
+       the server's SSH record names the tailnet target (`tailnet`), the target's row offers
+       **Revoke**, and `hub/ssh/revoke` sends `sshKey/remove` over that target's connection; when
+       it is not connected, Revoke is refused rather than signing in over SSH beside it.
      - With an older `hirdd`, Revoke runs before the Tailscale connection, in its own short SSH
        session while no live connection exists. If Revoke cannot remove the line (or SSH is not
        available in this hub), the switch still goes on and the window shows the complete line to
