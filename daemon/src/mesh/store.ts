@@ -13,7 +13,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { Address, MeshBudget, MeshLimits, MeshMessage, MeshPeer, Receipt, RosterEntry, SpawnedThread, ThreadState, TurnId } from "../protocol/generated/types.js";
+import type { Address, MeshBudget, MeshLimits, MeshMessage, MeshPeer, Receipt, RosterEntry, SpawnedThread, ThreadState, TurnId, DashboardProject } from "../protocol/generated/types.js";
 import { recordBytes, recordTime } from "../util/load.js";
 import { natural, recoverFileLines, recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
 import { ensureDir, fsyncMeasuredSync, syncDirectory, writeAtomic, writeCompleteSync } from "../util/fsx.js";
@@ -67,6 +67,11 @@ export interface ThreadMesh {
   spawnedBy?: Address | null;
   /** The orchestration root it was spawned under (its own address when a person started it). */
   spawnRoot?: Address | null;
+  /**
+   * The project of that root, fixed when the worker was spawned (stamped by the spawning
+   * `hirdd`): dashboards count a worker as of this project, not of where it runs.
+   */
+  rootProject?: DashboardProject | null;
   depth: number;
   children: Address[];
   peers: Address[];

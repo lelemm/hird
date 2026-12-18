@@ -8595,6 +8595,12 @@ export interface SpawnThreadQuery {
    */
   root?: Address | null;
   /**
+   * The project of the orchestration's root (the thread a person started), stamped by the
+   * caller's `hirdd`: a worker writes to dashboards as that project, never as the project
+   * it runs in (docs/19-dashboards.md, Who may write). Absent: the worker is of no project.
+   */
+  rootProject?: DashboardProject | null;
+  /**
    * The first message.
    */
   text: string;

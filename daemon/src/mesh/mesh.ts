@@ -193,6 +193,11 @@ function isActive(s: ThreadSummary, now: number): boolean {
 type KnownIdentity = Extract<ProjectIconRepoIdentity, { state: "known" }>;
 
 /** A P481 repository identity when it is `known` (cross-machine-projects); otherwise none. */
+/** The `rootProject` field of a spawn, when there is one. */
+function rootProjectOf(p: DashboardProject | null): { rootProject?: DashboardProject } {
+  return p ? { rootProject: p } : {};
+}
+
 function knownIdentity(i: ProjectIconRepoIdentity | null | undefined): KnownIdentity | null {
   return i && i.state === "known" && typeof i.origin === "string" && typeof i.relativeFolder === "string" ? i : null;
 }
@@ -2747,6 +2752,7 @@ export class Mesh implements CoreMeshHooks {
         projectKey: null,
         projectIdentity: null,
         callerProject: this.labelOfProject(this.projectOf(rt)),
+        rootProject: this.rootDashboardProject(rt),
         title,
         text,
         detached: a.detached === true,
@@ -2775,6 +2781,7 @@ export class Mesh implements CoreMeshHooks {
       ...("cwd" in place ? { cwd: place.cwd } : "identity" in place ? { projectIdentity: place.identity } : {}),
       ...(projectKey ? { projectKey } : {}),
       ...(callerProject ? { callerProject } : {}),
+      ...(rootProjectOf(this.rootDashboardProject(rt))),
       title,
       text,
       detached: a.detached === true,
@@ -2882,6 +2889,7 @@ export class Mesh implements CoreMeshHooks {
         ...(s.parentMode.info ? { parentMode: s.parentMode.info } : {}),
         callerPeer: this.peerOf(rt),
         ...(callerProject ? { callerProject } : {}),
+        ...(rootProjectOf(this.rootDashboardProject(rt))),
       },
       facts, turnId: rt.activeTurn ?? "",
     }, body);
@@ -2957,6 +2965,8 @@ export class Mesh implements CoreMeshHooks {
     projectIdentity: KnownIdentity | null;
     /** The caller's project, for the task's frame. */
     callerProject: MeshProjectLabel | null;
+    /** The orchestration root's project, kept for the dashboards' write rule. */
+    rootProject: DashboardProject | null;
     title: string;
     text: string;
     detached: boolean;
@@ -3048,6 +3058,7 @@ export class Mesh implements CoreMeshHooks {
           const worker = draft.editThread(child.id);
           worker.spawnedBy = message.from;
           worker.spawnRoot = message.root ?? message.from;
+          worker.rootProject = p.rootProject;
           worker.currentRoot = worker.spawnRoot;
           worker.depth = p.depth;
           worker.ancestors = (p.ancestors && p.ancestors.length > 0 ? p.ancestors : [message.from]).map(a => this.normalise(a));
@@ -4757,6 +4768,7 @@ export class Mesh implements CoreMeshHooks {
           projectKey: typeof q.projectKey === "string" ? q.projectKey : null,
           projectIdentity: knownIdentity(q.projectIdentity as ProjectIconRepoIdentity | null | undefined),
           callerProject: q.callerProject && typeof q.callerProject === "object" && typeof (q.callerProject as MeshProjectLabel).name === "string" ? q.callerProject as MeshProjectLabel : null,
+          rootProject: q.rootProject && typeof q.rootProject === "object" && typeof (q.rootProject as DashboardProject).target === "string" ? q.rootProject as DashboardProject : null,
           title: typeof q.title === "string" && q.title ? q.title : "Worker",
           text: String(q.text ?? ""),
           checkoutNote: typeof q.checkoutNote === "string" && q.checkoutNote.trim() ? q.checkoutNote : null,
@@ -4804,10 +4816,9 @@ export class Mesh implements CoreMeshHooks {
           address: this.normalise(caller),
           title: typeof c.title === "string" ? c.title.slice(0, 200) : caller,
           machine: typeof c.machine === "string" ? c.machine.slice(0, 200) : this.targetNameOf(this.split(caller)?.target ?? ""),
-          // A project is the caller's own target's: a caller cannot say it is in a registration
-          // of another machine.
-          ...(c.project && typeof c.project === "object" && (c.project as DashboardProject).target === this.split(caller)?.target
-            ? { project: c.project as DashboardProject } : {}),
+          // The project the caller's hirdd stamped: for a worker, its orchestration root's
+          // (which may be on a third machine), recorded when it was spawned.
+          ...(c.project && typeof c.project === "object" ? { project: c.project as DashboardProject } : {}),
         };
         if (q.tool === "dashboardGet") {
           return { tool: q.tool, ...dashboards.get(owner.id, { caller: info, values: q.values === true, ...(Array.isArray(q.metrics) ? { metrics: (q.metrics as unknown[]).filter((m): m is string => typeof m === "string") } : {}) }) };
@@ -4848,8 +4859,19 @@ export class Mesh implements CoreMeshHooks {
     return { target: this.selfId(), id: p.id, name: p.name, ...(identity ? { identity } : {}) };
   }
 
+  /**
+   * The project a thread writes dashboards as: a worker is of its orchestration root's project
+   * (recorded when it was spawned), never of where it was placed — spawning into another
+   * project does not make a writer there. A worker spawned before this was recorded is of none.
+   */
+  private rootDashboardProject(rt: ThreadRuntime): DashboardProject | null {
+    const tm = this.store.peekThread(rt.id);
+    if (tm?.spawnedBy || rt.record.spawnedBy) return tm?.rootProject ?? null;
+    return this.dashboardProjectOf(rt);
+  }
+
   private dashboardCaller(rt: ThreadRuntime): CallerInfo {
-    const project = this.dashboardProjectOf(rt);
+    const project = this.rootDashboardProject(rt);
     return { address: this.addressOf(rt.id), title: this.core.summaryOf(rt).title, machine: this.selfName(), ...(project ? { project } : {}) };
   }
 

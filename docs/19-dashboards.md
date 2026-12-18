@@ -219,8 +219,12 @@ sentence, written `code: sentence`: `not_a_dashboard`, `invalid_spec` and `inval
   repository identity each `hirdd` **recorded when the user created the project or changed
   its folder** — never the identity re-read from the checkout's git config, which an agent can
   change (`git remote set-url`). A project registered before identities were recorded matches
-  only itself until the user changes its folder. A caller's project is accepted only from its
-  own target.
+  only itself until the user changes its folder. A **worker** writes as the project of its
+  orchestration's root (the thread a person started), recorded by `hirdd` when it was spawned
+  and carried across machines with the spawn — never as the project it was spawned into. So
+  an agent cannot gain write access by spawning a worker in another project's checkout or with
+  `project:`: that worker asks like any outsider. A worker spawned before this was recorded is
+  of no project.
 - A thread of **another project**, or of none, gets `needs_approval` and must call
   `dashboard_request_access`. The request is journaled before anything else (invariant 8),
   shown in the owner thread as a needs-you item — *"build-bot" in project "infra" on devbox

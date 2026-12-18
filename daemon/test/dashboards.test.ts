@@ -342,6 +342,37 @@ test("a forged git remote does not make another project's thread a writer", asyn
   assert.equal(said.identity.origin.includes("infra"), true, JSON.stringify(said));
 });
 
+test("a worker writes as its orchestration root's project, not where it was spawned", async (t) => {
+  const s = await setup(t);
+  const app = await s.project("app", "https://github.com/acme/app.git");
+  const infra = await s.project("infra", "https://github.com/acme/infra.git");
+  const owner = await s.thread(app.folder, { surface: "dashboard" });
+  await s.tool(owner, "dashboard_define", { spec: SPEC });
+  const dash = s.address(owner);
+  const spawn = async (from: string, cwd: string) => {
+    const r = await s.tool(from, "spawn_thread", { instance: FAKE, cwd, text: "/fake say worker", detached: true });
+    assert.equal(r.isError, false, r.text);
+    const address = /Address: (\S+)/.exec(r.text)![1]!;
+    const id = address.split("/").pop()!;
+    await untilIdle(s.d, id);
+    return id;
+  };
+  const write = (from: string) => s.tool(from, "dashboard_update", { dashboard: dash, updates: [{ metric: "open_prs", op: "set", value: 1 }] });
+  // A root of infra spawns a worker inside app's checkout: still infra, so it must ask.
+  const infraRoot = await s.thread(infra.folder);
+  const intruder = await spawn(infraRoot, app.folder);
+  assert.match((await write(intruder)).text, /^needs_approval:/);
+  // A root of app spawns a worker anywhere (here in infra's checkout): it is app's, it writes.
+  const appRoot = await s.thread(app.folder);
+  const helper = await spawn(appRoot, infra.folder);
+  const ok = await write(helper);
+  assert.equal(ok.isError, false, ok.text);
+  // And the worker's worker too.
+  const grandchild = await spawn(helper, infra.folder);
+  const ok2 = await write(grandchild);
+  assert.equal(ok2.isError, false, ok2.text);
+});
+
 test("a dashboard holds at most its value budget, and compacts in the background", async (t) => {
   const s = await setup(t);
   const app = await s.project("app");

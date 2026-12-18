@@ -33,7 +33,9 @@ impl Client {
     /// offline comes back by itself.
     pub fn dashboard_watch(&mut self, key: &ThreadKey) {
         if let Some(view) = self.state.dashboard.as_ref().filter(|d| &d.key == key) {
+            // One watch in flight at a time: not while one is loading, and not before the pause.
             let retry = view.error.is_some()
+                && !view.loading
                 && view.retry_after.is_none_or(|at| std::time::Instant::now() >= at)
                 && self.state.target(&key.target).is_some_and(|t| t.connected());
             if !retry {
@@ -41,7 +43,7 @@ impl Client {
             }
             if let Some(view) = self.state.dashboard.as_mut() {
                 view.loading = true;
-                view.retry_after = None;
+                view.retry_after = Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
             }
             self.send_dashboard_watch(key);
             return;

@@ -989,8 +989,12 @@ New MCP tools (`dashboard_*`) let agents write data that the window draws in a C
   another project or another sender (invariant 13). "Same project" is the same registration on
   the owner's machine, and across machines the repository identity recorded when the user
   added the project — not the one re-read from git, which an agent in its checkout can change
-  with `git remote set-url` to pass as another project. A caller's project counts only when it
-  is on the caller's own target. A thread outside the dashboard's project writes only after
+  with `git remote set-url` to pass as another project. A worker writes as its orchestration
+  root's project (recorded at spawn, stamped by the spawning `hirdd`), never as the project it
+  was spawned into, so spawning into another project's checkout grants nothing. Note: placing
+  a worker on another machine (`spawn_thread` with a project, and clone) still matches the
+  checkout by the live repository identity; that decides only where the worker runs, not what
+  it may write. A thread outside the dashboard's project writes only after
   the user allows that thread in a journaled `dashboardAccess` request that no agent can
   answer; one open request per caller, and none for 30 minutes after a Deny. Grants end when
   the dashboard is unpublished or revoked.
