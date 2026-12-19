@@ -306,6 +306,10 @@ pub struct HubTailnetPlanRow {
     /// Turns running on the target now, for the Review page. They keep running across the move.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub running_turns: u32,
+    /// The machine's `hubs.json` already lists this hub (an enrolment whose switch did not
+    /// happen, or whose answer was lost). Absent from older hubs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub serves_hub: bool,
 }
 
 /// One machine: its targets, and the node that would serve this hub for all of them.

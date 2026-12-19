@@ -144,7 +144,33 @@ impl Client {
     pub fn tailnet_wizard_side(&mut self, machine: &str, side: HubTailnetNodeSide) {
         let Some(w) = self.state.tailnet.wizard.as_mut() else { return };
         w.sides.insert(machine.to_owned(), side);
-        self.tailnet_plan();
+        self.tailnet_plan_again();
+    }
+
+    /// Check again with the wizard's current choices: at once, or when the check out now
+    /// answers (its answer is then dropped, so rows and choices always agree).
+    fn tailnet_plan_again(&mut self) {
+        if self.state.tailnet.plan.asking {
+            self.state.tailnet.plan.again = true;
+        } else {
+            self.tailnet_plan();
+        }
+    }
+
+    /// **Check** on a *Not known* row: the read-only check, nothing sent again; the row then
+    /// says whether the machine serves this hub.
+    pub fn tailnet_wizard_check(&mut self, id: &TargetId) {
+        let Some(w) = self.state.tailnet.wizard.as_mut() else { return };
+        w.checked.insert(id.clone());
+        self.tailnet_plan_again();
+    }
+
+    /// **Move ‹name›** after a check: a new check with that target alone ticked.
+    pub fn tailnet_wizard_move_one(&mut self, id: &TargetId) {
+        self.tailnet_wizard_again(false);
+        if let Some(w) = self.state.tailnet.wizard.as_mut() {
+            w.only = Some([id.clone()].into());
+        }
     }
 
     /// **Select all ready** (`true`) or **Clear**.
@@ -277,6 +303,7 @@ impl Client {
         self.state.tailnet.wizard = Some(wizard);
         self.state.tailnet.plan.result = None;
         self.state.tailnet.plan.asking = false;
+        self.state.tailnet.plan.again = false;
         self.tailnet_plan();
     }
 
@@ -350,6 +377,11 @@ impl Client {
         match call {
             Call::TailnetPlan => {
                 self.state.tailnet.plan.asking = false;
+                if std::mem::take(&mut self.state.tailnet.plan.again) {
+                    // Asked with choices that changed since: ask again, keep nothing of it.
+                    self.tailnet_plan();
+                    return;
+                }
                 let plan = serde_json::from_value::<HubTailnetPlanResult>(result).map_err(|_| "The hub's answer could not be read.".to_owned());
                 self.state.tailnet.plan.result = Some(plan);
                 // An answer to *Move anyway?* holds only while the row still needs that fix.
@@ -405,6 +437,10 @@ impl Client {
         match call {
             Call::TailnetPlan => {
                 self.state.tailnet.plan.asking = false;
+                if std::mem::take(&mut self.state.tailnet.plan.again) {
+                    self.tailnet_plan();
+                    return;
+                }
                 // A lost check is asked again by the user (Check again); a stale list stays.
                 if !uncertain || self.state.tailnet.plan.result.is_none() {
                     self.state.tailnet.plan.result = Some(Err(error.message.clone()));

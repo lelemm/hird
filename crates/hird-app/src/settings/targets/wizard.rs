@@ -286,6 +286,7 @@ fn act_id(act: &Act) -> &'static str {
         Act::BackToSsh(_) => "backToSsh",
         Act::Wait(_) => "wait",
         Act::Check(_) => "check",
+        Act::MoveOne(_) => "moveOne",
     }
 }
 
@@ -323,9 +324,11 @@ fn apply(ui: &Ui, app: &mut HirdApp, actions: &mut Vec<Action>, act: Act) {
         Act::Side(machine, side) => c.tailnet_wizard_side(&machine, side),
         Act::MoveAnyway(id) => c.tailnet_wizard_anyway(&id, true),
         Act::KeepOnSsh(id) => c.tailnet_wizard_anyway(&id, false),
-        Act::Recheck | Act::Check(_) => {
+        Act::Recheck => {
             c.tailnet_plan();
         }
+        Act::Check(id) => c.tailnet_wizard_check(&id),
+        Act::MoveOne(id) => c.tailnet_wizard_move_one(&id),
         Act::UpdateNow(id) => actions.push(Action::UpdateDaemon(id)),
         Act::Connect(id) => actions.push(Action::Retry(id)),
         Act::Copy(text) => ui.ctx().copy_text(text),
@@ -355,7 +358,7 @@ pub(super) fn card(ui: &mut Ui, app: &mut HirdApp) {
     }
     let ssh = ssh_targets(app);
     let dismissed = wz::card_dismissed(&app.ui.tailnet_card_dismissed, &ssh);
-    let Some(card) = wz::desktop_card(&tailnet.plan, tailnet.run.as_ref(), dismissed || ssh.is_empty() && tailnet.run.is_none()) else { return };
+    let Some(card) = wz::desktop_card(&tailnet.plan, tailnet.run.as_ref(), dismissed || ssh.is_empty() && tailnet.run.is_none(), &ssh) else { return };
     let p = app.p;
     let mut chosen = None;
     let frame = egui::Frame::new().fill(p.hover).corner_radius(hird_core::design::radius::CONTROL).inner_margin(space::M);

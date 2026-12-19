@@ -51,11 +51,14 @@ pub struct Plan {
     pub asking: bool,
     /// When the last check was asked (the card's quiet check runs at most once an hour).
     pub asked_at: Option<std::time::Instant>,
+    /// The question changed while a check was out (a node side): its answer is dropped and the
+    /// check is asked again with the new choice.
+    pub again: bool,
 }
 
 impl Plan {
     pub fn new() -> Self {
-        Self { result: None, asking: false, asked_at: None }
+        Self { result: None, asking: false, asked_at: None, again: false }
     }
 
     /// The answered plan, when it has one.
@@ -139,6 +142,8 @@ pub struct Wizard {
     pub start: Option<Start>,
     /// *Not connected yet* rows the user chose to wait for (their buttons go).
     pub waiting: BTreeSet<TargetId>,
+    /// *Not known* rows the user pressed **Check** on: their row reads the check's answer.
+    pub checked: BTreeSet<TargetId>,
 }
 
 impl Wizard {
@@ -156,6 +161,7 @@ impl Wizard {
             wait_idle: false,
             start: None,
             waiting: BTreeSet::new(),
+            checked: BTreeSet::new(),
         }
     }
 
@@ -285,6 +291,9 @@ pub enum Act {
     Wait(TargetId),
     /// **Check** on a *Not known* row: the read-only check, nothing sent again.
     Check(TargetId),
+    /// **Move ‹name›** after a check: a new check with that target alone ticked, then a new
+    /// move (a choice the user made, never a re-send).
+    MoveOne(TargetId),
 }
 
 /// A button.
@@ -512,7 +521,7 @@ fn row_label(row: &HubTailnetPlanRow) -> String {
 /// The wizard's page, from the client's state.
 pub fn view(wizard: &Wizard, plan: &Plan, run: Option<&HubTailnetMigration>, run_call: Option<&RunCall>, facts: &Facts) -> WizardView {
     match (wizard.page, run) {
-        (Page::Run, Some(run)) => run_view(wizard, run, run_call, facts, true),
+        (Page::Run, Some(run)) => run_view(wizard, plan, run, run_call, facts, true),
         (Page::Run, None) => {
             // The run was closed elsewhere, or the start's answer is out.
             let mut v = WizardView::new(3);
@@ -746,7 +755,18 @@ fn key_words(key: Option<&HubTailnetKey>) -> Option<String> {
 }
 
 /// One target of a run: its words, and (`actions`) the desktop's buttons.
-pub fn run_row(t: &HubTailnetMigrationTarget, wizard: Option<&Wizard>, facts: Option<&Facts>) -> RowView {
+/// What the read-only check says about a *Not known* row whose **Check** was pressed.
+#[derive(Clone, Copy, Debug)]
+pub enum Checked<'a> {
+    /// The check is out.
+    Asking,
+    /// The check's row for the target.
+    Row(&'a HubTailnetPlanRow),
+    /// The check answered without this target (it is no longer an SSH target).
+    Missing,
+}
+
+pub fn run_row(t: &HubTailnetMigrationTarget, wizard: Option<&Wizard>, facts: Option<&Facts>, checked: Option<Checked<'_>>) -> RowView {
     let mut lines = Vec::new();
     let (state, tone) = match t.state {
         HubTailnetMoveState::NotStarted => ("Not started".to_owned(), Tone::Muted),
@@ -796,10 +816,15 @@ pub fn run_row(t: &HubTailnetMigrationTarget, wizard: Option<&Wizard>, facts: Op
                     lines.push(line);
                     lines.push(Line::text(format!("{} is reached over Tailscale now.", t.name), Tone::Good));
                 } else {
-                    if wizard.is_some() {
-                        line.buttons.push(Button::new(Act::Check(t.id.clone()), "Check"));
+                    match (wizard.is_some(), checked) {
+                        (true, None) => line.buttons.push(Button::new(Act::Check(t.id.clone()), "Check")),
+                        (true, Some(Checked::Asking)) => line.buttons.push(Button::new(Act::Check(t.id.clone()), "Check").off("Checking…")),
+                        _ => {}
                     }
                     lines.push(line);
+                    if let Some(c) = checked {
+                        lines.push(check_line(t, c));
+                    }
                 }
             } else {
                 lines.push(line);
@@ -836,14 +861,48 @@ pub fn run_row(t: &HubTailnetMigrationTarget, wizard: Option<&Wizard>, facts: Op
     RowView { target: t.id.clone(), label: t.name.clone(), state, tone, tick: None, lines }
 }
 
+/// The answer of **Check** on a *Not known* row (the design's *Uncertain outcomes*): whether the
+/// machine serves this hub although the target was not switched, and **Move ‹name›**.
+fn check_line(t: &HubTailnetMigrationTarget, c: Checked<'_>) -> Line {
+    let name = &t.name;
+    let movable = |r: &HubTailnetPlanRow| matches!(r.state, HubTailnetPlanState::Ready | HubTailnetPlanState::NeedsFix | HubTailnetPlanState::Through);
+    match c {
+        Checked::Asking => Line::text(format!("Checking {name}…"), Tone::Working),
+        Checked::Missing => Line::text(format!("{name} is no longer an SSH target of this hub."), Tone::Muted),
+        Checked::Row(r) => {
+            let (state, _) = plan_state(&r.state, r);
+            let mut line = if r.serves_hub {
+                Line::text(format!("{name} serves this hub but was not switched. It still uses SSH."), Tone::Warning)
+            } else if r.state == HubTailnetPlanState::Offline {
+                Line::text(format!("{name} is offline, so it could not be checked. Connect it first."), Tone::Muted)
+            } else {
+                Line::text(format!("{name} does not serve this hub: nothing was enrolled. It still uses SSH. Checked now: {state}."), Tone::Normal)
+            };
+            if movable(r) {
+                line.buttons.push(Button::new(Act::MoveOne(t.id.clone()), format!("Move {name}")));
+            }
+            line
+        }
+    }
+}
+
 fn turns(n: u32) -> String {
     if n == 1 { "1 turn running.".into() } else { format!("{n} turns running.") }
 }
 
-fn run_view(wizard: &Wizard, run: &HubTailnetMigration, call: Option<&RunCall>, facts: &Facts, desktop: bool) -> WizardView {
+fn run_view(wizard: &Wizard, plan: &Plan, run: &HubTailnetMigration, call: Option<&RunCall>, facts: &Facts, desktop: bool) -> WizardView {
     let done = over(run);
     let mut v = WizardView::new(if done { 4 } else { 3 });
-    v.rows = run.targets.iter().map(|t| run_row(t, desktop.then_some(wizard), desktop.then_some(facts))).collect();
+    let checked = |id: &TargetId| {
+        if !wizard.checked.contains(id) {
+            None
+        } else if plan.asking || plan.result.is_none() {
+            Some(Checked::Asking)
+        } else {
+            Some(plan.row(id).map_or(Checked::Missing, |(_, r)| Checked::Row(r)))
+        }
+    };
+    v.rows = run.targets.iter().map(|t| run_row(t, desktop.then_some(wizard), desktop.then_some(facts), checked(&t.id))).collect();
     let waiting = call.is_some_and(|c| c.failed.is_none());
     if let Some(RunCall { failed: Some((message, uncertain)), kind }) = call {
         let what = match kind {
@@ -961,11 +1020,15 @@ pub fn card_dismissed(dismissed: &BTreeSet<String>, ssh: &[TargetId]) -> bool {
 }
 
 /// The desktop's card: a run first, else the readiness the quiet check found.
-pub fn desktop_card(plan: &Plan, run: Option<&HubTailnetMigration>, dismissed: bool) -> Option<Card> {
+/// `ssh`: the targets still reached over SSH. A plan from before a move still lists the moved
+/// ones as *Ready*; they are not counted.
+pub fn desktop_card(plan: &Plan, run: Option<&HubTailnetMigration>, dismissed: bool, ssh: &[TargetId]) -> Option<Card> {
     if let Some(run) = run {
         return Some(run_card(run, false));
     }
-    let ready = plan.ready();
+    let ready = plan.ok().map_or(0, |p| {
+        p.machines.iter().flat_map(|m| &m.rows).filter(|r| r.state == HubTailnetPlanState::Ready && ssh.contains(&r.id)).count()
+    });
     if dismissed || ready == 0 || plan.ok().is_some_and(|p| p.unavailable.is_some()) {
         return None;
     }
@@ -989,7 +1052,7 @@ pub fn phone_view(run: &HubTailnetMigration) -> WizardView {
     let done = over(run);
     let mut v = WizardView::new(if done { 4 } else { 3 });
     v.intro = Some("Started on your computer".into());
-    v.rows = run.targets.iter().map(|t| run_row(t, None, None)).collect();
+    v.rows = run.targets.iter().map(|t| run_row(t, None, None, None)).collect();
     v.summary = Some(match run.state {
         HubTailnetRunState::Finished | HubTailnetRunState::Interrupted => run_card(run, true).text,
         _ => {

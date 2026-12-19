@@ -41,7 +41,7 @@ pub(crate) fn mockup() -> HubTailnetPlanResult {
 }
 
 pub(crate) fn plan() -> Plan {
-    Plan { result: Some(Ok(mockup())), asking: false, asked_at: None }
+    Plan { result: Some(Ok(mockup())), asking: false, asked_at: None, again: false }
 }
 
 fn id(s: &str) -> TargetId {
@@ -266,7 +266,7 @@ fn an_interrupted_run_says_so_and_nothing_continues_by_itself() {
         { "id": "b", "name": "b", "machine": "b", "state": "notKnown" },
         { "id": "c", "name": "c", "machine": "c", "state": "notStarted" }
     ]));
-    let card = desktop_card(&plan(), Some(&r), false).unwrap();
+    let card = desktop_card(&plan(), Some(&r), false, &[]).unwrap();
     assert_eq!(card.text, "The move to Tailscale stopped when the hub restarted. 1 moved, 1 not known, 1 not started.");
     assert_eq!(card.buttons[0].act, CardAct::Open);
     let mut w = Wizard::new(None);
@@ -279,15 +279,19 @@ fn an_interrupted_run_says_so_and_nothing_continues_by_itself() {
 #[test]
 fn the_card_counts_ready_targets_and_not_now_hides_it_until_a_new_ssh_target() {
     let p = plan();
-    let card = desktop_card(&p, None, false).unwrap();
+    let ssh = [id("devbox"), id("gaming")];
+    let card = desktop_card(&p, None, false, &ssh).unwrap();
     assert_eq!(card.text, "2 SSH targets can use Tailscale instead. HIRD then reaches them without SSH keys.");
     assert_eq!(card.buttons.iter().map(|b| (b.act, b.label)).collect::<Vec<_>>(), [(CardAct::Start, BUTTON), (CardAct::NotNow, "Not now")]);
-    assert!(desktop_card(&p, None, true).is_none());
+    assert!(desktop_card(&p, None, true, &ssh).is_none());
+    let after = desktop_card(&p, None, false, &[id("gaming")]).unwrap();
+    assert_eq!(after.text, "1 SSH target can use Tailscale instead. HIRD then reaches it without SSH keys.", "a target the run moved is no longer counted");
+    assert!(desktop_card(&p, None, false, &[]).is_none(), "every Ready target has moved");
     let dismissed: BTreeSet<String> = ["devbox".to_owned(), "gaming".to_owned()].into();
     assert!(card_dismissed(&dismissed, &[id("devbox"), id("gaming")]));
     assert!(!card_dismissed(&dismissed, &[id("devbox"), id("gaming"), id("new")]), "a new SSH target brings it back");
     assert!(!card_dismissed(&BTreeSet::new(), &[id("devbox")]));
-    assert!(desktop_card(&Plan::new(), None, false).is_none(), "no card before the quiet check");
+    assert!(desktop_card(&Plan::new(), None, false, &ssh).is_none(), "no card before the quiet check");
 }
 
 #[test]
@@ -313,4 +317,41 @@ fn the_phone_page_is_read_only_and_its_notice_comes_once_at_the_end() {
     assert_eq!(phone_view(&done).notes, [PHONE_CHANGE]);
     let (key, title, text) = end_notice(&done).unwrap();
     assert_eq!((key.as_str(), title.as_str(), text.as_str()), ("op-9", "Move to Tailscale finished", "2 moved, 1 stayed on SSH."));
+}
+
+#[test]
+fn check_on_a_not_known_row_says_whether_the_machine_serves_this_hub_and_offers_move() {
+    let r = run("interrupted", json!([
+        { "id": "devbox", "name": "devbox", "machine": "devbox", "state": "notKnown" },
+        { "id": "gaming", "name": "gaming-pc", "machine": "gaming-pc", "state": "notKnown" }
+    ]));
+    let mut w = Wizard::new(None);
+    w.page = Page::Run;
+    w.checked.insert(id("devbox"));
+    let mut p = plan();
+    p.asking = true;
+    let v = view(&w, &p, Some(&r), None, &Facts::default());
+    let devbox = row(&v, "devbox");
+    assert_eq!(devbox.lines[1].text, "Checking devbox…");
+    assert!(!devbox.lines[0].buttons[0].enabled, "Check is out");
+    assert_eq!(row(&v, "gaming").lines[0].buttons[0].act, Act::Check(id("gaming")), "not checked yet");
+
+    p.asking = false;
+    let mut result = mockup();
+    result.machines[0].rows[0].serves_hub = true;
+    p.result = Some(Ok(result));
+    let v = view(&w, &p, Some(&r), None, &Facts::default());
+    let line = &row(&v, "devbox").lines[1];
+    assert_eq!(line.text, "devbox serves this hub but was not switched. It still uses SSH.");
+    assert_eq!(line.buttons[0].act, Act::MoveOne(id("devbox")));
+    assert_eq!(line.buttons[0].label, "Move devbox");
+    assert!(row(&v, "devbox").lines[0].buttons.is_empty(), "the check has answered");
+
+    let v = view(&w, &plan(), Some(&r), None, &Facts::default());
+    assert_eq!(row(&v, "devbox").lines[1].text, "devbox does not serve this hub: nothing was enrolled. It still uses SSH. Checked now: Ready.");
+    w.checked.insert(id("gone"));
+    let r2 = run("finished", json!([{ "id": "gone", "name": "gone", "machine": "gone", "state": "notKnown" }]));
+    let v = view(&w, &plan(), Some(&r2), None, &Facts::default());
+    assert_eq!(row(&v, "gone").lines[1].text, "gone is no longer an SSH target of this hub.");
+    assert!(row(&v, "gone").lines[1].buttons.is_empty());
 }

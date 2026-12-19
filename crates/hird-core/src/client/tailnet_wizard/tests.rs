@@ -291,3 +291,46 @@ fn forget_ssh_route_drops_it_from_the_row() {
     assert!(c.state.target(&b).unwrap().entry.previous_ssh.is_none());
     assert!(!c.tailnet_forget_ssh(&b), "nothing left to forget");
 }
+
+#[test]
+fn a_node_side_chosen_while_the_check_is_out_drops_that_answer_and_asks_again() {
+    let (mut c, wire) = attached(json!([ssh("devbox")]));
+    c.tailnet_wizard_open(None);
+    assert_eq!(sent(&wire, attach::names::TAILNET_PLAN), 1);
+    c.tailnet_wizard_side("pc:gaming-pc", HubTailnetNodeSide::Distro { distro: "Ubuntu".into() });
+    assert_eq!(sent(&wire, attach::names::TAILNET_PLAN), 1, "one check at a time");
+    assert!(c.state.tailnet.plan.again);
+    answer(&wire, attach::names::TAILNET_PLAN, plan());
+    c.pump();
+    assert!(c.state.tailnet.plan.result.is_none(), "the answer for the old side is not shown");
+    assert!(c.state.tailnet.plan.asking);
+    assert_eq!(sent(&wire, attach::names::TAILNET_PLAN), 2);
+    let (_, params) = last(&wire, attach::names::TAILNET_PLAN);
+    assert_eq!(params["choices"][0]["machine"], "pc:gaming-pc");
+    assert_eq!(params["choices"][0]["side"]["distro"], "Ubuntu");
+    answer(&wire, attach::names::TAILNET_PLAN, plan());
+    c.pump();
+    assert!(c.state.tailnet.plan.ok().is_some() && !c.state.tailnet.plan.again);
+}
+
+#[test]
+fn check_on_a_not_known_row_asks_the_read_only_check_and_move_one_ticks_it_alone() {
+    let (mut c, wire) = attached(json!([ssh("devbox"), ssh("gaming")]));
+    let r = json!({ "opId": "op-1", "state": "interrupted", "removeKey": true, "waitIdle": false, "startedAtMs": 1, "targets": [
+        { "id": "devbox", "name": "devbox", "machine": "devbox", "state": "notKnown" }] });
+    notify(&wire, attach::names::TAILNET_MIGRATION, json!({ "migration": r }));
+    c.pump();
+    c.tailnet_wizard_open(None);
+    c.tailnet_wizard_check(&TargetId::new("devbox"));
+    assert_eq!(sent(&wire, attach::names::TAILNET_PLAN), 1);
+    assert_eq!(sent(&wire, attach::names::TAILNET_MIGRATE), 0, "nothing is sent again");
+    assert!(c.state.tailnet.wizard.as_ref().unwrap().checked.contains(&TargetId::new("devbox")));
+    answer(&wire, attach::names::TAILNET_PLAN, plan());
+    c.pump();
+    c.tailnet_wizard_move_one(&TargetId::new("devbox"));
+    answer(&wire, attach::names::TAILNET_PLAN, plan());
+    c.pump();
+    let w = c.state.tailnet.wizard.as_ref().unwrap();
+    assert_eq!(w.page, Page::Choose);
+    assert_eq!(w.chosen(c.state.tailnet.plan.ok().unwrap()), [TargetId::new("devbox")]);
+}
