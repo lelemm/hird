@@ -174,17 +174,9 @@ impl Migrations {
             let _ = std::fs::remove_file(path);
             return;
         };
-        let Some(dir) = path.parent() else { return };
-        if crate::paths::ensure_private_dir(dir).is_err() {
-            return;
-        }
         let mut text = serde_json::to_vec_pretty(run).expect("the run serializes");
         text.push(b'\n');
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, &text).is_ok() {
-            let _ = crate::paths::make_private_file(&tmp);
-            let _ = std::fs::rename(&tmp, path);
-        }
+        let _ = crate::paths::write_private_atomic(path, &text);
     }
 
     fn target(&mut self, id: &TargetId) -> Option<&mut HubTailnetMigrationTarget> {
@@ -427,7 +419,9 @@ impl Core {
             let why = format!("{} did not answer the check in time.", self.migration_name(&t));
             r.answers.insert(t, Err(why));
         }
-        let machines = match r.tailnet.take() {
+        let tailnet = r.tailnet.take();
+        let problem = super::tailnet_plan::hub_tailscale_problem(tailnet.as_ref()).text;
+        let machines = match tailnet {
             Some((Ok(hub), Ok(own))) => {
                 let probes: HashMap<TargetId, TailnetProbeResult> = r.answers.iter().filter_map(|(t, a)| a.as_ref().ok().map(|p| (t.clone(), p.clone()))).collect();
                 let targets = self.migration_plan_targets(&r.targets, &mut r.answers);
@@ -454,9 +448,10 @@ impl Core {
             _ => None,
         };
         let Some(machines) = machines else {
-            // Tailscale on the hub's computer did not say who it is: nothing can move.
+            // Tailscale on the hub's computer did not say who it is (slow, or not running):
+            // nothing can move.
             for id in &r.targets {
-                self.migration_set(id, HubTailnetMoveState::Stayed, None, "Tailscale is not running on the hub's computer, or not signed in. Nothing was changed.".into());
+                self.migration_set(id, HubTailnetMoveState::Stayed, None, nothing_changed(&problem));
             }
             if r.first {
                 return self.migration_finish();

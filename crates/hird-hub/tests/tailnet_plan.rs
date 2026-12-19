@@ -163,3 +163,42 @@ fn plan_is_unavailable_when_the_hub_has_no_tailscale_and_a_failing_probe_is_show
     assert_eq!(row.fixes[0].action, Some(attach::HubTailnetPlanAction::CheckAgain));
     hub.shutdown();
 }
+
+/// Tailscale on the hub's computer that runs but does not answer within the read's timeout.
+struct Slow;
+
+impl Tailnet for Slow {
+    fn this_node(&self) -> BoxFuture<'static, Result<ThisNode, String>> {
+        Box::pin(async { Err("unused".into()) })
+    }
+    fn login_of(&self, _peer: IpAddr) -> BoxFuture<'static, Result<String, String>> {
+        Box::pin(async { Err("unused".into()) })
+    }
+    fn hub_node(&self) -> BoxFuture<'static, Result<hird_protocol::TailnetHub, String>> {
+        Box::pin(async { Ok(hird_protocol::TailnetHub { node: HUB.into(), name: "hub.tail0.ts.net".into() }) })
+    }
+    fn own_nodes(&self) -> BoxFuture<'static, Result<OwnNodes, String>> {
+        Box::pin(async { Err(hird_hub::tailnet::SLOW.into()) })
+    }
+}
+
+#[test]
+fn a_slow_tailscale_on_the_hub_says_so_rather_than_not_running() {
+    let home = Home::new();
+    let d = FakeDaemon::new("box");
+    d.set_features(vec![Capability::TailnetEnroll, Capability::TailnetProbe]);
+    d.set_family_answer(names::TAILNET_PROBE, Ok(probe("on")));
+    home.fakes.add(&d);
+    let mut config = home.config();
+    config.tailnet = Arc::new(Slow);
+    let hub = home.start_with(config);
+    let c = hub.client();
+    let id = add(&c, "box", "box.lan", true);
+    c.wait_status(&id, ConnectionStatus::Connected);
+    let r: HubTailnetPlanResult = serde_json::from_value(c.call(attach::names::TAILNET_PLAN, json!({})).unwrap()).unwrap();
+    let u = r.unavailable.expect("unavailable");
+    assert_eq!(u.text, "Tailscale on the hub's computer did not answer in time. Check again in a moment.");
+    assert_eq!(u.action, Some(attach::HubTailnetPlanAction::CheckAgain));
+    assert!(u.command.is_none(), "nothing to run: it is only slow");
+    hub.shutdown();
+}

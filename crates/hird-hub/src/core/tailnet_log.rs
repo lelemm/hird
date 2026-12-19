@@ -115,17 +115,9 @@ impl OpLog {
             return;
         }
         let stored = Stored { running: self.running.clone(), interrupted: self.interrupted.clone() };
-        let Some(dir) = path.parent() else { return };
-        if crate::paths::ensure_private_dir(dir).is_err() {
-            return;
-        }
         let mut text = serde_json::to_vec_pretty(&stored).expect("the record serializes");
         text.push(b'\n');
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, &text).is_ok() {
-            let _ = crate::paths::make_private_file(&tmp);
-            let _ = std::fs::rename(&tmp, path);
-        }
+        let _ = crate::paths::write_private_atomic(path, &text);
     }
 
     /// An operation begins.
