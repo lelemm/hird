@@ -70,6 +70,7 @@ impl Snapshot {
                 enabled: entry.enabled,
                 state: ConnectionState { status: entry.state.status.clone(), detail: None, daemon: None, update: None },
                 default_tier: entry.default_tier.clone(),
+                previous_ssh: None,
             };
             let providers = target.providers.iter().map(|p| ProviderDescriptor {
                 instance: p.instance.clone(),

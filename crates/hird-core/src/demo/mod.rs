@@ -942,6 +942,7 @@ impl Inner {
                     enabled: true,
                     state: ConnectionState { status: ConnectionStatus::Connected, detail: None, daemon: None, update: None },
                     default_tier: Some(attach::TargetDefaultTier::HarnessDefault),
+                    previous_ssh: None,
                 };
                 self.fleet.targets.push(entry.clone());
                 self.fleet.providers.entry(entry.id.clone()).or_insert_with(|| vec![fleet::codex("codex", None, hird_protocol::ProviderStatus::Ready)]);

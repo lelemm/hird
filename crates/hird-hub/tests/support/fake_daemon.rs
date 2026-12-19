@@ -145,6 +145,8 @@ struct State {
     family_forecasts: BTreeMap<hird_protocol::Address, hird_protocol::ThreadFamilyForecastResult>,
     family_calls: Vec<(String, Value)>,
     family_answers: BTreeMap<String, Result<Value, ErrorObject>>,
+    /// Methods recorded and never answered (an answer lost on the way).
+    silent: std::collections::BTreeSet<String>,
 }
 
 /// What the fake does and saw for `hubHost/*`.
@@ -273,6 +275,16 @@ impl FakeDaemon {
 
     pub fn set_family_answer(&self, method: &str, outcome: Result<Value, ErrorObject>) {
         self.lock().family_answers.insert(method.into(), outcome);
+    }
+
+    /// `method` is recorded but never answered, until set back.
+    pub fn set_silent(&self, method: &str, silent: bool) {
+        let mut s = self.lock();
+        if silent {
+            s.silent.insert(method.into());
+        } else {
+            s.silent.remove(method);
+        }
     }
 
     pub fn family_calls(&self) -> Vec<(String, Value)> {
@@ -981,6 +993,9 @@ impl FakeDaemon {
                     }
                 }
                 if method == names::PROJECT_RENAME && self.lock().hold_renames {
+                    return;
+                }
+                if self.lock().silent.contains(&method) {
                     return;
                 }
                 if matches!(method.as_str(), names::THREAD_LOOKUP | names::MESH_QUERY | names::SEARCH_TEXT) {

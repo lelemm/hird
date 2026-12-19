@@ -483,6 +483,25 @@ pub mod names {
     /// its live connection, grouped by machine
     /// ([`super::HubTailnetPlanParams`] → [`super::HubTailnetPlanResult`]).
     pub const TAILNET_PLAN: &str = "hub/tailnet/plan";
+    /// Window → hub: **Move to Tailscale**: move the chosen SSH targets, one machine at a time
+    /// ([`super::HubTailnetMigrateParams`] → [`super::HubTailnetMigration`]). The run belongs to
+    /// the hub; it answers at once and goes on.
+    pub const TAILNET_MIGRATE: &str = "hub/tailnet/migrate";
+    /// Window → hub: go on after the first machine failed ([`super::HubTailnetMigrationOpParams`]).
+    pub const TAILNET_MIGRATE_CONTINUE: &str = "hub/tailnet/migrate/continue";
+    /// Window → hub: stop the run after the machine under way ([`super::HubTailnetMigrationOpParams`]).
+    pub const TAILNET_MIGRATE_STOP: &str = "hub/tailnet/migrate/stop";
+    /// Hub → clients: the run changed, or was closed ([`super::HubTailnetMigrationGetResult`]).
+    pub const TAILNET_MIGRATION: &str = "hub/tailnet/migration";
+    /// Client → hub: the run, for a client attaching mid-run ([`super::HubTailnetMigrationGetResult`]).
+    pub const TAILNET_MIGRATION_GET: &str = "hub/tailnet/migration/get";
+    /// Window → hub: forget a finished run ([`super::HubTailnetMigrationOpParams`]).
+    pub const TAILNET_MIGRATION_CLOSE: &str = "hub/tailnet/migration/close";
+    /// Window → hub: **Back to SSH** on a moved target ([`super::HubTailnetRevertParams`] →
+    /// [`super::HubTailnetRevertResult`]).
+    pub const TAILNET_REVERT: &str = "hub/tailnet/revert";
+    /// Window → hub: **Forget SSH route** of a moved target ([`super::HubTailnetForgetSshParams`]).
+    pub const TAILNET_FORGET_SSH: &str = "hub/tailnet/forgetSsh";
     /// Window → hub: list targets.
     pub const TARGETS_LIST: &str = "hub/targets/list";
     /// Window → hub: add a target.
@@ -1853,6 +1872,10 @@ pub struct TargetEntry {
     /// older hub, which then offers no way to set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_tier: Option<TargetDefaultTier>,
+    /// A target moved to Tailscale (Use Tailscale, Move to Tailscale): the SSH route it had,
+    /// kept for **Back to SSH** until **Forget SSH route**. It holds no secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_ssh: Option<SshTransport>,
 }
 
 open_enum! {

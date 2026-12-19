@@ -267,6 +267,7 @@ fn target(id: &str, name: &str, transport: TargetTransport, status: ConnectionSt
         enabled,
         state: ConnectionState { status, detail: detail.map(str::to_owned), daemon: None, update: None },
         default_tier: Some(hird_protocol::attach::TargetDefaultTier::HarnessDefault),
+        previous_ssh: None,
     }
 }
 

@@ -301,6 +301,25 @@ A change that breaks one is a finding unless the same change adds a decision tha
   - **`<data>/tailnet/ops.json`** records each tailnet operation under way (kind, target, name,
     step, time) and those the hub's stop cut short, user-only, with no secret. It only lets the
     window say what may have happened; nothing in it is ever sent again.
+  - **The move (`hub/tailnet/migrate`)** adds no new remote command: per target it runs the
+    switch above (or, for a WSL distro whose PC already serves this hub, only changes the
+    target's route to `tailnet { node: PC, wsl }`, enrolling nothing), each over the target's own
+    connection, one machine at a time. It is a window → hub method like the others; it can only
+    move SSH targets the hub already has, to machines of the hub's own login that the plan's
+    checks admit. **`<data>/tailnet/migration.json`** records the run (the targets' ids and
+    names, each one's step, state and text, what happened to HIRD's key, the options),
+    user-only (`0600` in `0700`), with no secret, no key and no command line. A run the hub's
+    stop cut short is shown as interrupted, its step under way as not known; nothing in the
+    file is ever sent again or continued by itself.
+  - **The kept SSH route (`previousSsh`)** holds host, port, user and the `via` route of a moved
+    target in the settings file, never a password, key or passphrase. **Back to SSH**
+    (`hub/tailnet/revert`) sends `tailnet/release` over the live tailnet connection first, then
+    closes it, and only then lets the SSH connection start (invariant 1). It never re-installs a
+    key: when HIRD's key was removed the target needs SSH Setup, with its once-only sign-in.
+  - **The send hold.** While a target switches route the hub keeps new state-changing requests
+    to it in memory (at most the switch's wait) and sends them on the new connection to the
+    same target id; nothing is persisted, nothing is sent to another target, and a request
+    already on the wire is never re-sent.
 - The hub listens on TCP only when `tailscaleAttach` is on, only on
   the addresses `tailscale status` reports for this host — never `0.0.0.0`, `::`, or a LAN
   address — and only after `tailscale whois` names the **same login** (case-insensitive). A

@@ -303,6 +303,9 @@ pub struct HubTailnetPlanRow {
     /// The user the target signs in as, for "Choose one".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// Turns running on the target now, for the Review page. They keep running across the move.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub running_turns: u32,
 }
 
 /// One machine: its targets, and the node that would serve this hub for all of them.
@@ -348,4 +351,173 @@ pub struct HubTailnetPlanResult {
     /// Every SSH target, grouped by machine.
     #[serde(default)]
     pub machines: Vec<HubTailnetPlanMachine>,
+}
+
+// ── hub/tailnet/migrate: the move of Move to Tailscale ───────────────────────────────────────
+// (docs/design/ssh-to-tailnet-wizard.md, Step 4 and 5). One machine at a time, each with the
+// switch of Use Tailscale (or a reroute through its PC for a WSL distro). The run belongs to the
+// hub: it is recorded on disk, every client sees it, and closing a window does not stop it.
+
+/// `hub/tailnet/migrate` params.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetMigrateParams {
+    /// The run's operation id. Each target's steps carry ids derived from it.
+    pub op_id: OpId,
+    /// The chosen SSH targets.
+    pub targets: Vec<TargetId>,
+    /// Remove HIRD's SSH key from each machine once it answers over Tailscale.
+    #[serde(default = "yes")]
+    pub remove_key: bool,
+    /// A machine with running turns waits until it is idle (never stops a turn).
+    #[serde(default)]
+    pub wait_idle: bool,
+    /// The node sides chosen on the plan.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<HubTailnetNodeChoice>,
+    /// Targets that *Need a fix* the user chose to move anyway (asked once, e.g. linger off).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anyway: Vec<TargetId>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Params naming a run: `…/continue`, `…/stop`, `hub/tailnet/migration/close`. Answer `{}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetMigrationOpParams {
+    pub op_id: OpId,
+}
+
+/// Where a run is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HubTailnetRunState {
+    /// Checking the targets before the first machine.
+    Checking,
+    Running,
+    /// The first machine failed: waiting for **Continue** or **Stop here** (`question`).
+    Paused,
+    /// **Stop after this one**: finishing the machine under way.
+    Stopping,
+    /// Over (finished, or stopped). Kept until closed or a new run starts.
+    Finished,
+    /// The hub stopped in the middle; nothing continues by itself.
+    Interrupted,
+}
+
+/// How one target's move ended, or where it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HubTailnetMoveState {
+    NotStarted,
+    /// Waiting for its machine's running turns to end (`waitIdle`).
+    Waiting,
+    /// Under way (`step` says which).
+    Moving,
+    /// Ready over Tailscale.
+    Moved,
+    /// Switched, not answering over Tailscale yet: **Back to SSH** or wait.
+    NotConnected,
+    /// Still on SSH, nothing changed (`text` says why).
+    Stayed,
+    /// The answer was lost: it may or may not have happened. Nothing is sent again.
+    NotKnown,
+}
+
+/// One target in a run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetMigrationTarget {
+    pub id: TargetId,
+    pub name: String,
+    /// The machine's name (the group it moves in).
+    pub machine: String,
+    pub state: HubTailnetMoveState,
+    /// The step under way or last begun: `probe`, `wait`, `enroll`, `check`, `switch`,
+    /// `reroute`, `verify`, `key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// What is happening or happened, in words for the user.
+    #[serde(default)]
+    pub text: String,
+    /// It moves through its PC's node (a WSL distro), with no enrolment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reroute: bool,
+    /// What happened to HIRD's SSH key, once known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<HubTailnetKey>,
+    /// What the machine still needs (warnings once moved).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<TailnetNeed>,
+    /// Turns running on the target when the run looked last.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub running_turns: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// A run of **Move to Tailscale** (`hub/tailnet/migrate` result, `hub/tailnet/migration`
+/// notification, `hub/tailnet/migration/get`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetMigration {
+    pub op_id: OpId,
+    pub state: HubTailnetRunState,
+    pub remove_key: bool,
+    pub wait_idle: bool,
+    /// In the order they move.
+    pub targets: Vec<HubTailnetMigrationTarget>,
+    /// While paused: the question (*devbox did not move: …. Move the others anyway?*).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    pub started_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at_ms: Option<u64>,
+}
+
+/// `hub/tailnet/migration/get` result.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetMigrationGetResult {
+    /// The run under way or the last one, until it is closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migration: Option<HubTailnetMigration>,
+}
+
+/// `hub/tailnet/revert` params: **Back to SSH**.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetRevertParams {
+    pub op_id: OpId,
+    /// A tailnet target with a kept SSH route (`previousSsh`).
+    pub id: TargetId,
+}
+
+/// `hub/tailnet/revert` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetRevertResult {
+    /// The target after the call, on its SSH route again.
+    pub target: TargetEntry,
+    /// The machine's answer to `tailnet/release`, when it was asked and answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<TailnetReleaseResult>,
+    /// Said to the user: the machine still lists this hub, or SSH needs setting up again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// HIRD's key for that server is gone: the target needs SSH **Set up…** (one sign-in).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub setup_needed: bool,
+}
+
+/// `hub/tailnet/forgetSsh` params: **Forget SSH route**. Answers the target entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetForgetSshParams {
+    pub id: TargetId,
 }
