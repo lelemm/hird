@@ -386,7 +386,9 @@ The window drives these through the hub, never directly (attach protocol, `hub/h
   (with `tailscale up`) replaces the machines when the hub's own Tailscale cannot say its node;
   when it only did not answer in time it says so instead, with `checkAgain` and no command.
   Rows also carry `runningTurns` (turns running on the target now, for the Review page; absent
-  when none).
+  when none) and `servesHub` (the machine's `hubs.json` already lists this hub, so a move whose
+  answer was lost can be told apart from one that never enrolled; absent when not, and from older
+  hubs).
 - `hub/tailnet/migrate { opId, targets[], removeKey?, waitIdle?, choices?, anyway? }` →
   the run (below), answered at once: **Move to Tailscale**
   ([design](design/ssh-to-tailnet-wizard.md#step-4--move)). `removeKey` defaults to `true`;

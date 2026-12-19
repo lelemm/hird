@@ -417,6 +417,12 @@ fn remove_local_panel(app: &HirdApp) -> Option<Value> {
 
 fn targets(app: &HirdApp) -> Value {
     let state = &app.client.state;
+    // Move to Tailscale's run, opened from its card: a read-only page instead of the list.
+    if app.ui.set.tailnet_run_open
+        && let Some(page) = tailnet::run_page(app)
+    {
+        return json!({ "sections": [page], "actions": [], "closeAllowed": true });
+    }
     let v = model::targets_view(state);
     let mut sections = Vec::new();
     let mut header = vec![action("ssh.import", "Import from SSH config", true)];
@@ -453,6 +459,9 @@ fn targets(app: &HirdApp) -> Value {
     }
     if let Some(panel) = &app.ui.set.revoke {
         sections.push(revoke_panel(app, panel));
+    }
+    if let Some(card) = tailnet::run_card(app) {
+        sections.push(card);
     }
 
     let mut local = Vec::new();
@@ -499,6 +508,7 @@ fn targets(app: &HirdApp) -> Value {
     }
 
     let mut ssh = Vec::new();
+    let has_ssh = !v.ssh.is_empty();
     if v.ssh.is_empty() {
         ssh.push(json!({ "id": "empty", "detail": "No SSH servers yet." }));
     }
@@ -511,7 +521,11 @@ fn targets(app: &HirdApp) -> Value {
                 context.clone(),
             ));
         }
-        actions.extend(row.actions.iter().map(|a| {
+        // The phone starts no move: with the wizard on the hub, Use Tailscale… is desktop only.
+        let phone_follows = state.hub.tailnet_migrate;
+        actions.extend(row.actions.iter().filter(|a| {
+            !(phone_follows && matches!(a, SshAction::UseTailscale | SshAction::UseTailscaleUnavailable(_)))
+        }).map(|a| {
             args(
                 match a {
                     SshAction::Retry => action("target.retry", "Retry", true),
@@ -541,6 +555,9 @@ fn targets(app: &HirdApp) -> Value {
         if app.ui.set.tailnet_confirm.as_ref() == Some(&row.id) {
             ssh.extend(tailnet::confirm_row(app, &row.id, model::targets_page::ActionId::UseTailscale));
         }
+    }
+    if state.hub.tailnet_migrate && has_ssh {
+        ssh.push(json!({ "id": "moveToTailscale", "detail": hird_core::tailnet_wizard::PHONE_LINE }));
     }
     ssh.push(json!({ "id": "legend", "detail": model::LEGEND }));
     // Machines reached over Tailscale, with Add machine… when the hub can add them.
@@ -3130,6 +3147,59 @@ mod tests {
         command(&mut app, &mut None, "settings.action", &json!({ "id": "tailnet.reach", "values": { "name": "spare", "user": "dev" } })).unwrap();
         let add = app.client.state.tailnet.add.as_ref().unwrap();
         assert_eq!((add.phase.clone(), add.user.as_deref()), (AddPhase::Reaching, Some("dev")));
+    }
+
+    /// Move to Tailscale on the phone (owner, 2026-12-18): it only follows a run. No Move to
+    /// Tailscale, card or Use Tailscale; one line under SSH; a read-only run card and page.
+    #[test]
+    fn android_only_follows_a_move_to_tailscale_run() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.ui.platform = hird_core::input::Platform::Android;
+        let mut entries: Vec<_> = app.client.state.targets.iter().map(|t| t.entry.clone()).collect();
+        entries.push(serde_json::from_value(json!({
+            "id": "box", "name": "box", "transport": { "kind": "ssh", "host": "box.example.com" }, "enabled": true,
+            "state": { "status": "connected", "daemon": { "build": "b", "older": false, "canUpdate": false, "schemaHashMatches": true, "tailnetEnroll": true } }
+        })).unwrap());
+        app.client.state.set_targets(entries);
+        app.client.state.hub.tailnet_targets = true;
+        app.client.state.hub.tailnet_migrate = true;
+        app.client.state.tailnet.machines = Some(Ok(hird_protocol::attach::HubTailnetMachinesResult {
+            interrupted: Vec::new(),
+            hub: Some(hird_protocol::TailnetHub { node: "nHub".into(), name: "hub".into() }),
+            tailnet: hird_protocol::attach::HubTailnetMachines { machines: Vec::new(), unavailable: None },
+        }));
+        let all = |app: &HirdApp| serde_json::to_string(&targets(app)).unwrap();
+        let section = |app: &HirdApp, id: &str| targets(app)["sections"].as_array().unwrap().iter().find(|s| s["id"] == id).cloned();
+        let page = all(&app);
+        assert!(!page.contains("tailnet.useTailscale") && !page.contains("tailnet.move") && !page.contains("Not now"), "no entry point on the phone");
+        let ssh = section(&app, "ssh").unwrap();
+        assert!(ssh["rows"].as_array().unwrap().iter().any(|r| r["detail"] == hird_core::tailnet_wizard::PHONE_LINE));
+        assert!(section(&app, "tailnetRun").is_none(), "no card without a run");
+        assert!(command(&mut app, &mut None, "settings.action", &json!({ "id": "tailnet.move" })).is_err());
+        assert!(command(&mut app, &mut None, "settings.action", &json!({ "id": "tailnet.useTailscale", "values": { "target": "box" } })).is_err());
+        assert!(app.client.state.tailnet.wizard.is_none());
+
+        app.client.state.tailnet.run = Some(serde_json::from_value(json!({ "opId": "op-1", "state": "running", "removeKey": true, "waitIdle": false, "startedAtMs": 1,
+            "targets": [
+                { "id": "gpc", "name": "gaming-pc", "machine": "gaming-pc", "state": "moved", "key": { "kind": "revoked" } },
+                { "id": "box", "name": "box", "machine": "box", "state": "moving", "text": "Checking it answers over Tailscale…" }
+            ] })).unwrap());
+        let card = section(&app, "tailnetRun").expect("the run card");
+        assert_eq!(card["rows"][0]["label"], "Moving to Tailscale · 1 of 2");
+        assert_eq!(card["rows"][0]["detail"], "box: Checking it answers over Tailscale…");
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "tailnet.runOpen" })).unwrap();
+        let page = targets(&app);
+        let sections = page["sections"].as_array().unwrap();
+        assert_eq!(sections.len(), 1);
+        let rows = sections[0]["rows"].as_array().unwrap();
+        let moved = rows.iter().find(|r| r["id"] == "run:gpc").unwrap();
+        assert_eq!(moved["status"], "Moved · Ready over Tailscale · HIRD's key removed");
+        let actions: Vec<_> = rows.iter().flat_map(|r| r["actions"].as_array().cloned().unwrap_or_default()).map(|a| a["id"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(actions, ["tailnet.runBack"], "read-only: Back only");
+        assert!(rows.iter().any(|r| r["detail"] == hird_core::tailnet_wizard::PHONE_FOLLOW));
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "tailnet.runBack" })).unwrap();
+        assert!(section(&app, "ssh").is_some());
     }
 
     #[test]

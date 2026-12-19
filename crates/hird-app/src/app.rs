@@ -410,6 +410,8 @@ pub(crate) struct UiState {
     pub(crate) voice_language: String,
     pub(crate) composer_history_walk: Option<(DraftRef, usize)>,
     pub(crate) dismissed_artifacts: BTreeSet<String>,
+    /// **Not now** on the Move to Tailscale card: the SSH targets then (`ui_state`).
+    pub(crate) tailnet_card_dismissed: BTreeSet<String>,
     /// The request card whose button has keyboard focus (set while drawing it).
     pub card_focus: Option<ItemId>,
     /// "Quit HIRD?" is asked (Quit with the tray off).
@@ -589,6 +591,7 @@ impl UiState {
             voice_language: String::new(),
             composer_history_walk: None,
             dismissed_artifacts: BTreeSet::new(),
+            tailnet_card_dismissed: BTreeSet::new(),
             restore: None,
             nav_menu: None,
             nav_sel: 0,
@@ -639,6 +642,7 @@ impl UiState {
             desktop_call_consent: self.desktop_call_consent,
             voice_language: self.voice_language.clone(),
             dismissed_artifacts: self.dismissed_artifacts.clone(),
+            tailnet_card_dismissed: self.tailnet_card_dismissed.clone(),
             terminal: self.terminal,
         }
     }
@@ -670,6 +674,7 @@ impl UiState {
         self.voice_language = p.voice_language.clone();
         self.composer_history_walk = None;
         self.dismissed_artifacts = p.dismissed_artifacts.clone();
+        self.tailnet_card_dismissed = p.tailnet_card_dismissed.clone();
         self.terminal = p.terminal;
     }
 }
@@ -1091,6 +1096,10 @@ pub(crate) enum Action {
     TailnetSwitch(TargetId),
     /// The confirmed **Remove** of a tailnet target (`hub/tailnet/remove`).
     TailnetRemove(TargetId),
+    /// **Back to SSH** of a moved target, confirmed (`hub/tailnet/revert`).
+    TailnetRevert(TargetId),
+    /// **Forget SSH route**, confirmed (`hub/tailnet/forgetSsh`).
+    TailnetForgetSsh(TargetId),
     AddTarget(String, TargetTransport),
     SetRecord(TargetId, SetupRecord),
     WslOn(bool),
@@ -3209,6 +3218,10 @@ impl HirdApp {
                     if open {
                         self.ui.history.visit(Place::Settings(self.ui.settings_page), None);
                         self.wsl_section_opened();
+                        // Move to Tailscale's card: the quiet check, at most once an hour.
+                        if self.ui.settings_page == Page::Targets && self.ui.platform != hird_core::input::Platform::Android {
+                            crate::settings::targets::wizard::quiet_check(self);
+                        }
                     } else {
                         // Leaving Settings goes back to where the user was.
                         let exists = |p: &Place| self.place_exists(p) && !matches!(p, Place::Settings(_));
@@ -3230,6 +3243,10 @@ impl HirdApp {
                     if p == Page::Targets {
                         // The hub's own tailnet node and the machines it can add.
                         self.client.load_tailnet_machines();
+                        // Move to Tailscale's card: the quiet check, at most once an hour.
+                        if self.ui.platform != hird_core::input::Platform::Android {
+                            crate::settings::targets::wizard::quiet_check(self);
+                        }
                     }
                 }
                 Action::Nav(n) => self.nav(n),
@@ -3245,6 +3262,12 @@ impl HirdApp {
                 }
                 Action::TailnetRemove(t) => {
                     self.client.tailnet_remove(&t);
+                }
+                Action::TailnetRevert(t) => {
+                    self.client.tailnet_revert(&t);
+                }
+                Action::TailnetForgetSsh(t) => {
+                    self.client.tailnet_forget_ssh(&t);
                 }
                 Action::AddTarget(name, transport) => self.client.add_target(&name, &transport),
                 Action::SetRecord(t, r) => {

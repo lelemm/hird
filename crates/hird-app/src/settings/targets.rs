@@ -25,6 +25,8 @@ use crate::app::{Action, Menu, HirdApp};
 use crate::theme::Palette;
 use crate::{ux, ux_dialog, ux_side};
 
+pub(crate) mod wizard;
+
 #[derive(Debug)]
 pub(super) struct PendingConfirmation {
     view: Confirmation,
@@ -34,7 +36,7 @@ pub(super) struct PendingConfirmation {
 
 /// Which inline flow: the SSH section's, or the Tailscale section's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FlowKind {
+pub(super) enum FlowKind {
     Ssh,
     Tailnet,
 }
@@ -69,12 +71,20 @@ pub(super) fn show(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
         distro: &app.ui.set.wsl_distro,
         user: &app.ui.set.wsl_user,
     });
+    // Move to Tailscale: the wizard takes the page while it is open.
+    if app.client.state.tailnet.wizard.is_some() {
+        wizard::show(ui, app, actions);
+        confirmation(ui, app, actions);
+        return;
+    }
     let mut view = model::targets_page(&app.client.state, app.host_windows, distro, flow_view(app));
     view.tailnet_flow = tailnet_flow_view(app);
     let p = app.p;
     ui.spacing_mut().item_spacing = vec2(space::S, 0.0);
     heading(ui, &p, &view.title, text::TITLE, "settings.title");
     ui.add_space(space::SECTION_GAP);
+    wizard::card(ui, app);
+    ui.spacing_mut().item_spacing = vec2(space::S, 0.0);
     let last = view.sections.len().saturating_sub(1);
     for (index, section) in view.sections.iter().enumerate() {
         section_header(ui, app, section);
@@ -493,6 +503,11 @@ fn target_action(
             app.ui.set.target_defaults = hird_core::target_defaults::Plate::open(&app.client.state, target);
         }
         ActionId::Retry => actions.push(Action::Retry(target.clone())),
+        // With the wizard, Use Tailscale… opens it with this one target ticked.
+        ActionId::UseTailscale => {
+            app.client.tailnet_wizard_open(Some([target.clone()].into()));
+            ui.ctx().request_repaint();
+        }
         ActionId::UpdateDaemon => actions.push(Action::UpdateDaemon(target.clone())),
         ActionId::ProjectsFolder => {
             let current = app.client.state.projects_folders.get(target).cloned().flatten().unwrap_or_default();
@@ -888,6 +903,9 @@ fn open_header_action(ui: &Ui, app: &mut HirdApp, action: ActionId, opener: Id) 
     if action == ActionId::OpenDistro {
         app.ui.set.wsl_add_open = true;
         ui.ctx().request_repaint();
+    } else if action == ActionId::MoveToTailscale {
+        app.client.tailnet_wizard_open(None);
+        ui.ctx().request_repaint();
     } else if action == ActionId::AddMachine {
         open_add_machine(app);
         ui.data_mut(|data| data.remove::<Step>(FlowKind::Tailnet.step_key()));
@@ -1104,7 +1122,7 @@ fn reveal_flow(ui: &Ui, rect: Rect) {
     }
 }
 
-fn inline_flow(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>, flow: &Flow, kind: FlowKind) {
+pub(super) fn inline_flow(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>, flow: &Flow, kind: FlowKind) {
     let p = app.p;
     let id = format!("{}.{}", kind.prefix(), flow.step.as_str());
     let step_key = kind.step_key();
@@ -1764,6 +1782,10 @@ fn confirmed_target_action(name: &str, target: Option<&TargetId>) -> Option<Acti
         Some(Action::TailnetRemove(target))
     } else if name == ActionId::SwitchTailnet.as_str() {
         Some(Action::TailnetSwitch(target))
+    } else if name == ActionId::RevertTailnet.as_str() {
+        Some(Action::TailnetRevert(target))
+    } else if name == ActionId::ForgetSshConfirmed.as_str() {
+        Some(Action::TailnetForgetSsh(target))
     } else {
         None
     }
@@ -2361,6 +2383,67 @@ mod tests {
         let add = keys.app.client.state.tailnet.add.as_ref().unwrap();
         assert_eq!((add.name.as_str(), add.user.as_deref()), ("spare", Some("dev")));
         assert_ne!(add.phase, hird_core::tailnet_targets::AddPhase::Form, "the host key was asked for");
+    }
+
+    /// Move to Tailscale on the desktop: the SSH header button and the row's Use Tailscale… open
+    /// the wizard (the row's with that target alone), Next and Move go through the client, and
+    /// Back to SSH on a moved row asks first.
+    #[test]
+    fn move_to_tailscale_opens_from_the_header_and_the_row_and_moves_through_the_review() {
+        use hird_core::tailnet_wizard::{Page, Start};
+        let mut keys = Keyboard::new(SshScript::Happy);
+        let mut entries: Vec<_> = keys.app.client.state.targets.iter().map(|t| t.entry.clone()).collect();
+        for id in ["box", "other"] {
+            entries.push(serde_json::from_value(serde_json::json!({
+                "id": id, "name": id, "transport": { "kind": "ssh", "host": format!("{id}.example.com") }, "enabled": true,
+                "state": { "status": "connected", "daemon": { "build": "b", "older": false, "canUpdate": false, "schemaHashMatches": true, "tailnetEnroll": true } }
+            })).unwrap());
+        }
+        keys.app.client.state.set_targets(entries);
+        keys.app.client.state.hub.tailnet_targets = true;
+        keys.app.client.state.hub.tailnet_migrate = true;
+        keys.app.client.state.tailnet.machines = Some(Ok(hub_on_tailnet()));
+        let plan = || Some(Ok(serde_json::from_value(serde_json::json!({ "login": "me@", "machines": [
+            { "key": "node:b", "name": "box", "rows": [{ "id": "box", "name": "box", "kind": "host", "state": "ready" }] },
+            { "key": "node:o", "name": "other", "rows": [{ "id": "other", "name": "other", "kind": "host", "state": "ready" }] }
+        ] })).unwrap()));
+        keys.frame(Vec::new());
+        keys.activate("settings.section.ssh.action.moveToTailscale");
+        assert!(keys.app.client.state.tailnet.wizard.is_some());
+        keys.app.client.state.tailnet.plan.asking = false;
+        keys.app.client.state.tailnet.plan.result = plan();
+        keys.frame(Vec::new());
+        keys.activate("settings.tailnetWizard.row.other.tick");
+        let w = keys.app.client.state.tailnet.wizard.as_ref().unwrap();
+        assert_eq!(w.chosen(keys.app.client.state.tailnet.plan.ok().unwrap()), [TargetId::new("box")]);
+        keys.activate("settings.tailnetWizard.action.next");
+        assert_eq!(keys.app.client.state.tailnet.wizard.as_ref().unwrap().page, Page::Review);
+        keys.activate("settings.tailnetWizard.action.move");
+        // Sent (the demo hub answers at once: refused, or the run).
+        let w = keys.app.client.state.tailnet.wizard.as_ref().unwrap();
+        assert!(w.start.is_some() || w.page == Page::Run, "{:?}", w.start);
+        assert!(!matches!(w.start, Some(Start::Failed { uncertain: true, .. })));
+        keys.app.client.state.tailnet.wizard = None;
+        keys.frame(Vec::new());
+
+        // The row's Use Tailscale… opens the wizard with that target alone.
+        keys.activate("settings.row.ssh:other.action.useTailscale");
+        keys.app.client.state.tailnet.plan.asking = false;
+        keys.app.client.state.tailnet.plan.result = plan();
+        let w = keys.app.client.state.tailnet.wizard.as_ref().unwrap();
+        assert_eq!(w.chosen(keys.app.client.state.tailnet.plan.ok().unwrap()), [TargetId::new("other")]);
+        assert!(keys.app.ui.set.target_confirmation.is_none(), "the wizard is the confirmation");
+        keys.activate("settings.tailnetWizard.action.cancel");
+        assert!(keys.app.client.state.tailnet.wizard.is_none());
+
+        // Back to SSH on a moved row asks, then reverts that target.
+        let target = TargetId::new("box");
+        let view = model::back_to_ssh_action("box").confirm.unwrap();
+        assert!(view.body.contains("HIRD stops serving this hub over Tailscale on box and reconnects over SSH."));
+        begin_confirmation(&mut keys.app, *view, Some(target.clone()));
+        keys.app.ui.applied.clear();
+        resolve_confirmation(&mut keys.app, ActionId::RevertTailnet.as_str());
+        assert!(keys.app.ui.applied.iter().any(|a| matches!(a, Action::TailnetRevert(t) if *t == target)));
     }
 
     #[test]

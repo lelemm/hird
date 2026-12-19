@@ -318,6 +318,18 @@ enum Call {
     TailnetReach,
     /// `hub/tailnet/add` with this operation id.
     TailnetAdd(OpId),
+    /// `hub/tailnet/revert` (**Back to SSH**) with this operation id.
+    TailnetRevert(OpId),
+    /// `hub/tailnet/forgetSsh` for this target.
+    TailnetForgetSsh(TargetId),
+    /// `hub/tailnet/plan` (the read-only check of **Move to Tailscale**).
+    TailnetPlan,
+    /// `hub/tailnet/migrate` with this operation id.
+    TailnetMigrate(OpId),
+    /// `…/continue`, `…/stop` or `hub/tailnet/migration/close` of a run.
+    TailnetRun(crate::tailnet_wizard::RunCallKind),
+    /// `hub/tailnet/migration/get`.
+    TailnetMigrationGet,
     /// `hub/wsl/distros`.
     WslDistros,
     /// `forge/prs` for a thread's row (D119).
@@ -372,6 +384,7 @@ mod desktops;
 pub use schedules::ScheduleAction;
 mod ssh;
 mod tailnet;
+mod tailnet_wizard;
 mod target_browser;
 mod uploads;
 mod wsl;
@@ -1862,6 +1875,7 @@ impl Client {
                 self.state.hub.finish_notice = hello.finish_notice == Some(true);
                 self.state.hub.tailnet_machines = hello.tailnet_machines == Some(true);
                 self.state.hub.tailnet_targets = hello.tailnet_targets == Some(true);
+                self.state.hub.tailnet_migrate = hello.tailnet_migrate == Some(true);
                 self.state.hub.message_source = hello.message_source == Some(true);
                 // Only an unsettled result is reopened on attach. A settled one was shown to the
                 // window that ran it; reopening it on every attach showed it forever (owner, 2026-12-05).
@@ -1922,6 +1936,7 @@ impl Client {
                 self.load_rate_limits();
                 self.load_ssh_records();
                 self.load_tailnet_machines();
+                self.load_tailnet_run();
                 let ids: Vec<(TargetId, bool)> =
                     hello.targets.iter().map(|t| (t.id.clone(), t.state.status == attach::ConnectionStatus::Connected)).collect();
                 self.state.set_targets(hello.targets);
@@ -2305,8 +2320,11 @@ impl Client {
             Call::Ssh(id) => self.ssh_replies.push((id, Ok(result))),
             Call::SshRecords => self.on_ssh_records(&result),
             Call::WslDistros => self.on_wsl_distros(result),
-            c @ (Call::TailnetMachines | Call::TailnetSwitch(_) | Call::TailnetRemove(_) | Call::TailnetReach | Call::TailnetAdd(_)) => {
+            c @ (Call::TailnetMachines | Call::TailnetSwitch(_) | Call::TailnetRemove(_) | Call::TailnetReach | Call::TailnetAdd(_) | Call::TailnetRevert(_)) => {
                 self.on_tailnet_result(c, result);
+            }
+            c @ (Call::TailnetForgetSsh(_) | Call::TailnetPlan | Call::TailnetMigrate(_) | Call::TailnetRun(_) | Call::TailnetMigrationGet) => {
+                self.on_wizard_result(c, result);
             }
             Call::Inboxes => self.on_inboxes(result),
             c @ (Call::DashboardWatch(_) | Call::DashboardActivity(_) | Call::DashboardIgnore) => self.on_dashboard_result(c, result),
@@ -3252,8 +3270,11 @@ impl Client {
             Call::Troubleshoot(id) => self.troubleshoot_reply = Some((id, Err(error.message.clone()))),
             Call::Ssh(id) => self.ssh_replies.push((id, Err(error.clone()))),
             Call::WslDistros => self.on_wsl_distros_error(error),
-            c @ (Call::TailnetMachines | Call::TailnetSwitch(_) | Call::TailnetRemove(_) | Call::TailnetReach | Call::TailnetAdd(_)) => {
+            c @ (Call::TailnetMachines | Call::TailnetSwitch(_) | Call::TailnetRemove(_) | Call::TailnetReach | Call::TailnetAdd(_) | Call::TailnetRevert(_)) => {
                 self.on_tailnet_error(c, error);
+            }
+            c @ (Call::TailnetForgetSsh(_) | Call::TailnetPlan | Call::TailnetMigrate(_) | Call::TailnetRun(_) | Call::TailnetMigrationGet) => {
+                self.on_wizard_error(c, error);
             }
             Call::Inboxes | Call::InboxCheck(_) => {}
             c @ (Call::DashboardWatch(_) | Call::DashboardActivity(_) | Call::DashboardIgnore) => self.on_dashboard_error(c, error),
@@ -3331,6 +3352,7 @@ impl Client {
             attach::names::UPDATE_PROGRESS => self.on_host_update_progress(params),
             attach::names::TRANSFER_PROGRESS => self.on_transfer_progress(params),
             attach::names::TAILNET_PROGRESS => self.on_tailnet_progress(params),
+            attach::names::TAILNET_MIGRATION => self.on_tailnet_migration(&params),
             attach::names::MOVED => self.record_hub_move(params),
             attach::names::BROWSER_HOST_CHANGED => {
                 if let Ok(state) = serde_json::from_value::<attach::BrowserHostState>(params) {

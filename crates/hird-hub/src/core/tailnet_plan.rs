@@ -122,6 +122,7 @@ impl Row {
                 through: None,
                 user,
                 running_turns: 0,
+                serves_hub: false,
             },
         }
     }
@@ -246,6 +247,7 @@ fn host_checks(row: &mut Row, name: &str, p: &TailnetProbeResult, own: &OwnNodes
         TailnetProbePortState::Windows => row.needs(fix_act("Port 47381 is in use by Windows on this PC.", HubTailnetPlanAction::CheckAgain)),
         _ => {}
     }
+    row.row.serves_hub = p.hubs.iter().any(|h| h.node == hub.node);
     for other in p.hubs.iter().filter(|h| h.node != hub.node) {
         row.row.warnings.push(format!("{name} also serves the hub on {}. Both will be able to reach it.", other.name));
     }
@@ -1003,6 +1005,8 @@ mod tests {
         );
         assert_eq!(row(&m, "mac").warnings, vec!["Not checked on macOS yet.".to_owned()]);
         assert_eq!(row(&m, "mac").state, HubTailnetPlanState::Ready);
+        assert!(r.serves_hub, "its hubs.json lists this hub: a lost answer can be told apart");
+        assert!(!row(&m, "mac").serves_hub);
     }
 
     #[test]

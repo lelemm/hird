@@ -203,6 +203,33 @@ line unless a heading above it already does. The new-thread sentence reads "Crea
 ‹worktree›"; its machine selector opens as a sheet listing the machines the project is on, a
 disconnected one disabled with its reason.
 
+## Move to Tailscale: the phone follows a run (owner, 2026-12-18)
+
+**Move to Tailscale** ([design](design/ssh-to-tailnet-wizard.md#android-follows-the-run-starts-nothing-owner-2026-12-18))
+starts and is driven on the desktop. The phone starts nothing: Settings → Targets has no **Move
+to Tailscale…**, no readiness card, and no **Use Tailscale…** on SSH rows when the hub has
+`tailnetMigrate` (an older hub keeps its single **Use Tailscale…**). Under the SSH section it
+says *Move SSH targets to Tailscale from HIRD on your computer.* when the hub has
+`tailnetMigrate` and an SSH target. **Back to SSH** and **Forget SSH route** on moved rows are
+desktop only too.
+
+While the hub has a run (under way, paused, finished or interrupted, until it is closed on the
+desktop), a card at the top of Settings → Targets reads it from the hub
+(`hub/tailnet/migration/get` on attach, then the `hub/tailnet/migration` notifications):
+*Moving to Tailscale · ‹done› of ‹n›* with the target under way and its step, *Moving to
+Tailscale is waiting for an answer on your computer.* while paused, or the end (*Move to
+Tailscale finished: 2 moved, 1 stayed on SSH.*, or *The move to Tailscale stopped when the hub
+restarted. …*). **Open** shows one read-only page: every target's state and reason as on the
+desktop's Move and Done pages, with no button but **Back**, and *Open HIRD on your computer to
+change anything here.* (*… to go back to SSH or move the rest.* once it ended). Both are drawn
+by the generic Settings renderer from the view controller's sections.
+
+When a run ends while the app is attached and in the background (or another hub is on screen),
+it posts one notification on its own channel (*Move to Tailscale*): the title *Move to
+Tailscale finished* (or *stopped* when the hub restarted) and the counts, *2 moved, 1 stayed on
+SSH.* A tap opens the
+app. The shell frame carries the run as `tailnetMove { key, over, title?, text? }` for this.
+
 ## Project icons in the thread list
 
 **Confirmed (owner, 2026-12-03), P476.** Android shows project icons in its thread list

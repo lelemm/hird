@@ -14,7 +14,12 @@
   plan rows (item 10). **Built (part 2c):** Windows behind a distro's node (item 9b): the
   distro listener's `{"target":"windows"}` through interop, the transport's `windows: {}`, the
   feature `tailnetWindowsBridge`, the probe's `wsl.windowsHird`, and the move's reroute of such
-  a row once its distro serves this hub. Not built yet: **Change node…**, and every window and phone page. Known limit of the plan: a PC side that
+  a row once its distro serves this hub. **Built (part 2d):** the window and phone pages (items
+  11 to 13, and the card's dismissal of 14): the model in `crates/hird-core/src/tailnet_wizard.rs`
+  and its client, the egui wizard and card, **Back to SSH** and **Forget SSH route** on moved
+  rows, and the phone's read-only run card, page and end-of-run notification
+  ([07](../07-ui.md), [14](../14-android.md)). **Check again** runs the whole read-only check
+  again (the hub has no per-target probe). Not built yet: **Change node…**. Known limit of the plan: a PC side that
   already serves this hub is recognised by its node (a distro's probe) or by its Tailscale
   HostName being the PC's name; one renamed on Tailscale is not, since the hub records no PC on
   a tailnet target. Builds on
@@ -847,3 +852,31 @@ changes them.
    key stays, as the switch kept it).
 6. **The hold** applies to requests routed to the target (`hub/request`) that change state; reads
    still fail at once as *not connected*, as during any reconnect.
+
+## Choices made while building the pages (part 2d) — *Proposed*
+
+1. **The wizard takes the Targets page** while it is open (no separate window or dialog), with
+   the steps in words. Closing it never stops a run.
+2. **Check again re-runs the whole read-only check.** `hub/tailnet/plan` has no single-target
+   form; the user's ticks stay, and the list stays on screen until the new answer arrives.
+3. **Which *Needs a fix* rows can be moved anyway:** those whose every fix is a command the user
+   runs (linger off, Tailscale not running or not signed in), after *Move ‹name› anyway?*. A row
+   that needs **Update now**, a connection or the hub to see it on the tailnet cannot.
+4. **Use Tailscale… with `only`:** opened from a row, only that target is ticked, even a PC's
+   distros (they can be ticked by hand). **Move the rest** ticks only the targets the run did not
+   start.
+5. **Not now** stores the SSH targets of that moment (`ui_state` `tailnetCardDismissed`); the card
+   comes back when an SSH target that is not in the list is added. A run's card (under way,
+   finished, interrupted) is always shown, whatever **Not now** said.
+6. **The phone's notification** is posted for a run that ends while the app is attached; a run
+   that had already ended when the app attached posts nothing. (A move takes seconds, so it
+   often starts and ends while the phone is in the background.)
+
+**Found while testing part 2d (not fixed here).** A dev hub whose local target runs `hirdd` with
+its own `HIRD_HOME` but the real `HOME` discovers the same harness sessions as the live hub
+(`~/.claude`, and likely Codex and Agy) and resumes them when a mesh message or its resource
+coordinator addresses them. That gave two writers on one conversation (invariant 9). In the test,
+the dev hub's coordinator introduced itself into live sessions and resumed them for one turn each.
+A dev or test hub on a machine that also runs a live hub needs `HOME` (or the harnesses' config
+dirs) under its own temporary folder as well; the product should probably refuse to resume a
+session another hub already holds.
