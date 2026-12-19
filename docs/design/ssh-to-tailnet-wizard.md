@@ -126,7 +126,7 @@ probed, by host name. A Windows PC shows its WSL distros under it.
 
 | Check | Where | Result if it fails | Fix shown |
 | --- | --- | --- | --- |
-| The hub knows its own node (`Self.ID`) | hub | whole wizard unavailable | *Tailscale is not running on the hub's computer, or not signed in.* with `tailscale up` |
+| The hub knows its own node (`Self.ID`) | hub | whole wizard unavailable | *Tailscale is not running on the hub's computer, or not signed in.* with `tailscale up`; when `tailscale status` only timed out, *Tailscale on the hub's computer did not answer in time. Check again in a moment.* |
 | The target is connected | hub | **Offline** | *Connect it first.* **Retry** on the row |
 | Its `hirdd` has `tailnetEnroll` (and `tailnetProbe`) | hub, from `initialize` features | **Needs a fix** | *Update HIRD on ‹name› first.* **Update now** inline (the existing `hub/targets/updateDaemon`, which asks only when turns would be interrupted) |
 | Tailscale installed on the machine | probe | **Needs a fix** | *Install Tailscale on ‹name› and sign in as ‹login›.* with the download link |

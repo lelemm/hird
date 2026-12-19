@@ -671,3 +671,39 @@ fn windows_stays_on_ssh_when_its_distros_move_fails() {
     assert!(win.family_calls().iter().all(|(m, _)| m != names::SSH_KEY_REMOVE && m != names::TAILNET_ENROLL));
     hub.shutdown();
 }
+
+/// Tailscale on the hub's computer that does not answer within the read's timeout.
+struct Slow;
+
+impl Tailnet for Slow {
+    fn this_node(&self) -> BoxFuture<'static, Result<ThisNode, String>> {
+        Box::pin(async { Err("unused".into()) })
+    }
+    fn login_of(&self, _peer: IpAddr) -> BoxFuture<'static, Result<String, String>> {
+        Box::pin(async { Err("unused".into()) })
+    }
+    fn hub_node(&self) -> BoxFuture<'static, Result<hird_protocol::TailnetHub, String>> {
+        Box::pin(async { Err(hird_hub::tailnet::SLOW.into()) })
+    }
+    fn own_nodes(&self) -> BoxFuture<'static, Result<OwnNodes, String>> {
+        Box::pin(async { Err(hird_hub::tailnet::SLOW.into()) })
+    }
+}
+
+#[test]
+fn a_slow_tailscale_on_the_hub_leaves_the_targets_on_ssh_and_says_it_was_slow() {
+    let rig = Rig::new(&[ALPHA]);
+    rig.seed(&[], None);
+    let mut config = rig.home.config();
+    config.tailnet = Arc::new(Slow);
+    let hub = rig.home.start_with(config);
+    let c = hub.client();
+    connect_all(&c, &["alpha"]);
+    c.call(attach::names::TAILNET_MIGRATE, json!({ "opId": "mv9", "targets": [id("alpha")] })).unwrap();
+    let done = wait_run(&c, "the end", |r| r.state == HubTailnetRunState::Finished);
+    let t = &done.targets[0];
+    assert_eq!(t.state, HubTailnetMoveState::Stayed);
+    assert_eq!(t.text, "Tailscale on the hub's computer did not answer in time. Check again in a moment. Nothing was changed.");
+    assert!(rig.enrolls("alpha").is_empty());
+    hub.shutdown();
+}

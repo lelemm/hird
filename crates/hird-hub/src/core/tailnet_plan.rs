@@ -600,6 +600,24 @@ pub(crate) fn decide(targets: &[PlanTarget], own: &OwnNodes, hub: &TailnetHub, e
     out
 }
 
+/// What Tailscale on the hub's computer said: its node, and its login's machines.
+pub(crate) type HubTailscale = (Result<TailnetHub, String>, Result<OwnNodes, String>);
+
+/// Why Tailscale on the hub's computer could not say who it is, with the fix: slow (the read
+/// timed out, or the wait for it ended first: check again) is not the same as not running or
+/// not signed in (`tailscale up`).
+pub(crate) fn hub_tailscale_problem(tailnet: Option<&HubTailscale>) -> HubTailnetPlanFix {
+    let slow = match tailnet {
+        None => true,
+        Some((hub, own)) => [hub.as_ref().err(), own.as_ref().err()].into_iter().flatten().any(|e| e == crate::tailnet::SLOW),
+    };
+    if slow {
+        fix_act("Tailscale on the hub's computer did not answer in time. Check again in a moment.", HubTailnetPlanAction::CheckAgain)
+    } else {
+        fix_cmd("Tailscale is not running on the hub's computer, or not signed in.", "tailscale up")
+    }
+}
+
 // ── the core's side ─────────────────────────────────────────────────────────────────────────
 
 /// A plan waiting for its answers.
@@ -704,12 +722,7 @@ impl Core {
             let why = format!("{} did not answer the check in time.", self.target_name(&t));
             run.answers.insert(t, Err(why));
         }
-        let unavailable = || HubTailnetPlanFix {
-            text: "Tailscale is not running on the hub's computer, or not signed in.".into(),
-            command: Some("tailscale up".into()),
-            link: None,
-            action: None,
-        };
+        let unavailable = hub_tailscale_problem(run.tailnet.as_ref());
         let result = match run.tailnet {
             Some((Ok(hub), Ok(own))) => {
                 let targets = self.tailnet_plan_targets(&mut run.answers);
@@ -728,13 +741,8 @@ impl Core {
                 }
                 HubTailnetPlanResult { hub: Some(hub), login: Some(own.login), unavailable: None, machines }
             }
-            Some((hub, _)) => HubTailnetPlanResult { hub: hub.ok(), login: None, unavailable: Some(unavailable()), machines: Vec::new() },
-            None => HubTailnetPlanResult {
-                hub: None,
-                login: None,
-                unavailable: Some(HubTailnetPlanFix { text: "Tailscale on the hub's computer did not answer in time.".into(), ..unavailable() }),
-                machines: Vec::new(),
-            },
+            Some((hub, _)) => HubTailnetPlanResult { hub: hub.ok(), login: None, unavailable: Some(unavailable), machines: Vec::new() },
+            None => HubTailnetPlanResult { hub: None, login: None, unavailable: Some(unavailable), machines: Vec::new() },
         };
         self.reply(run.client, run.id, Ok(to_value(&result)));
     }

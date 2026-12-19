@@ -33,6 +33,10 @@ pub const TAILSCALE_ATTACH_PORT: u16 = 47_380;
 
 /// How long one `tailscale` command may take.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What a read of Tailscale says when the `tailscale` command did not answer within its
+/// timeout: Tailscale may well be running, only slow.
+pub const SLOW: &str = "Tailscale did not answer in time.";
 /// The first wait before trying again an address the hub could not bind, or a Tailscale that
 /// was not available; each failed try doubles it, up to [`RETRY_MAX`].
 const RETRY_FIRST: Duration = Duration::from_secs(1);
@@ -426,7 +430,7 @@ impl TailscaleCli {
                     command.creation_flags(CREATE_NO_WINDOW);
                 }
                 let output = match tokio::time::timeout(COMMAND_TIMEOUT, command.output()).await {
-                    Err(_) => return Err("Tailscale did not answer in time.".to_owned()),
+                    Err(_) => return Err(SLOW.to_owned()),
                     Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => continue,
                     Ok(Err(e)) => return Err(format!("Cannot run Tailscale: {e}.")),
                     Ok(Ok(output)) => output,
