@@ -634,7 +634,8 @@ test("findWindowsHird: Windows Setup's record of the installed HIRD, read in UTF
 
   // A timeout of the interop call is said as such.
   const slow = await findWindowsHird(fakeDeps({ reg: { code: null, stdout: "", stderr: "", failure: "timeout" } }));
-  assert.ok("error" in slow && /cannot ask Windows/.test(slow.message), JSON.stringify(slow));
+  assert.ok("error" in slow && /cannot ask Windows/.test(slow.message) && !slow.notInstalled, JSON.stringify(slow));
+  for (const r of [none, gone]) assert.ok("error" in r && r.notInstalled === true, "a genuine not-installed is marked");
 });
 
 test("a found Windows HIRD is remembered while its file exists; a refusal is not", async () => {

@@ -651,3 +651,23 @@ fn a_distro_that_cannot_find_hird_on_windows_says_install_it() {
     assert!(w["fixes"].as_array().unwrap().iter().any(|f| f["text"] == "Install HIRD on Windows on PC."), "{w}");
     hub.shutdown();
 }
+
+#[test]
+fn windows_stays_on_ssh_when_its_distros_move_fails() {
+    let (mut rig, win) = windows_behind_rig(true, true);
+    rig.daemon("PC").set_family_answer(names::TAILNET_ENROLL, Err(ErrorObject::new(ErrorCode::InternalError, "systemctl --user failed")));
+    let hub = rig.start();
+    let c = hub.client();
+    connect_all(&c, &["PC", "win"]);
+    c.call(attach::names::TAILNET_MIGRATE, json!({ "opId": "mvz", "targets": [id("win"), id("PC")] })).unwrap();
+    let done = wait_run(&c, "the move", |r| r.state == HubTailnetRunState::Finished);
+    assert_eq!(state_of(&done, "PC"), HubTailnetMoveState::Stayed, "{done:#?}");
+    let w = done.targets.iter().find(|t| t.name == "win").unwrap();
+    assert_eq!(w.state, HubTailnetMoveState::Stayed, "{w:?}");
+    assert_eq!(w.text, "Ubuntu does not use Tailscale in this hub, so win stays on SSH. Nothing was changed.");
+    assert!(matches!(transport(&c, "PC"), TargetTransport::Ssh(_)));
+    assert!(matches!(transport(&c, "win"), TargetTransport::Ssh(_)));
+    assert!(!rig.headers.lock().unwrap().iter().any(|h| h == "windows"), "Windows was never dialled");
+    assert!(win.family_calls().iter().all(|(m, _)| m != names::SSH_KEY_REMOVE && m != names::TAILNET_ENROLL));
+    hub.shutdown();
+}

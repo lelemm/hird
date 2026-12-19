@@ -52,7 +52,11 @@ export type ErrorCode = "notOwner" | "notSetUp" | "noSecret" | "badProof" | "bad
 export type TargetSpec = "host" | "windows" | { wsl: { distro: string; user: string | null } };
 
 /** The PC's Windows HIRD as a distro reaches it through interop, or why it cannot. */
-export type WindowsHird = { exe: string } | { error: ErrorCode; message: string };
+export type WindowsHird = { exe: string } | {
+  error: ErrorCode; message: string;
+  /** Windows answered and HIRD is not installed there (not a timeout or a failed call). */
+  notInstalled?: boolean;
+};
 export interface Header {
   target: TargetSpec;
   env: Array<[string, string]>;
@@ -828,14 +832,14 @@ export async function findWindowsHird(deps: WindowsHirdDeps): Promise<WindowsHir
   if (res.failure === "ENOENT") res = await deps.run("cmd.exe", args, INTEROP_MS, here ? sys32 : undefined);
   if (res.code !== 0) {
     if (res.failure && res.failure !== "ENOENT") return { error: "unavailable", message: `cannot ask Windows where HIRD is installed: ${res.failure}` };
-    return { error: "unavailable", message: NO_WINDOWS_HIRD };
+    return { error: "unavailable", message: NO_WINDOWS_HIRD, notInstalled: true };
   }
   const dir = parseInstallLocation(res.stdout);
-  if (!dir) return { error: "unavailable", message: NO_WINDOWS_HIRD };
+  if (!dir) return { error: "unavailable", message: NO_WINDOWS_HIRD, notInstalled: true };
   const winExe = `${dir.replace(/[\\/]+$/, "")}\\hird.exe`;
   const exeConv = await deps.run("wslpath", ["-u", winExe], WSLPATH_MS);
   const exe = exeConv.code === 0 && exeConv.stdout.trim() ? exeConv.stdout.trim() : windowsToWslPath(winExe);
-  if (!exe || !deps.isFile(exe)) return { error: "unavailable", message: NO_WINDOWS_HIRD };
+  if (!exe || !deps.isFile(exe)) return { error: "unavailable", message: NO_WINDOWS_HIRD, notInstalled: true };
   return { exe };
 }
 

@@ -170,7 +170,8 @@ async function probeWsl(d: ProbeDeps): Promise<TailnetProbeWsl> {
     ...(pcName ? { pcName } : {}),
     interop: d.interop(),
     ...(atBoot !== undefined ? { tailscaledAtBoot: atBoot } : {}),
-    ...(win ? { windowsHird: "exe" in win } : {}),
+    // Found, or genuinely not installed; a timeout or a failed call says nothing.
+    ...(win && "exe" in win ? { windowsHird: true } : win?.notInstalled ? { windowsHird: false } : {}),
   };
 }
 
