@@ -312,5 +312,5 @@ fn the_phone_page_is_read_only_and_its_notice_comes_once_at_the_end() {
     ]));
     assert_eq!(phone_view(&done).notes, [PHONE_CHANGE]);
     let (key, title, text) = end_notice(&done).unwrap();
-    assert_eq!((key.as_str(), title.as_str(), text.as_str()), ("op-9", "Move to Tailscale finished", "Move to Tailscale finished: 2 moved, 1 stayed on SSH."));
+    assert_eq!((key.as_str(), title.as_str(), text.as_str()), ("op-9", "Move to Tailscale finished", "2 moved, 1 stayed on SSH."));
 }

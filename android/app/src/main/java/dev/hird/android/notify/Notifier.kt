@@ -53,8 +53,8 @@ import kotlinx.serialization.json.JsonObject
  *   background; it is never withdrawn by the frames, only by the user or by the next one of
  *   the same thread.
  *
- * - one notification when a **Move to Tailscale** run the app followed ends while the app is in
- *   the background (`shell.tailnetMove`; the phone only follows a run, owner 2026-12-18): the
+ * - one notification when a **Move to Tailscale** run ends while the app is attached and in
+ *   the background (not for a run that had ended before it attached) (`shell.tailnetMove`; the phone only follows a run, owner 2026-12-18): the
  *   counts, e.g. "Move to Tailscale finished: 2 moved, 1 stayed on SSH." A tap opens the app.
  *
  * Allow once / Deny on a notification needs the request's id and decisions for threads that are
@@ -86,8 +86,10 @@ object Notifier {
         var lastHubRequests: Pair<JsonObject, String?>? = null
         /** The finished notices already shown, by key; null until the first frame. */
         var finishedSeen: HashSet<String>? = null
-        /** The Move to Tailscale run seen under way, until its end is posted. */
-        var tailnetRunning: String? = null
+        /** Move to Tailscale runs whose end is posted, or that had ended when the app attached. */
+        val tailnetDone = HashSet<String>()
+        /** The first shell frame was seen: runs over before it are old news. */
+        var tailnetBaseline = false
     }
 
     private data class OngoingKey(
@@ -140,9 +142,8 @@ object Notifier {
             }
         }
         s.launch {
-            snapshotFlow { store.view("shell")?.get("tailnetMove") }.distinctUntilChanged().collect { run ->
-                tailnetMove(context, feed, run as? JsonObject)
-            }
+            snapshotFlow { store.view("shell")?.let { it["tailnetMove"] as? JsonObject ?: JsonObject(emptyMap()) } }
+                .distinctUntilChanged().collect { run -> if (run != null) tailnetMove(context, feed, run) }
         }
         s.launch {
             snapshotFlow { store.view("shell")?.get("incomingAgentCall") }.distinctUntilChanged().collect { call ->
@@ -373,13 +374,19 @@ object Notifier {
         seen.retainAll(items.map { it["key"].str }.toSet())
     }
 
-    /** Move to Tailscale: one notification when a run seen under way ends, in the background. */
-    private fun tailnetMove(context: Context, feed: Feed, run: JsonObject?) {
-        val key = run?.get("key").str
-        if (run == null || key.isEmpty()) { feed.tailnetRunning = null; return }
-        if (!run["over"].flag(false)) { feed.tailnetRunning = key; return }
-        if (feed.tailnetRunning != key) return
-        feed.tailnetRunning = null
+    /**
+     * Move to Tailscale: one notification when a run ends while the app is attached and not on
+     * this hub's screen. A run that had already ended when the app attached posts nothing.
+     */
+    private fun tailnetMove(context: Context, feed: Feed, run: JsonObject) {
+        val key = run["key"].str
+        val over = run["over"].flag(false)
+        if (!feed.tailnetBaseline) {
+            feed.tailnetBaseline = true
+            if (over && key.isNotEmpty()) feed.tailnetDone += key
+            return
+        }
+        if (key.isEmpty() || !over || !feed.tailnetDone.add(key)) return
         if (!allowed(context) || (foreground && HirdRuntime.selectedKey == feed.rt.key)) return
         val code = HubNotifyIds.request(feed.slot, "tailnetMove:$key")
         val b = Notification.Builder(context, CH_TAILNET)

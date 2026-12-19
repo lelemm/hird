@@ -185,9 +185,6 @@ pub(super) fn show(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
         let response = paragraph(ui, &p, summary, text::UI);
         ux_side::record_visible(ui, format!("{BASE}.summary"), Anchor { visual: response.rect, hit: None, text: Some(response.rect) });
     }
-    if view.busy {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-    }
     for note in &view.notes {
         caption_paragraph(ui, &p, note);
     }
@@ -200,10 +197,10 @@ pub(super) fn show(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
             }
         }
     });
+    // No timed repaint: hub answers and run notifications wake the window (invariant 7).
     for act in pressed {
         apply(ui, app, actions, act);
     }
-    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
 }
 
 /// One target: its tick (Choose), name and state, and the lines under it.

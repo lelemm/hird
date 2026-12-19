@@ -904,7 +904,7 @@ fn shell_view(app: &HirdApp, attention: &AttentionMap, palette_ctx: Option<&egui
         shell["finished"] = finished_view(&app.client.finished);
     }
     // Move to Tailscale's run (the phone follows it, owner 2026-12-18): one notification when a
-    // run the app saw under way ends.
+    // run ends while the app is attached (Notifier.kt).
     if let Some(run) = &state.tailnet.run {
         let over = hird_core::tailnet_wizard::end_notice(run);
         shell["tailnetMove"] = json!({

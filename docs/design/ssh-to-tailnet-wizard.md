@@ -868,5 +868,15 @@ changes them.
 5. **Not now** stores the SSH targets of that moment (`ui_state` `tailnetCardDismissed`); the card
    comes back when an SSH target that is not in the list is added. A run's card (under way,
    finished, interrupted) is always shown, whatever **Not now** said.
-6. **The phone's notification** is posted only for a run the app saw under way, so attaching to
-   a hub with an old finished run posts nothing.
+6. **The phone's notification** is posted for a run that ends while the app is attached; a run
+   that had already ended when the app attached posts nothing. (A move takes seconds, so it
+   often starts and ends while the phone is in the background.)
+
+**Found while testing part 2d (not fixed here).** A dev hub whose local target runs `hirdd` with
+its own `HIRD_HOME` but the real `HOME` discovers the same harness sessions as the live hub
+(`~/.claude`, and likely Codex and Agy) and resumes them when a mesh message or its resource
+coordinator addresses them. That gave two writers on one conversation (invariant 9). In the test,
+the dev hub's coordinator introduced itself into live sessions and resumed them for one turn each.
+A dev or test hub on a machine that also runs a live hub needs `HOME` (or the harnesses' config
+dirs) under its own temporary folder as well; the product should probably refuse to resume a
+session another hub already holds.

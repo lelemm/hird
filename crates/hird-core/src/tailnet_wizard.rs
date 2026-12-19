@@ -1001,7 +1001,7 @@ pub fn phone_view(run: &HubTailnetMigration) -> WizardView {
     v
 }
 
-/// The phone's one notification when a run ends: (key, title, text).
+/// The phone's one notification when a run ends: (key, title, the counts).
 pub fn end_notice(run: &HubTailnetMigration) -> Option<(String, String, String)> {
     if !over(run) {
         return None;
@@ -1010,7 +1010,7 @@ pub fn end_notice(run: &HubTailnetMigration) -> Option<(String, String, String)>
         HubTailnetRunState::Interrupted => "Move to Tailscale stopped",
         _ => "Move to Tailscale finished",
     };
-    Some((run.op_id.to_string(), title.into(), format!("{title}: {}", tally(run))))
+    Some((run.op_id.to_string(), title.into(), tally(run)))
 }
 
 #[cfg(test)]

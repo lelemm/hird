@@ -224,9 +224,10 @@ desktop's Move and Done pages, with no button but **Back**, and *Open HIRD on yo
 change anything here.* (*… to go back to SSH or move the rest.* once it ended). Both are drawn
 by the generic Settings renderer from the view controller's sections.
 
-When a run the app saw under way ends while the app is in the background (or another hub is on
-screen), it posts one notification on its own channel (*Move to Tailscale*): *Move to Tailscale
-finished: 2 moved, 1 stayed on SSH.* (or *stopped* when the hub restarted). A tap opens the
+When a run ends while the app is attached and in the background (or another hub is on screen),
+it posts one notification on its own channel (*Move to Tailscale*): the title *Move to
+Tailscale finished* (or *stopped* when the hub restarted) and the counts, *2 moved, 1 stayed on
+SSH.* A tap opens the
 app. The shell frame carries the run as `tailnetMove { key, over, title?, text? }` for this.
 
 ## Project icons in the thread list
