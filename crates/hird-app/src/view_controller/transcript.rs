@@ -370,6 +370,16 @@ fn card(app: &HirdApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
             }
             ("permission", requests::BROWSER_PERMISSION_TITLE.to_owned(), requests::browser_permission_text(b, &state.target_name(&key.target), pending))
         }
+        // An agent of another project asks to update this dashboard (docs/19-dashboards.md).
+        RequestBody::DashboardAccess(d) => {
+            if pending {
+                actions = vec![
+                    json!({ "id": "dashboard:allow", "label": "Allow", "enabled": true, "primary": true }),
+                    json!({ "id": "dashboard:deny", "label": "Deny", "enabled": true, "key": "Escape" }),
+                ];
+            }
+            ("permission", requests::DASHBOARD_ACCESS_TITLE.to_owned(), requests::dashboard_access_text(d, pending))
+        }
         RequestBody::Dialog(d) => {
             let draft = app.ui.dialog_drafts.get(&(key.target.clone(), key.thread.clone(), request.request_id.clone()));
             let mut frame = super::inbox::frame(d, &state.target_name(&key.target), draft, pending);
@@ -1486,6 +1496,11 @@ fn answer(r: &RequestItem, id: &str, p: &Value) -> Option<RequestResponse> {
             "browser:deny" => Some(RequestResponse::BrowserPermission(hird_protocol::BrowserPermissionAnswer { allow: false })),
             _ => None,
         },
+        RequestBody::DashboardAccess(_) => match id {
+            "dashboard:allow" => Some(RequestResponse::DashboardAccess(hird_protocol::DashboardAccessAnswer { allow: true })),
+            "dashboard:deny" => Some(RequestResponse::DashboardAccess(hird_protocol::DashboardAccessAnswer { allow: false })),
+            _ => None,
+        },
         RequestBody::MeshPermission(_) => {
             let decision = match id {
                 "permission:allow" => PermissionDecision::Allow,
@@ -1702,7 +1717,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             app.apply(vec![Action::OpenAt(copy.worker, Some(copy.item))]);
             return Ok(());
         }
-        if !matches!(act, "browser:allow" | "browser:deny" | "checkLatest" | "answerQuestions" | "dialogDismiss" | "dismissQuestion" | "cancelQuestionDismissal" | "confirmQuestionDismissal") && !act.starts_with("confirmQuestionDismissalAndStop:") && !act.starts_with("approval:") && !act.starts_with("permission:") && !act.starts_with("dialog:") && !act.starts_with("dialogFilePick:") && !act.starts_with("dialogFileRemove:") && !public_extension::is_action(act) {
+        if !matches!(act, "browser:allow" | "browser:deny" | "dashboard:allow" | "dashboard:deny" | "checkLatest" | "answerQuestions" | "dialogDismiss" | "dismissQuestion" | "cancelQuestionDismissal" | "confirmQuestionDismissal") && !act.starts_with("confirmQuestionDismissalAndStop:") && !act.starts_with("approval:") && !act.starts_with("permission:") && !act.starts_with("dialog:") && !act.starts_with("dialogFilePick:") && !act.starts_with("dialogFileRemove:") && !public_extension::is_action(act) {
             return unavailable(app);
         }
         (copy.worker, copy.item)

@@ -27,6 +27,8 @@ pub enum RequestKindWord {
     Dialog,
     /// A schedule an agent proposes (P627).
     Schedule,
+    /// An agent of another project asks to update a dashboard (docs/19-dashboards.md).
+    DashboardAccess,
     /// A kind this build does not know.
     Other,
 }
@@ -42,6 +44,7 @@ impl RequestKindWord {
             RequestBody::Form(_) => Self::Form,
             RequestBody::Dialog(_) => Self::Dialog,
             RequestBody::ScheduleProposal(_) => Self::Schedule,
+            RequestBody::DashboardAccess(_) => Self::DashboardAccess,
             RequestBody::Unknown(_) if crate::permission::parse(body).is_some() => Self::Permission,
             RequestBody::Unknown(_) => Self::Other,
         }
@@ -54,7 +57,7 @@ impl RequestKindWord {
     /// The user can keep writing and sending while it waits (P600): questions, forms, a
     /// browser permission (P680), and a schedule proposal (P627), which nothing waits on.
     pub fn leaves_composer_free(self) -> bool {
-        self.is_question_or_form() || matches!(self, Self::BrowserPermission | Self::Schedule)
+        self.is_question_or_form() || matches!(self, Self::BrowserPermission | Self::Schedule | Self::DashboardAccess)
     }
 
     /// "approval", "question", …
@@ -63,7 +66,7 @@ impl RequestKindWord {
             Self::Approval => "approval",
             Self::Question => "question",
             Self::Form => "form",
-            Self::Permission | Self::BrowserPermission => "permission",
+            Self::Permission | Self::BrowserPermission | Self::DashboardAccess => "permission",
             Self::Dialog => "dialog",
             Self::Schedule => "schedule proposal",
             Self::Other => "request",

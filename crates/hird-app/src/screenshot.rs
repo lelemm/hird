@@ -71,6 +71,10 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("tags-dialog-filter", "tags-dialog-filter"),
     ("tags-settings", "tags-settings"),
     ("browser-permission", "browser-permission"),
+    ("dashboard", "dashboard"),
+    ("dashboard-empty", "dashboard"),
+    ("dashboard-settled", "dashboard"),
+    ("dashboard-access", "dashboard"),
     ("clone-permission", "clone-permission"),
     ("clone-card", "clone-card"),
     ("clone-projects-folder", "clone-projects-folder"),
@@ -782,6 +786,10 @@ pub(crate) fn scene_size(id: &str) -> Option<[f32; 2]> {
 }
 
 fn waiting_for_diff(app: &HirdApp, id: &str) -> bool {
+    // A dashboard waits for its page to load and draw the fixture (docs/19).
+    if id.starts_with("dashboard") && id != "dashboard-access" && !crate::dashboard_ui::painted(app) {
+        return true;
+    }
     id.starts_with("pane-")
         && app.client.state.selected_thread()
             .and_then(|key| app.browsers.areas.get(key))
@@ -1233,6 +1241,32 @@ fn wake_fixture(app: &mut HirdApp, scene: &str) {
 }
 
 pub(crate) fn setup(app: &mut HirdApp, id: &str) {
+    if let Some(variant) = id.strip_prefix("dashboard") {
+        // docs/19: thread 03 as a dashboard thread showing the renderer's fixture.
+        setup(app, "03");
+        let key = app.client.state.selected_thread().expect("a thread").clone();
+        if let Some(rec) = app.client.state.threads.get_mut(&key) {
+            rec.summary.surface = Some(hird_protocol::ThreadSurface::Dashboard);
+        }
+        let mut view = hird_core::dashboards::DashboardView::loading(key.clone());
+        #[cfg(feature = "preview")]
+        {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+            let mut snapshot = crate::dashboard::fixture_snapshot(&key, now);
+            match variant {
+                "-empty" => { snapshot.spec = None; snapshot.values.clear(); }
+                "-settled" => snapshot.published = false,
+                _ => {}
+            }
+            view.apply_snapshot(snapshot);
+        }
+        app.client.state.dashboard = Some(view);
+        #[cfg(feature = "preview")]
+        { app.dashboards.page = None; }
+        app.dashboards.set_mode(&app.client.state, &key, crate::dashboard::Mode::Dashboard);
+        app.dashboards.panel = (variant == "-access").then_some(crate::dashboard::Panel::Access);
+        return;
+    }
     if matches!(id, "resources-card" | "resources-dock" | "resources-pill") {
         setup(app, match id { "resources-card" => "28", "resources-pill" => "27", _ => "48" });
         use hird_protocol::attach::{TargetTransport, WslTransport, WindowsInteropTransport};
@@ -1389,7 +1423,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
                 build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false,
                 file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: true,
                 target_browser: false, target_browser_suggest: false, worktree_base: true, schedules: false,
-                schedule_forge_events: false, remote_desktop: false, project_clone: true, projects_folder: true, tailnet_enroll: false,
+                schedule_forge_events: false, dashboards: false, remote_desktop: false, project_clone: true, projects_folder: true, tailnet_enroll: false,
                 terminal_unavailable_reason: None,
             });
             d.projects_folder = true;
@@ -1425,7 +1459,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
                 budget_time_limit: false,
                 project_clone: false, projects_folder: false,
                 worktrees: false, target_browser: false, target_browser_suggest: false,
-                worktree_base: false, schedules: false, schedule_forge_events: false,
+                worktree_base: false, schedules: false, schedule_forge_events: false, dashboards: false,
             remote_desktop: false, tailnet_enroll: false,
                 terminal_unavailable_reason: None,
             });
@@ -1843,7 +1877,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
             if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == local) {
                 let d = t.entry.state.daemon.get_or_insert_with(|| hird_protocol::attach::DaemonSummary {
                     build: "demo".into(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false,
-                    file_bytes: false, terminal: false, budget_time_limit: false, project_clone: false, projects_folder: false, worktrees: true, target_browser: false, target_browser_suggest: false, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, tailnet_enroll: false, terminal_unavailable_reason: None,
+                    file_bytes: false, terminal: false, budget_time_limit: false, project_clone: false, projects_folder: false, worktrees: true, target_browser: false, target_browser_suggest: false, worktree_base: true, schedules: false, schedule_forge_events: false, dashboards: false, remote_desktop: false, tailnet_enroll: false, terminal_unavailable_reason: None,
                 });
                 d.worktrees = true;
                 d.worktree_base = true;
@@ -3926,7 +3960,7 @@ pub(crate) fn pane(app: &mut HirdApp, scene: &str) {
             budget_time_limit: false,
             project_clone: false, projects_folder: false,
             worktrees: false, target_browser: false, target_browser_suggest: false,
-            worktree_base: false, schedules: false, schedule_forge_events: false,
+            worktree_base: false, schedules: false, schedule_forge_events: false, dashboards: false,
             remote_desktop: false, tailnet_enroll: false,
             terminal_unavailable_reason: None,
         });
@@ -4055,7 +4089,7 @@ pub(crate) fn terminal(app: &mut HirdApp, scene: &str) {
             budget_time_limit: false,
             project_clone: false, projects_folder: false,
             worktrees: false, target_browser: false, target_browser_suggest: false,
-            worktree_base: false, schedules: false, schedule_forge_events: false,
+            worktree_base: false, schedules: false, schedule_forge_events: false, dashboards: false,
             remote_desktop: false, tailnet_enroll: false,
             terminal_unavailable_reason: None,
         });

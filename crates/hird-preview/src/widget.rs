@@ -51,6 +51,8 @@ pub struct Preview {
     pub external_dialogs: bool,
     pub responses: std::collections::VecDeque<serde_json::Value>,
     pub external_links: Vec<String>,
+    /// What a dashboard page said (`openChat`, `copy`, `size`), oldest first.
+    pub dashboard_events: Vec<crate::wire::DashboardEvent>,
     pub host_exit: Option<String>,
 }
 impl Preview {
@@ -92,6 +94,7 @@ impl Preview {
             external_dialogs: false,
             responses: Default::default(),
             external_links: Vec::new(),
+            dashboard_events: Vec::new(),
             host_exit: None,
         }
     }
@@ -206,6 +209,10 @@ impl Preview {
                     }
                     Event::Closed => {
                         self.state.error.get_or_insert_with(|| "Tab closed".into());
+                    }
+                    Event::Dashboard(event) => {
+                        self.dashboard_events.push(event);
+                        ctx.request_repaint();
                     }
                     Event::Paint { .. } | Event::Call(_) => {}
                 },

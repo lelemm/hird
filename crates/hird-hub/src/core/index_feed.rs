@@ -157,6 +157,7 @@ pub(super) fn urgent(prev: Option<&ThreadSummary>, next: &ThreadSummary) -> bool
         unavailable,
         permission_mode,
         turn_active,
+        surface,
     } = prev;
     gist != &next.gist
         || schedule != &next.schedule
@@ -178,6 +179,7 @@ pub(super) fn urgent(prev: Option<&ThreadSummary>, next: &ThreadSummary) -> bool
         || origin_kind != &next.origin_kind
         || created_at != &next.created_at
         || archived != &next.archived
+        || surface != &next.surface
         || agents != &next.agents
         || hold != &next.hold
         || fast != &next.fast
@@ -196,6 +198,7 @@ impl Core {
         if !self.targets.contains_key(&target) {
             return;
         }
+        self.dashboards_thread_updated(&target, &thread);
         let key = (target.clone(), thread.id.clone());
         let now = Instant::now();
         let is_urgent = urgent(self.index_feed.sent.get(&key).map(|(s, _)| s), &thread);

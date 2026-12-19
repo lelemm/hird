@@ -64,6 +64,8 @@ mod planning;
 mod btw;
 mod file_pane_ui;
 mod cards;
+mod dashboard;
+mod dashboard_ui;
 mod commander;
 mod composer;
 mod dialog_ui;

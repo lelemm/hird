@@ -150,6 +150,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key
             ui.spacing_mut().item_spacing.y = 0.0;
             let model = app.client.state.next_model_info(key).map(|model| model.display_name.as_str());
             header_view(ui, app, &p, key, header, model, actions);
+            crate::dashboard_ui::switch_row(ui, app, key, actions);
         });
         // The scroll region starts right under the header's last line, across the region.
         ui.advance_cursor_after_rect(Rect::from_min_max(avail.min, pos2(avail.right(), lines.response.rect.bottom())));
@@ -346,6 +347,9 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut HirdApp, map: &Attention
                     ui.vertical_centered(|ui| ui.label(widgets::secondary(format!("Previewing {}", summary.title), &p)));
                 }
                 ui.push_id("docked-agent-preview", |ui| transcript(ui, app, map, preview, now, actions));
+            } else if app.dashboards.mode(&app.client.state, key) == crate::dashboard::Mode::Dashboard {
+                // A dashboard thread shows its dashboard here; the composer stays under it.
+                crate::dashboard_ui::area(ui, app, map, key, room, actions);
             } else {
                 transcript(ui, app, map, key, now, actions);
             }

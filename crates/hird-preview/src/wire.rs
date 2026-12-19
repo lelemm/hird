@@ -22,6 +22,13 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         html: Option<HtmlOptions>,
     },
+    /// A dashboard view (docs/19): the renderer's files, served only from
+    /// `hird-dashboard://app/` in an isolated context with no network.
+    OpenDashboard {
+        files: Vec<DashboardFile>,
+    },
+    /// A message for the renderer's `hirdDashboard.receive`, as JSON text.
+    DashboardPush(String),
     Close,
     Shutdown,
     OpenCall,
@@ -164,6 +171,7 @@ pub enum Event {
     },
     DevTools(serde_json::Value),
     Call(CallEvent),
+    Dashboard(DashboardEvent),
     Error(String),
     Closed,
 }
@@ -175,6 +183,93 @@ pub fn ctrl_click_event(isolated_html: bool, url: String) -> Option<Event> {
     }
     (url.starts_with("https://") || url.starts_with("http://"))
         .then_some(Event::ConfirmExternalLink(url))
+}
+
+/// One file of the bundled dashboard renderer. The window supplies them; the browser host
+/// serves nothing else.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DashboardFile {
+    pub name: String,
+    pub mime: String,
+    pub body: String,
+}
+
+/// The only three things a dashboard page can tell the window (docs/19).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum DashboardEvent {
+    OpenChat,
+    Copy(String),
+    Size(u32),
+}
+
+pub const DASHBOARD_SCHEME: &str = "hird-dashboard";
+pub const DASHBOARD_HOST: &str = "app";
+pub const DASHBOARD_ORIGIN: &str = "hird-dashboard://app/";
+pub const DASHBOARD_URL: &str = "hird-dashboard://app/index.html";
+/// The renderer's own script: page messages are accepted only from it.
+pub const DASHBOARD_SCRIPT: &str = "hird-dashboard://app/dashboard.js";
+pub const DASHBOARD_FILES: [&str; 3] = ["index.html", "dashboard.js", "dashboard.css"];
+const DASHBOARD_PREFIX: &str = "hird-dashboard:";
+const DASHBOARD_MAX_MESSAGE: usize = 300 * 1024;
+const DASHBOARD_MAX_COPY: usize = 256 * 1024;
+
+/// The renderer page's policy. Inline scripts stay allowed only because a `srcdoc` frame
+/// inherits its parent's policy and the `html` widget runs inline script there; the page
+/// itself never inserts agent text as markup.
+pub const DASHBOARD_CSP: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; \
+    style-src 'self' 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; \
+    media-src 'none'; object-src 'none'; worker-src 'none'; frame-src 'self' about: data:; \
+    base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/// The renderer file a dashboard URL names, if it names one.
+pub fn dashboard_file(url: &str) -> Option<&'static str> {
+    let path = url.strip_prefix(DASHBOARD_ORIGIN)?;
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    let path = if path.is_empty() { "index.html" } else { path };
+    DASHBOARD_FILES.into_iter().find(|file| *file == path)
+}
+
+/// What a dashboard browser may load: its own page in the main frame, `about:srcdoc` frames
+/// for the `html` widget, its own files and `data:` images. Nothing from the network or disk.
+pub fn dashboard_allows_request(url: &str, navigation: bool, main_frame: bool) -> bool {
+    if navigation {
+        return if main_frame {
+            dashboard_file(url) == Some("index.html")
+        } else {
+            url == "about:srcdoc" || url == "about:blank"
+        };
+    }
+    dashboard_file(url).is_some() || url.starts_with("data:")
+}
+
+/// A console line from the dashboard page, if it is one of the three page messages.
+/// The caller checks that it came from [`DASHBOARD_SCRIPT`] in the main frame.
+pub fn dashboard_message(line: &str) -> Option<DashboardEvent> {
+    let body = line.strip_prefix(DASHBOARD_PREFIX)?;
+    if body.len() > DASHBOARD_MAX_MESSAGE {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    match value.get("kind")?.as_str()? {
+        "openChat" => Some(DashboardEvent::OpenChat),
+        "copy" => {
+            let text = value.get("text")?.as_str()?;
+            (text.len() <= DASHBOARD_MAX_COPY).then(|| DashboardEvent::Copy(text.to_owned()))
+        }
+        "size" => {
+            let height = value.get("height").and_then(|h| h.as_u64()).unwrap_or(0);
+            Some(DashboardEvent::Size(height.min(1 << 20) as u32))
+        }
+        _ => None,
+    }
+}
+
+/// The script that hands `message` (JSON) to the page.
+pub fn dashboard_push_script(message: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(message).ok()?;
+    value.is_object().then(|| {
+        format!("window.hirdDashboard && window.hirdDashboard.receive({value})")
+    })
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -239,6 +334,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dashboard_serves_only_its_files_and_no_network() {
+        assert!(dashboard_allows_request(DASHBOARD_URL, true, true));
+        assert!(dashboard_allows_request("hird-dashboard://app/", true, true));
+        assert!(!dashboard_allows_request("hird-dashboard://app/dashboard.js", true, true));
+        assert!(dashboard_allows_request("about:srcdoc", true, false));
+        assert!(!dashboard_allows_request("about:srcdoc", true, true));
+        assert!(dashboard_allows_request(DASHBOARD_SCRIPT, false, true));
+        assert!(dashboard_allows_request("hird-dashboard://app/dashboard.css?x", false, true));
+        assert!(dashboard_allows_request("data:image/png;base64,AA", false, false));
+        for url in [
+            "https://example.org/", "http://127.0.0.1:8080/", "ws://localhost/", "file:///etc/passwd",
+            "hird-dashboard://app/../secret", "hird-dashboard://other/index.html",
+            "hird-dashboard://app/test/fixture.html", "chrome://settings", "blob:null/1",
+        ] {
+            assert!(!dashboard_allows_request(url, false, false), "{url}");
+            assert!(!dashboard_allows_request(url, true, true), "{url}");
+            assert!(!dashboard_allows_request(url, true, false), "{url}");
+        }
+        assert!(DASHBOARD_CSP.contains("connect-src 'none'"));
+        assert!(!DASHBOARD_CSP.contains("http"));
+    }
+
+    #[test]
+    fn dashboard_page_says_only_three_things() {
+        assert_eq!(dashboard_message(r#"hird-dashboard:{"kind":"openChat"}"#), Some(DashboardEvent::OpenChat));
+        assert_eq!(dashboard_message(r#"hird-dashboard:{"kind":"copy","text":"a\tb"}"#), Some(DashboardEvent::Copy("a\tb".into())));
+        assert_eq!(dashboard_message(r#"hird-dashboard:{"kind":"size","height":900}"#), Some(DashboardEvent::Size(900)));
+        for line in [r#"hird-dashboard:{"kind":"navigate","url":"https://x"}"#, r#"{"kind":"openChat"}"#,
+            "hird-dashboard:not json", r#"hird-dashboard:{"kind":"copy"}"#] {
+            assert_eq!(dashboard_message(line), None, "{line}");
+        }
+        let big = format!(r#"hird-dashboard:{{"kind":"copy","text":"{}"}}"#, "x".repeat(DASHBOARD_MAX_COPY + 1));
+        assert_eq!(dashboard_message(&big), None);
+        let script = dashboard_push_script(r#"{"kind":"delta","values":{"a":{"value":"</script>"}}}"#).unwrap();
+        assert!(script.starts_with("window.hirdDashboard && window.hirdDashboard.receive({"));
+        assert!(dashboard_push_script("[1]").is_none());
+        assert!(dashboard_push_script("1); alert(1").is_none());
     }
 
     #[test]

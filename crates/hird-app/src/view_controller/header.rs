@@ -23,7 +23,7 @@ pub(super) fn fields(app: &HirdApp, map: &AttentionMap) -> Value {
                 let name = project.map_or("No project yet", |p| p.name.as_str());
                 Some(format!("{} · {name}", state.target_name(target)))
             });
-            (draft.and_then(hird_core::schedules::draft_title).unwrap_or_else(|| "New thread".to_owned()), location)
+            (draft.map_or_else(|| "New thread".to_owned(), crate::dashboard::draft_title), location)
         } else {
             (String::new(), None)
         };

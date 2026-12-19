@@ -262,6 +262,19 @@ interface CommittedThreadView {
   queued: QueuedMessage[];
 }
 
+// ── Dashboards wiring (docs/19-dashboards.md) ──────────────────────────────────────────
+/** What the dashboards (`./dashboards.ts`) hear from the session core. */
+export interface CoreDashboardHooks {
+  /** The dashboard paragraph of the mesh block, sent with a dashboard thread's first message. */
+  startText(): string;
+  /** The user's answer to a `dashboardAccess` request (from a client only). */
+  answerAccess(rt: ThreadRuntime, rec: RequestRecord, response: RequestResponse, client: ClientLink): Promise<void>;
+  /** A dashboard thread was forked: the fork gets a copy of the spec and no values. */
+  forked(src: ThreadRuntime, dest: ThreadRuntime): void;
+  /** The thread was archived or deleted: its dashboard and values go. */
+  threadRemoved(threadId: string): void;
+}
+
 // ── Agent mesh wiring (WP7) ──────────────────────────────────────────────────────────────
 /**
  * What the agent mesh (`../mesh/`) hears from the session core. Every call site is guarded
@@ -567,6 +580,8 @@ export class Core {
   readonly gitChanged = new Emitter<string>();
   /** The agent mesh, when one is attached (WP7). */
   mesh: CoreMeshHooks | null = null;
+  /** Dashboards (docs/19-dashboards.md), when attached: set by the daemon. */
+  dashboards: CoreDashboardHooks | null = null;
   private threads = new Map<string, ThreadRuntime>();
   private readonly retentionAdmissions = new Map<string, number>();
   private readonly legacyRetention = new Set<string>();
@@ -2359,6 +2374,7 @@ export class Core {
     if (r.spawnedBy) s.spawnedBy = r.spawnedBy;
     if (r.resourceIncident) s.resourceIncident = r.resourceIncident;
     if (r.schedule) s.schedule = r.schedule;
+    if (r.surface) s.surface = r.surface;
     this.mesh?.decorate(rt, s);
     // A harness's own sub-agent (D151) is listed under its parent like a worker; a parent
     // counts its sub-agents among its children.
@@ -3898,6 +3914,12 @@ export class Core {
       const uploadsKey = `start:${p.opId}`;
       const input = await this.buildInput(uploadsKey, parts, "user");
       if (extra.providerText) input.text = withProviderText(input.text, extra.providerText);
+      const surface = p.surface === "dashboard" && this.dashboards ? "dashboard" as const : null;
+      if (p.surface != null && p.surface !== "dashboard") throw notActed("invalid_params", `unknown surface ${String(p.surface)}`);
+      if (p.surface === "dashboard" && !this.dashboards) throw notActed("capability_missing", "dashboards are not available on this target");
+      // The dashboard paragraph of the mesh block, for the first turn (later turns get it in
+      // the identity block when the thread is resumed).
+      if (surface) input.text = withProviderText(input.text, this.dashboards!.startText());
       const trusted = await this.trustProjectFolder(instance, cwd);
       model = this.newThreadModel(instance, p.model);
       const advertisedModel = model ?? instance.descriptor.models?.find((m) => m.isDefault)?.id ?? null;
@@ -3938,6 +3960,7 @@ export class Core {
           ...(ultrafast ? { ultrafast: true } : {}),
           ...(typeof p.agents === "string" ? { agents: p.agents } : {}),
           ...(extra.schedule ? { schedule: extra.schedule } : {}),
+          ...(surface ? { surface } : {}),
         },
         true,
         launchStoreKey,
@@ -5460,7 +5483,7 @@ ${plan.markdown}` : p.feedback!;
     // A schedule proposal and a browser permission hold nothing (P627, P680, P600): no turn waits on them.
     // A clone's permission prompt holds nothing either: spawn_thread returned at once (cross-machine-projects).
     const blocking = request.requestKind !== "scheduleProposal" && request.requestKind !== "browserPermission"
-      && !(request.requestKind === "meshPermission" && !!(request as { clone?: unknown }).clone);
+      && request.requestKind !== "dashboardAccess" && !(request.requestKind === "meshPermission" && !!(request as { clone?: unknown }).clone);
     await this.recordProviderRequest(rt, { type: "requestRaised", thread: rt.record.native, turnId: rt.activeTurn ?? "", requestId, request, blocking });
   }
 
@@ -6292,7 +6315,7 @@ ${plan.markdown}` : p.feedback!;
 
   private composerBlockedByRequest(rt: ThreadRuntime): boolean {
     // Questions, forms, a browser permission and a schedule proposal leave the composer free (P600, P627, P680).
-    return [...rt.requests.values()].some(r => r.state === "pending" && !this.isQuestion(r) && r.requestKind !== "browserPermission" && r.requestKind !== "scheduleProposal");
+    return [...rt.requests.values()].some(r => r.state === "pending" && !this.isQuestion(r) && r.requestKind !== "browserPermission" && r.requestKind !== "scheduleProposal" && r.requestKind !== "dashboardAccess");
   }
 
   /** No negative lookup of an unhydrated provider session proves a lost request. */
@@ -6578,6 +6601,13 @@ ${plan.markdown}` : p.feedback!;
         // hirdd's own request for an agent's proposal: saved by the schedules, never by HIRD itself.
         if (!this.scheduleProposalAnswerer) throw notActed("capability_missing", "schedules are not available on this target");
         await this.scheduleProposalAnswerer(rt, rec, p.response, client);
+        this.updateIndex(rt);
+        return {};
+      }
+      if (rec.requestKind === "dashboardAccess") {
+        // hirdd's own request (docs/19-dashboards.md): only the user allows another project's agent.
+        if (!this.dashboards) throw notActed("capability_missing", "dashboards are not available on this target");
+        await this.dashboards.answerAccess(rt, rec, p.response, client);
         this.updateIndex(rt);
         return {};
       }
@@ -7018,6 +7048,8 @@ ${plan.markdown}` : p.feedback!;
           originKind: "hird",
           forkedFrom: src.id,
           ...(linkedChildren && { linkedChildren }),
+          // A fork of a dashboard thread is a dashboard thread (docs/19-dashboards.md).
+          ...(src.record.surface && !btw ? { surface: src.record.surface } : {}),
           title: btw?.title ?? `${src.record.titleOverride ?? src.record.generatedTitle ?? src.record.title ?? "Thread"} (fork)`,
           ...(btw ? { handoffTranscript: btw.file, btwContextPending: true, related: [src.id],
             btwOrigin: src.id, generatedTitle: btw.title } : {}),
@@ -7027,6 +7059,7 @@ ${plan.markdown}` : p.feedback!;
         launch.storeKey,
         true,
       );
+      if (src.record.surface && !btw) this.dashboards?.forked(src, rt);
       const cutoff = p.atTurn ?? this.lastCompletedTurn(src);
       const handoff: Item = { id: `fork:${src.id}`, turnId: cutoff ?? "", status: "completed", kind: "handoff", forkKind: "native", forkedFrom: src.id, cutoffTurn: cutoff, startedAt: nowIso(), completedAt: nowIso() };
       this.append(rt, { type: "itemStarted", item: handoff });
@@ -7095,6 +7128,7 @@ ${plan.markdown}` : p.feedback!;
         originKind: "hird",
         forkedFrom: src.id,
         ...(linkedChildren && { linkedChildren }),
+        ...(src.record.surface ? { surface: src.record.surface } : {}),
         handoffTranscript: file,
         title,
         // The harness titles the conversation from its first message, which starts with the
@@ -7107,6 +7141,8 @@ ${plan.markdown}` : p.feedback!;
       true,
       launchStoreKey,
     );
+    if (src.record.surface) this.dashboards?.forked(src, rt);
+
     const at = nowIso();
     const handoff: Item = {
       id: `fork:${src.id}`,
@@ -7525,6 +7561,7 @@ ${plan.markdown}` : p.feedback!;
         rt.record.userArchived = true;
         rt.record.protectedArchive = stopReason ? true : undefined;
         await rt.saveRecord();
+        this.dashboards?.threadRemoved(rt.id);
         this.updateIndex(rt);
         if (stopReason) throw rpc("retention_stopped", `${stopReason} The harness archived the session. HIRD kept it visible.`);
         return {};
@@ -7802,7 +7839,7 @@ ${plan.markdown}` : p.feedback!;
     // Only once the removal can no longer be refused: a thread that stays keeps its mail,
     // its wakes and waiters, and its open dialogs. The thread is gone either way, so a failure
     // here is reported and the removal still completes below.
-    for (const [what, step] of [["dialogs", () => this.channels.threadRemoved(rt.id)], ["mesh mail", () => this.mesh?.threadRemoved(rt)]] as const) {
+    for (const [what, step] of [["dialogs", () => this.channels.threadRemoved(rt.id)], ["mesh mail", () => this.mesh?.threadRemoved(rt)], ["dashboard", () => this.dashboards?.threadRemoved(rt.id)]] as const) {
       try { await step(); }
       catch (error) { this.opts.log(`thread ${rt.id} was removed, but its ${what} could not be withdrawn: ${(error as Error).message}`); }
     }

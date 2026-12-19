@@ -220,6 +220,9 @@ pub struct NewThreadDraft {
     /// The threads this one is started to orchestrate (**Orchestrate these agents**): sent as
     /// `thread/start`'s `peers`, so they are its contacts from the start.
     pub peers: Vec<hird_protocol::Address>,
+    /// The thread's main view: `Some(Dashboard)` from **New ▸ Dashboard** (sent as
+    /// `thread/start`'s `surface`); `None`: the chat.
+    pub surface: Option<hird_protocol::ThreadSurface>,
 }
 
 /// Selections for the next message of a started thread (sent as overrides on `turn/start`).
@@ -623,6 +626,8 @@ pub struct AppState {
     pub threads: BTreeMap<ThreadKey, ThreadRecord>,
     /// Every target's dialog inbox and this window's answers to it (P418).
     pub inbox: crate::dialogs::Inboxes,
+    /// The dashboard the window watches (docs/19-dashboards.md); at most one.
+    pub dashboard: Option<crate::dashboards::DashboardView>,
     pub dialog_files: BTreeMap<crate::dialogs::FileKey, crate::dialogs::SelectedFile>,
     /// Hints per thread.
     pub hints: BTreeMap<ThreadKey, Hints>,

@@ -689,7 +689,7 @@ impl Core {
             .is_some_and(|f| f.allows(capability))
     }
 
-    fn target_name(&self, target: &TargetId) -> String {
+    pub(super) fn target_name(&self, target: &TargetId) -> String {
         self.targets.get(target).map(|t| t.def.name.as_str().to_owned()).unwrap_or_else(|| target.as_str().to_owned())
     }
 

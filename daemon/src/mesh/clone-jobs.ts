@@ -16,7 +16,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type {
   Address, CloneCheckReply, CloneStatusReply, Item, MeshClonePhase, MeshPeer, MeshPermissionAnswer, MeshQuery,
-  MeshProjectLabel, ModeInfo, ProjectIconRepoIdentity, TurnId,
+  MeshProjectLabel, ModeInfo, ProjectIconRepoIdentity, TurnId, DashboardProject,
 } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
 import type { RaisedRequest } from "../providers/types.js";
@@ -43,6 +43,8 @@ export interface CloneSpawn {
   parentMode?: ModeInfo;
   callerPeer?: MeshPeer;
   callerProject?: MeshProjectLabel;
+  /** The orchestration root's project, for the dashboards (see SpawnThreadQuery.rootProject). */
+  rootProject?: DashboardProject;
 }
 
 export interface CloneJob {
@@ -566,6 +568,7 @@ export class CloneJobs {
         ...(job.spawn.parentMode ? { parentMode: job.spawn.parentMode } : {}),
         ...(job.spawn.callerPeer ? { callerPeer: job.spawn.callerPeer } : {}),
         ...(job.spawn.callerProject ? { callerProject: job.spawn.callerProject } : {}),
+        ...(job.spawn.rootProject ? { rootProject: job.spawn.rootProject } : {}),
         ...(note ? { checkoutNote: note } : {}),
       } as MeshQuery)) as typeof reply;
     } catch (e) {

@@ -12,7 +12,7 @@ use std::{
     path::PathBuf,
     rc::Rc as Shared,
 };
-use wire::{ARTIFACT_URL, Action, Event, HtmlOptions, Notice, Request, snapshot_url};
+use wire::{ARTIFACT_URL, Action, DashboardFile, Event, HtmlOptions, Notice, Request, snapshot_url};
 thread_local! {
  static TABS:RefCell<HashMap<u64,Tab>>=RefCell::new(HashMap::new());
  static TOOL_WINDOWS:RefCell<HashMap<i32,(Browser,String)>>=RefCell::new(HashMap::new());
@@ -38,6 +38,8 @@ struct Tab {
 struct State {
     id: u64,
     voice: bool,
+    /// A dashboard view (docs/19): its own files only, no network, three page messages.
+    dashboard: bool,
     html: Option<HtmlOptions>,
     restore_scroll: Cell<Option<[f64; 2]>>,
     ctrl_click: Cell<Option<std::time::Instant>>,
@@ -216,6 +218,15 @@ wrap_life_span_handler! {
             if self.s.voice || self.s.external_link(url, disposition, user_gesture) {
                 return 1;
             }
+            if self.s.dashboard {
+                // A Markdown link opens outside only after "Open in your browser?".
+                if user_gesture != 0
+                    && let Some(event) = url.and_then(|url| wire::ctrl_click_event(true, url.to_string()))
+                {
+                    emit(self.s.id, event);
+                }
+                return 1;
+            }
             if user_gesture != 0 {
                 if let Some(frame) = browser.and_then(|b| b.main_frame()) {
                     frame.load_url(url);
@@ -267,15 +278,31 @@ wrap_display_handler! {
     struct Display {
         id: u64,
         snapshot_html: bool,
+        dashboard: bool,
     }
     impl DisplayHandler {
+        fn on_console_message(&self, browser: Option<&mut Browser>, _level: LogSeverity,
+            message: Option<&CefString>, source: Option<&CefString>, _line: i32) -> i32 {
+            if !self.dashboard { return 0; }
+            // Only the renderer's own script, in its own page, speaks to the window. The html
+            // widget's frames log from about:srcdoc and are ignored.
+            if source.is_some_and(|source| source.to_string() == wire::DASHBOARD_SCRIPT)
+                && browser.and_then(|browser| browser.main_frame()).is_some_and(|frame|
+                    wire::dashboard_file(&CefString::from(&frame.url()).to_string()) == Some("index.html"))
+                && let Some(event) = message.and_then(|message| wire::dashboard_message(&message.to_string()))
+            {
+                emit(self.id, Event::Dashboard(event));
+                return 1;
+            }
+            0
+        }
         fn on_favicon_urlchange(
             &self,
             browser: Option<&mut Browser>,
             icons: Option<&mut CefStringList>,
         ) {
             // DownloadImage is a browser-initiated fetch outside the document's CSP.
-            if self.snapshot_html { return }
+            if self.snapshot_html || self.dashboard { return }
             if let (Some(h), Some(url)) = (
                 browser.and_then(|b| b.host()),
                 icons.and_then(|i| i.clone().into_iter().next()),
@@ -561,7 +588,7 @@ wrap_client! {
             Some(Load::new(self.s.clone()))
         }
         fn display_handler(&self) -> Option<DisplayHandler> {
-            Some(Display::new(self.s.id, self.s.html.is_some()))
+            Some(Display::new(self.s.id, self.s.html.is_some(), self.s.dashboard))
         }
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
             Some(Menus::new(self.s.clone()))
@@ -584,6 +611,11 @@ wrap_request_handler! {
     impl RequestHandler {
         fn on_before_browse(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>,
             request: Option<&mut cef::Request>, _user_gesture: i32, redirect: i32) -> i32 {
+            if self.s.dashboard {
+                let main = frame.is_some_and(|frame| frame.is_main() != 0);
+                return i32::from(redirect != 0 || !request.is_some_and(|request|
+                    wire::dashboard_allows_request(&CefString::from(&request.url()).to_string(), true, main)));
+            }
             if self.s.html.is_none() { return 0; }
             i32::from(redirect != 0 || !frame.is_some_and(|frame| frame.is_main() != 0)
                 || !request.is_some_and(|request| {
@@ -593,6 +625,14 @@ wrap_request_handler! {
         }
         fn on_open_urlfrom_tab(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
             url: Option<&CefString>, disposition: WindowOpenDisposition, user_gesture: i32) -> i32 {
+            if self.s.dashboard {
+                if user_gesture != 0
+                    && let Some(event) = url.and_then(|url| wire::ctrl_click_event(true, url.to_string()))
+                {
+                    emit(self.s.id, event);
+                }
+                return 1;
+            }
             i32::from(self.s.external_link(url, disposition, user_gesture))
         }
     }
@@ -717,6 +757,51 @@ wrap_scheme_handler_factory! {
         }
     }
 }
+wrap_scheme_handler_factory! {
+    struct DashboardResource { files: std::sync::Arc<Vec<DashboardFile>> }
+    impl SchemeHandlerFactory {
+        fn create(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+            _scheme: Option<&CefString>, request: Option<&mut cef::Request>) -> Option<ResourceHandler> {
+            use cef::wrapper::stream_resource_handler::StreamResourceHandler;
+            let not_found = || Some(StreamResourceHandler::new(404, "Not Found".into(), "text/plain".into(), None, None));
+            let Some(name) = wire::dashboard_file(&CefString::from(&request?.url()).to_string()) else { return not_found() };
+            let Some(file) = self.files.iter().find(|file| file.name == name) else { return not_found() };
+            // CreateForData copies the bytes.
+            let Some(stream) = stream_reader_create_for_data(file.body.as_ptr().cast_mut().cast(), file.body.len()) else {
+                return not_found();
+            };
+            Some(ArtifactResponse::new(StreamResourceHandler::new_with_stream(file.mime.clone(), stream),
+                Some(wire::DASHBOARD_CSP.into()), true))
+        }
+    }
+}
+wrap_resource_request_handler! {
+    struct DashboardRequests { navigation: bool, main: bool }
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+            request: Option<&mut cef::Request>, _callback: Option<&mut Callback>) -> ReturnValue {
+            let Some(request) = request else { return ReturnValue::CANCEL };
+            let url = CefString::from(&request.url()).to_string();
+            if wire::dashboard_allows_request(&url, self.navigation, self.main) {
+                ReturnValue::CONTINUE
+            } else {
+                ReturnValue::CANCEL
+            }
+        }
+    }
+}
+// Registers the dashboard's private scheme in every process of the ordinary browser host.
+wrap_app! {
+    struct HostApp;
+    impl App {
+        fn on_register_custom_schemes(&self, registrar: Option<&mut SchemeRegistrar>) {
+            if let Some(registrar) = registrar {
+                let options = *SchemeOptions::STANDARD.as_ref() as i32 | *SchemeOptions::SECURE.as_ref() as i32;
+                registrar.add_custom_scheme(Some(&wire::DASHBOARD_SCHEME.into()), options);
+            }
+        }
+    }
+}
 wrap_request_context_handler! {
     struct ContextReady {
         id: u64,
@@ -725,6 +810,7 @@ wrap_request_context_handler! {
         snapshot: Option<PathBuf>,
         html: Option<HtmlOptions>,
         voice: bool,
+        dashboard: Option<std::sync::Arc<Vec<DashboardFile>>>,
     }
     impl RequestContextHandler {
         fn on_request_context_initialized(&self, ctx: Option<&mut RequestContext>) {
@@ -748,9 +834,18 @@ wrap_request_context_handler! {
                     return;
                 }
             }
+            if let Some(files) = &self.dashboard {
+                let mut factory = DashboardResource::new(files.clone());
+                if ctx.register_scheme_handler_factory(Some(&wire::DASHBOARD_SCHEME.into()),
+                    Some(&wire::DASHBOARD_HOST.into()), Some(&mut factory)) == 0 {
+                    emit(self.id, Event::Error("Cannot display the dashboard".into()));
+                    return;
+                }
+            }
             // With Network off, even a request that skips CSP and the resource filter
-            // has no usable proxy. Port zero cannot be a listening TCP endpoint.
-            let socks = if self.html.is_some_and(|html| !html.network) { Some(0) } else { self.socks };
+            // has no usable proxy. Port zero cannot be a listening TCP endpoint. A dashboard
+            // never has network.
+            let socks = if self.dashboard.is_some() || self.html.is_some_and(|html| !html.network) { Some(0) } else { self.socks };
             if let Some(port) = socks {
                 if let Err(e) = context_proxy(ctx, port)
                 {
@@ -768,6 +863,14 @@ wrap_request_context_handler! {
         fn resource_request_handler(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
             _request: Option<&mut cef::Request>, navigation: i32, download: i32,
             _initiator: Option<&CefString>, _disable_default: Option<&mut i32>) -> Option<ResourceRequestHandler> {
+            if self.dashboard.is_some() {
+                let main = _frame.is_some_and(|frame| frame.is_main() != 0);
+                return Some(if download != 0 {
+                    DashboardRequests::new(false, false) // nothing is downloaded: no file matches
+                } else {
+                    DashboardRequests::new(navigation != 0, main)
+                });
+            }
             self.html.map(|html| HtmlRequests::new(html, navigation != 0, download != 0))
         }
     }
@@ -790,17 +893,26 @@ wrap_resource_request_handler! {
 
 fn open(id: u64, mut url: String, socks: Option<u16>, snapshot: Option<PathBuf>,
     options: Option<HtmlOptions>, voice: bool) -> Result<(), String> {
+    open_view(id, &mut url, socks, snapshot, options, voice, None)
+}
+fn open_view(id: u64, url: &mut String, socks: Option<u16>, snapshot: Option<PathBuf>,
+    options: Option<HtmlOptions>, voice: bool, dashboard: Option<Vec<DashboardFile>>) -> Result<(), String> {
+    let dashboard = dashboard.map(std::sync::Arc::new);
+    if dashboard.is_some() {
+        *url = wire::DASHBOARD_URL.into();
+    }
+    let is_dashboard = dashboard.is_some();
     let html = snapshot.as_deref().and_then(|path| path.extension()).and_then(|ext| ext.to_str())
         .filter(|ext| matches!(*ext, "html" | "htm")).map(|_| options.unwrap_or_default());
     if html.is_some_and(|html| html.network) && socks.is_none() {
         return Err("HTML network access needs a target proxy".into());
     }
-    if html.is_some() && !snapshot_url(&url) {
-        url = ARTIFACT_URL.into();
+    if html.is_some() && !snapshot_url(url) {
+        *url = ARTIFACT_URL.into();
     }
     let mut ctx = request_context_create_context(
         Some(&RequestContextSettings::default()),
-        Some(&mut ContextReady::new(id, url, socks, snapshot, html, voice)),
+        Some(&mut ContextReady::new(id, url.clone(), socks, snapshot, html, voice, dashboard)),
     )
     .ok_or("request context unavailable")?;
     let restore_scroll = html.and_then(|html| html.scroll)
@@ -808,6 +920,7 @@ fn open(id: u64, mut url: String, socks: Option<u16>, snapshot: Option<PathBuf>,
     let state = Shared::new(State {
         id,
         voice,
+        dashboard: is_dashboard,
         html,
         restore_scroll: Cell::new(restore_scroll),
         ctrl_click: Cell::new(None),
@@ -833,8 +946,8 @@ fn open(id: u64, mut url: String, socks: Option<u16>, snapshot: Option<PathBuf>,
                 Some(_) => cef::State::DISABLED,
                 None => cef::State::DEFAULT,
             },
-            javascript_access_clipboard: if html.is_some() { cef::State::DISABLED } else { cef::State::DEFAULT },
-            javascript_dom_paste: if html.is_some() { cef::State::DISABLED } else { cef::State::DEFAULT },
+            javascript_access_clipboard: if html.is_some() || is_dashboard { cef::State::DISABLED } else { cef::State::DEFAULT },
+            javascript_dom_paste: if html.is_some() || is_dashboard { cef::State::DISABLED } else { cef::State::DEFAULT },
             ..Default::default()
         }),
         None,
@@ -842,7 +955,8 @@ fn open(id: u64, mut url: String, socks: Option<u16>, snapshot: Option<PathBuf>,
     )
     .ok_or("browser creation failed")?;
     let host = browser.host().ok_or("browser host unavailable")?;
-    let observer = if voice {
+    // No DevTools domains for a dashboard: nothing logs or drives it but the window.
+    let observer = if voice || is_dashboard {
         None
     } else {
         let observer = host.add_dev_tools_message_observer(Some(&mut Observer::new(id)));
@@ -932,6 +1046,12 @@ fn handle(req: Request) {
     match req.action {
         Open { url, socks, snapshot, html } => {
             if !voice_process() && let Err(e) = open(id, url, socks, snapshot, html, false) {
+                emit(id, Event::Error(e))
+            }
+            return;
+        }
+        OpenDashboard { files } => {
+            if !voice_process() && let Err(e) = open_view(id, &mut String::new(), None, None, None, false, Some(files)) {
                 emit(id, Event::Error(e))
             }
             return;
@@ -1172,8 +1292,17 @@ fn handle(req: Request) {
                 );
             }
         }
+        DashboardPush(message) => {
+            if s.dashboard
+                && let Some(frame) = b.main_frame()
+                && wire::dashboard_file(&CefString::from(&frame.url()).to_string()) == Some("index.html")
+                && let Some(script) = wire::dashboard_push_script(&message)
+            {
+                frame.execute_java_script(Some(&script.as_str().into()), Some(&wire::DASHBOARD_URL.into()), 0);
+            }
+        }
         CallAnswer(_) | CallMute(_) => {}
-        Open { .. } | OpenCall | Shutdown => unreachable!(),
+        Open { .. } | OpenDashboard { .. } | OpenCall | Shutdown => unreachable!(),
     }
 }
 /// Called only in a dedicated browser host or a CEF subprocess.
@@ -1200,7 +1329,7 @@ fn voice_process() -> bool {
 fn main_with_sandbox(sandbox: *mut std::ffi::c_void) -> i32 {
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
     let args = Args::new();
-    let mut app = voice_process().then(voice_call::CallApp::new);
+    let mut app = Some(if voice_process() { voice_call::CallApp::new() } else { HostApp::new() });
     let ret = execute_process(Some(args.as_main_args()), app.as_mut(), sandbox.cast());
     if ret >= 0 {
         return ret;
@@ -1215,7 +1344,7 @@ fn main_with_sandbox(sandbox: *mut std::ffi::c_void) -> i32 {
     let profile = PathBuf::from(session).join("profile");
     let settings = Settings {
         windowless_rendering_enabled: 1,
-        log_severity: if app.is_some() { LogSeverity::DISABLE } else { LogSeverity::DEFAULT },
+        log_severity: if voice_process() { LogSeverity::DISABLE } else { LogSeverity::DEFAULT },
         resources_dir_path: dir.as_str().into(),
         locales_dir_path: std::path::Path::new(&dir)
             .join("locales")

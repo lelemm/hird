@@ -10,6 +10,9 @@ import { PR_INSTRUCTIONS, PR_TOOLS } from "../forge/tools.js";
 
 export const SERVER_NAME = "hird";
 
+/** The dashboard paragraph of a dashboard thread's mesh block (docs/19-dashboards.md#a-dashboard-thread). */
+export const DASHBOARD_INSTRUCTIONS = "This thread is a dashboard thread: you own the live dashboard HIRD shows the user in place of the chat (they can switch to the chat at any time). Its dashboard id is your own address. Learn from the user what they want to see, then design it with the `hird` tool `dashboard_define` (a JSON spec of typed metrics and a layout of widgets); defining again replaces the design and keeps the values of metrics that keep their id and type. Feed values yourself with `dashboard_update`, or ask other agents of the project with `send_message` to feed metrics with `dashboard_update`, naming the dashboard id and the metric ids (`dashboard_get` shows them what each metric takes). Every agent can read a dashboard, so never put secrets in it: no tokens, passwords, keys or personal data. Settling this thread stops publishing the dashboard; it is published again when the user writes to you.";
+
 /** The public, qualified ID of a user-owned catalog entry. */
 export function catalogSkillId(value: unknown): string | null {
   return typeof value === "string" && value.length <= 69 && /^hird\.[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)
@@ -328,7 +331,31 @@ const MESH_TOOLS: ToolDef[] = [
 ];
 
 /** Every tool: the mesh's, then the pull-request tools (D121). */
-export const TOOLS: ToolDef[] = [...MESH_TOOLS, ...PR_TOOLS, ...BROWSER_TOOLS];
+
+const DASHBOARD_SPEC_HELP = "The spec (at most 64 KiB): { title, description?, metrics: { <id>: metric }, layout: [ { title?, widgets: [widget] } ] }. Metric ids match [a-z][a-z0-9_]{0,47}, at most 128 metrics. Every metric: type, label, and optionally description (≤ 500 chars, shown to agents that feed it), unit, staleAfter (seconds). Types: number (value a finite number or null; min, max, decimals), text (a string ≤ 4 KiB; format plain|markdown), status ({ level: ok|warn|error|info|unknown, text? }), progress ({ value, max }, 0 ≤ value ≤ max), series (points { t, v }, or { t, values: { <name>: number } } with series: [names]; retain 1–2000, default 500), table (rows keyed by column id, cells string or number; columns: 1–16 { id, label, align?: left|center|right }; key: a column id, needed for upsert and remove; at most 500 rows), list (items { text, level?, at? }; retain 1–500, default 100). t and at are Unix milliseconds, filled in when omitted. Widgets sit on a 12-column grid: width 1–12 (default 4), height 1–4 (default 1), title (default the metric's label), at most 64. Widget types: stat (number or text metric; trend: a series metric for a sparkline), status (status), progress (progress, or number with max), chart (series; kind line|area|bar), table (table), list (list), markdown (static text, or a text metric), html (your own HTML ≤ 32 KiB in a sandboxed frame without network; metrics: [ids] it receives through hird.onValues(cb); hird.theme has the theme's CSS variables). Use html only for what the other widgets cannot show.";
+const dashboardId = { type: "string", minLength: 1, description: "The dashboard id: its owner thread's address, from dashboard_list." };
+
+export const DASHBOARD_TOOLS: ToolDef[] = [
+  { name: "dashboard_define", description: "Design or redesign your own dashboard (only in a dashboard thread). Replaces the spec; values of metrics that keep their id and type are kept, the others are dropped and named in the answer. Publishes the dashboard. " + DASHBOARD_SPEC_HELP,
+    inputSchema: { type: "object", properties: { spec: { type: "object", description: "The dashboard spec." } }, required: ["spec"], additionalProperties: false } },
+  { name: "dashboard_list", description: "List published dashboards: id, title, description, owner, machine, project, metric count, and whether you may write (write) or must ask (needsApproval). Default: your project on every machine.",
+    inputSchema: { type: "object", properties: { project: str("Another project, by name."), all: bool("Every project.") }, additionalProperties: false } },
+  { name: "dashboard_get", description: "Read a dashboard: title, description, your access, and each metric's id, type, label, unit, description and constraints; with values, each current value with who wrote it and when. The layout is not returned: agents feed metrics, the owner designs.",
+    inputSchema: { type: "object", properties: { dashboard: dashboardId, values: bool("Include the current values."), metrics: { type: "array", items: { type: "string" }, description: "Only these metric ids." } }, required: ["dashboard"], additionalProperties: false } },
+  { name: "dashboard_update", description: "Feed a dashboard's metrics: 1–64 updates (at most 256 KiB), applied atomically, all or none. Each is { metric, op, … }: set (value), append (points for a series, items for a list, rows for a table), upsert (rows, by the table's key), remove (keys, tables), clear. Returns the new revision. Never retry an update whose outcome is unknown: read the revision with dashboard_get first. Agents of the dashboard's project may write; others get needs_approval and must call dashboard_request_access. At most 10 updates a second per dashboard, bursting to 30; a dashboard holds at most 8 MiB of values in all (too_large).",
+    inputSchema: { type: "object", properties: { dashboard: dashboardId, updates: { type: "array", minItems: 1, maxItems: 64, items: { type: "object", properties: {
+      metric: str("Metric id."), op: { type: "string", enum: ["set", "append", "upsert", "remove", "clear"] },
+      value: { description: "set: the new value, shaped by the metric's type." },
+      points: { type: "array", description: "append to a series: { t?, v } or { t?, values: { <name>: number } }." },
+      items: { type: "array", description: "append to a list: { text, level?, at? }." },
+      rows: { type: "array", description: "append or upsert to a table: objects keyed by column id." },
+      keys: { type: "array", description: "remove from a table: key cell values." },
+    }, required: ["metric", "op"], additionalProperties: false } } }, required: ["dashboard", "updates"], additionalProperties: false } },
+  { name: "dashboard_request_access", description: "Ask the user to let you update a dashboard of another project (after dashboard_update answered needs_approval). Returns at once; HIRD tells you what they decide as a notice. Only the user can allow it. After a no, do not ask again: a new request is refused for 30 minutes.",
+    inputSchema: { type: "object", properties: { dashboard: dashboardId, reason: { type: "string", minLength: 1, maxLength: 400, description: "Why, in one or two sentences shown to the user." } }, required: ["dashboard", "reason"], additionalProperties: false } },
+];
+
+export const TOOLS: ToolDef[] = [...MESH_TOOLS, ...DASHBOARD_TOOLS, ...PR_TOOLS, ...BROWSER_TOOLS];
 
 export const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
 /** Private bridge query; not advertised as a mesh tool. */
@@ -362,7 +389,7 @@ export function parentDelegation(parent: IdentityParent): string {
 }
 
 /** The fixed identity block added to a thread's instructions (docs/10-agent-mesh.md#how-an-agent-knows). */
-export function identityBlock(p: { address: string | null; title: string | null; provider: string; target: string; project?: string | null; parent?: IdentityParent | null; timeZone?: string }): string {
+export function identityBlock(p: { address: string | null; title: string | null; provider: string; target: string; project?: string | null; parent?: IdentityParent | null; timeZone?: string; dashboard?: boolean }): string {
   const name = p.project ? p.project.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}"]/gu, " ").trim() : "";
   const project = name ? `, in project "${name}"` : "";
   const who = p.address
@@ -373,10 +400,12 @@ export function identityBlock(p: { address: string | null; title: string | null;
   const zone = p.timeZone ? `The user's time zone is ${p.timeZone}. Use it for user-facing dates, times and schedules unless the user asks otherwise; include the zone when useful. Keep absolute instants unchanged.` : "";
   const reach = "Other agents — on this machine and on others — can be reached with the `hird` tools: list them, message them, start new ones, and wait for them. To find a thread the user mentions, use `list_threads` (your project's threads, with `provider` to pick Codex, Claude, or Agy) or `find_thread`.";
   // A worker: its parent by name, and no line that says agents' messages are never the user's.
-  if (p.parent) return [who, machines, parentDelegation(p.parent), zone, WORKER_INSTRUCTIONS, WORKTREE_INSTRUCTIONS, ARTIFACT_INSTRUCTIONS, SETTLE_INSTRUCTIONS, PR_INSTRUCTIONS, reach].filter(Boolean).join("\n");
+  const dashboard = p.dashboard ? DASHBOARD_INSTRUCTIONS : "";
+  if (p.parent) return [who, machines, parentDelegation(p.parent), zone, WORKER_INSTRUCTIONS, WORKTREE_INSTRUCTIONS, ARTIFACT_INSTRUCTIONS, SETTLE_INSTRUCTIONS, PR_INSTRUCTIONS, reach, dashboard].filter(Boolean).join("\n");
   return [
     who,
     machines,
+    dashboard,
     zone,
     WORKER_INSTRUCTIONS,
     WORKTREE_INSTRUCTIONS,

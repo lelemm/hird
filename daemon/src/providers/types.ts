@@ -44,6 +44,7 @@ import type {
   RequestId,
   MeshPermissionRequest,
   ScheduleProposalRequest,
+  DashboardAccessRequest,
   BrowserPermissionRequest,
 } from "../protocol/generated/types.js";
 import type { EventSource } from "../util/emitter.js";
@@ -387,7 +388,9 @@ export type RaisedRequest =
   /** Raised by hirdd itself when an agent asks to use a browser profile (P680). */
   | ({ requestKind: "browserPermission" } & BrowserPermissionRequest)
   /** Raised by hirdd itself for an agent's `propose_schedule` (P627), never by a harness. */
-  | ({ requestKind: "scheduleProposal" } & ScheduleProposalRequest);
+  | ({ requestKind: "scheduleProposal" } & ScheduleProposalRequest)
+  /** Raised by hirdd itself in a dashboard's owner thread for another project's agent (docs/19-dashboards.md). */
+  | ({ requestKind: "dashboardAccess" } & DashboardAccessRequest);
 
 /**
  * A request hirdd raises itself (`meshPermission`, `browserPermission`, `scheduleProposal`): no
@@ -395,7 +398,7 @@ export type RaisedRequest =
  * only a client answers.
  */
 export function hirdOwnedRequest(kind: string): boolean {
-  return kind === "meshPermission" || kind === "browserPermission" || kind === "scheduleProposal";
+  return kind === "meshPermission" || kind === "browserPermission" || kind === "scheduleProposal" || kind === "dashboardAccess";
 }
 
 /**

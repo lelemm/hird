@@ -379,6 +379,11 @@ pub struct SpawnThreadQuery {
     /// The caller's project, for the frame of the worker's task (a label, like `callerPeer`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_project: Option<MeshProjectLabel>,
+    /// The project of the orchestration's root (the thread a person started), stamped by the
+    /// caller's `hirdd`: a worker writes to dashboards as that project, never as the project
+    /// it runs in (docs/19-dashboards.md, Who may write). Absent: the worker is of no project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_project: Option<super::DashboardProject>,
     /// What HIRD tells the worker about its checkout, framed as a notice from HIRD before the
     /// task (a project cloned from a bundle has no access to `origin` there,
     /// cross-machine-projects). Plain text, written by `hirdd`, never by an agent.
@@ -544,6 +549,14 @@ open_union! {
         CloneChunk(super::CloneChunkQuery) = "cloneChunk",
         /// Where a clone there stands; or cancel it (`meshClone`).
         CloneStatus(super::CloneStatusQuery) = "cloneStatus",
+        /// `dashboard_list` across every target (answered by the hub, docs/19-dashboards.md).
+        DashboardList(super::DashboardListQuery) = "dashboardList",
+        /// `dashboard_get` there.
+        DashboardGet(super::DashboardGetQuery) = "dashboardGet",
+        /// `dashboard_update` there.
+        DashboardUpdate(super::DashboardUpdateQuery) = "dashboardUpdate",
+        /// `dashboard_request_access` there.
+        DashboardRequestAccess(super::DashboardRequestAccessQuery) = "dashboardRequestAccess",
     }
 }
 
@@ -909,6 +922,14 @@ open_union! {
         CloneChunk(super::CloneStatusReply) = "cloneChunk",
         /// `cloneStatus`.
         CloneStatus(super::CloneStatusReply) = "cloneStatus",
+        /// `dashboardList` (answered by the hub).
+        DashboardList(super::DashboardListReply) = "dashboardList",
+        /// `dashboardGet`.
+        DashboardGet(super::DashboardToolReply) = "dashboardGet",
+        /// `dashboardUpdate`.
+        DashboardUpdate(super::DashboardToolReply) = "dashboardUpdate",
+        /// `dashboardRequestAccess`.
+        DashboardRequestAccess(super::DashboardToolReply) = "dashboardRequestAccess",
     }
 }
 

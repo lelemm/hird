@@ -585,6 +585,7 @@ impl Client {
                     draft,
                     schedule: None,
                     peers: meta.get("peers").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(|s| hird_protocol::Address(s.to_owned())).collect()).unwrap_or_default(),
+                    surface: meta.get("surface").cloned().and_then(|v| serde_json::from_value(v).ok()),
                 });
                 DraftRef::New(new_id)
             } else {
@@ -684,6 +685,9 @@ fn new_thread_meta(d: &NewThreadDraft) -> Value {
     }
     if !d.peers.is_empty() {
         v["peers"] = json!(d.peers.iter().map(|a| a.0.as_str()).collect::<Vec<_>>());
+    }
+    if let Some(surface) = &d.surface {
+        v["surface"] = json!(surface);
     }
     v
 }

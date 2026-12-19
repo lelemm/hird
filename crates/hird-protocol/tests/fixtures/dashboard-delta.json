@@ -1,0 +1,16 @@
+{
+  "target": "t1",
+  "thread": "th_release",
+  "rev": 43,
+  "published": true,
+  "reset": false,
+  "values": {
+    "open_prs": {
+      "value": 6,
+      "updatedAt": 1797600060000,
+      "updatedBy": "t1/th_lead",
+      "updatedByLabel": "\"Lead\" on arch"
+    },
+    "notes": null
+  }
+}

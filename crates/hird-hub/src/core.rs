@@ -5,6 +5,7 @@
 mod attach_tunnel;
 mod browser;
 mod catalog_changes;
+mod dashboards;
 mod desktop;
 mod diagnostics;
 mod text_search;
@@ -237,6 +238,8 @@ pub(crate) enum CoreEvent {
     /// window that asked (`one`: `hub/view/set`, else `hub/view/setMany`), and tell the
     /// targets which threads are kept.
     ViewsChanged { reply: Option<(ClientKey, RpcId, bool)>, views: Vec<crate::protocol::ThreadView> },
+    /// Settled flags of a target's dashboard threads, read from the view store.
+    DashboardSettled { target: TargetId, flags: Vec<(ThreadId, bool)> },
     /// The tag list changed (or a change was refused): answer the window that asked and, when
     /// it worked, tell every window the new list and the threads that lost a deleted tag.
     TagsChanged {
@@ -486,6 +489,14 @@ enum Pending {
     Transfer(transfer::Ask),
     /// `tailnet/enroll` or `tailnet/release` ([`tailnet_targets`]).
     Tailnet(tailnet_targets::Ask),
+    /// A window's `hub/dashboard/watch`, forwarded.
+    DashboardWatch { client: ClientKey, id: RpcId },
+    /// `dashboard/watch` again after a reconnect: the snapshot goes to the watchers.
+    DashboardRewatch,
+    /// `dashboard/list` after the target connected.
+    DashboardList,
+    /// `dashboard/settled`.
+    DashboardSettled,
     Ignore,
 }
 
@@ -841,6 +852,7 @@ pub(crate) struct Core {
     upload_preview_slots: Arc<tokio::sync::Semaphore>,
     icon_runtime: project_icon_generation::Runtime,
     terminals: terminal::Relays,
+    dashboards: dashboards::Dashboards,
     target_casts: target_browser::Casts,
     voice: voice::Relays,
     voice_calls: voice_call::Calls,
@@ -1024,6 +1036,7 @@ impl Core {
             upload_seq: 0,
             upload_preview_slots: Arc::new(tokio::sync::Semaphore::new(upload_preview::CONCURRENT_PREVIEWS)),
             terminals: Default::default(),
+            dashboards: Default::default(),
             target_casts: Default::default(),
             icon_runtime: Default::default(),
             voice: Default::default(),
@@ -1351,6 +1364,7 @@ impl Core {
             CoreEvent::InFlight(n) => self.in_flight = n,
             CoreEvent::SettleCandidates { epoch, candidates } => self.settle_candidates(epoch, candidates),
             CoreEvent::ViewsChanged { reply, views } => self.on_views_changed(reply, views),
+            CoreEvent::DashboardSettled { target, flags } => self.dashboard_settled_read_done(&target, flags),
             CoreEvent::TagsChanged { client, id, outcome, tags, views } => {
                 if outcome.is_ok() {
                     self.notify_all(ext::names::TAGS_CHANGED, to_value(&ext::TagsResult { tags }));
@@ -1688,6 +1702,7 @@ impl Core {
             self.notifications.reconsider(Instant::now());
         }
         self.terminal_window_closed(client);
+        self.dashboards_client_gone(client);
         self.target_browser_window_closed(client);
         self.voice_window_closed(client);
         self.voice_call_window_closed(client);
@@ -2016,6 +2031,7 @@ impl Core {
                 Err(e) => Some(Err(e)),
             },
             attach::names::INBOX_LIST => Some(Ok(self.inbox_list())),
+            attach::names::DASHBOARD_WATCH | attach::names::DASHBOARD_UNWATCH => self.dashboard_request(client, id, method, params),
             attach::names::INDEX_ROWS => self.index_rows(client, id, params),
             attach::names::INDEX_GET => Some(parse::<attach::ThreadRef>(params).map(|t| to_value(&self.index_get(client, &t)))),
             attach::names::CLIENT_VISIBILITY => Some(parse::<attach::ClientVisibilityParams>(params)
@@ -2774,6 +2790,7 @@ impl Core {
             self.send_kept(&t);
         }
         self.finish_views_changed(&views);
+        self.dashboards_views_changed(&views);
         if !views.is_empty() {
             self.activity.dirty = true;
             let urgent = views.iter().any(|v| {
@@ -3293,6 +3310,7 @@ impl Core {
         self.voice_call_target_closed(id);
         self.agent_call_target_closed(id);
         self.browser_target_closed(id);
+        self.dashboards_on_closed(id);
         let was_ready = conn.ready;
         // Batched events of this connection are still valid: commit them.
         self.flush_batches();
@@ -3324,6 +3342,7 @@ impl Core {
                 Pending::UploadPreview(read) => self.close_preview_read(read),
                 Pending::IconGeneration(_) => {}, // status is read on reconnect, never retry the turn
                 Pending::Terminal { client, id, .. } => self.reply(client, id, Err(err(ErrorCode::OutcomeUnknown, "target disconnected before answering terminal request"))),
+                Pending::DashboardWatch { client, id } => self.reply(client, id, Err(err(ErrorCode::TargetOffline, "the connection to the target dropped"))),
                 Pending::Voice { ask: voice::VoiceAsk::Quiet, .. } => {}
                 Pending::Voice { client, id, ask: voice::VoiceAsk::Start(opening) } => {
                     if let Some(next) = opening.waiting {
@@ -3485,6 +3504,7 @@ impl Core {
         let worktree_base = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::WorktreeBase));
         let schedules = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Schedules));
         let schedule_forge_events = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ScheduleForgeEvents));
+        let dashboards = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Dashboards));
         let remote_desktop = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::RemoteDesktop));
         let tailnet_enroll = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TailnetEnroll));
         let port_forward = self.preview_check(id).is_ok();
@@ -3511,6 +3531,7 @@ impl Core {
                 worktree_base,
                 schedules,
                 schedule_forge_events,
+                dashboards,
                 remote_desktop,
                 tailnet_enroll,
                 terminal_unavailable_reason: info.terminal_unavailable_reason.clone(),
@@ -3543,6 +3564,7 @@ impl Core {
         }
         self.refresh_target(id);
         self.inbox_on_ready(id);
+        self.dashboards_on_ready(id);
         self.icon_reconnected(id);
         self.send_rosters();
         self.reconcile_interrupted_families();
@@ -3977,6 +3999,14 @@ impl Core {
                     target.load.ping.record(sent_at.elapsed());
                 }
             }
+            Pending::DashboardWatch { client, id: rid } => self.dashboard_watch_answered(id, client, rid, outcome),
+            Pending::DashboardRewatch => self.dashboard_rewatch_answered(id, outcome),
+            Pending::DashboardList => self.dashboard_list_answered(id, outcome),
+            Pending::DashboardSettled => {
+                if let Err(e) = outcome {
+                    log(format!("{id}: dashboard/settled failed: {}", e.message));
+                }
+            }
             Pending::Ignore => {}
         }
     }
@@ -4117,6 +4147,7 @@ impl Core {
                 self.transfer_notification(id, &method, params);
             }
             Inbound::Other { method, params } if method == names::PROVIDER_RATE_LIMITS_UPDATED => self.limits_updated(id, params),
+            Inbound::Other { method, params } if method == names::DASHBOARD_CHANGED => self.dashboard_changed(id, params),
             Inbound::Other { method, params } if method == names::DISCOVERY_UPDATED => {
                 if let Ok(p) = serde_json::from_value::<hird_protocol::DiscoveryCapsResult>(params.clone()) {
                     self.store_discovery(id, p.caps);
@@ -5312,6 +5343,11 @@ impl Core {
             self.mesh_index_query(source, generation, peer_id, params.caller.clone(), params.query.clone());
             return;
         }
+        if let hird_protocol::MeshQuery::DashboardList(q) = &params.query {
+            let reply = self.dashboard_list_query(q);
+            self.respond_peer(source, generation, peer_id, names::MESH_QUERY, Ok(reply));
+            return;
+        }
         let dest = params.target.clone();
         if !self.targets.contains_key(&dest) {
             self.respond_peer(source, generation, peer_id, names::MESH_QUERY, Err(err(ErrorCode::TargetUnknown, format!("no target {dest}"))));
@@ -5319,7 +5355,7 @@ impl Core {
         }
         // Cloning a project for a worker (cross-machine-projects): only to a destination that
         // can, and a chunk of the bundle only up to its bound.
-        if let Some(e) = self.clone_query_refused(&dest, &params.query) {
+        if let Some(e) = self.clone_query_refused(&dest, &params.query).or_else(|| self.dashboard_query_refused(&dest, &params.query)) {
             self.respond_peer(source, generation, peer_id, names::MESH_QUERY, Err(e));
             return;
         }
@@ -5328,7 +5364,10 @@ impl Core {
                 | hird_protocol::MeshQuery::ListModels(_) | hird_protocol::MeshQuery::ThreadStates(_)
                 // Each is idempotent by its operation id: the caller asks again later.
                 | hird_protocol::MeshQuery::CloneCheck(_) | hird_protocol::MeshQuery::CloneStart(_)
-                | hird_protocol::MeshQuery::CloneChunk(_) | hird_protocol::MeshQuery::CloneStatus(_))
+                | hird_protocol::MeshQuery::CloneChunk(_) | hird_protocol::MeshQuery::CloneStatus(_)
+                // Read-only. `dashboardUpdate` and `dashboardRequestAccess` change state: no
+                // deadline, so an uncertain outcome is never asked again by the hub.
+                | hird_protocol::MeshQuery::DashboardGet(_))
             .then(|| Instant::now() + MESH_QUERY_TIMEOUT);
         let pending = Pending::MeshQuery { source: source.clone(), generation, peer_id: peer_id.clone(), deadline };
         if !self.send::<MeshQuery>(&dest, params, pending) {

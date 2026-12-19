@@ -723,6 +723,28 @@ catalogue! {
         /// **Delete** a schedule. Its runs stay as ordinary threads.
         ScheduleDelete = "schedule/delete" as SCHEDULE_DELETE:
             t::ScheduleIdParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        // ── Dashboards (docs/19-dashboards.md, under the `dashboards` feature) ──────────
+        /// Every dashboard of the target, published or not.
+        DashboardList = "dashboard/list" as DASHBOARD_LIST:
+            t::DashboardListParams => t::DashboardListResult, HostToDaemon, request Control, response Control;
+        /// One dashboard's snapshot: spec, values, revision, published, access.
+        DashboardGet = "dashboard/get" as DASHBOARD_GET:
+            t::DashboardThreadParams => t::DashboardSnapshot, HostToDaemon, request Control, response Bulk;
+        /// Start receiving a dashboard's changes in `dashboard/changed`; answers its snapshot.
+        DashboardWatch = "dashboard/watch" as DASHBOARD_WATCH:
+            t::DashboardThreadParams => t::DashboardSnapshot, HostToDaemon, request Control, response Bulk;
+        /// Stop receiving a dashboard's changes.
+        DashboardUnwatch = "dashboard/unwatch" as DASHBOARD_UNWATCH:
+            t::DashboardThreadParams => t::Empty, HostToDaemon, request Control, response Control;
+        /// A dashboard's last 200 accepted updates (**Activity**).
+        DashboardActivity = "dashboard/activity" as DASHBOARD_ACTIVITY:
+            t::DashboardThreadParams => t::DashboardActivityResult, HostToDaemon, request Control, response Control;
+        /// The owner thread's **Settled** flag (hub-owned): settled unpublishes, unsettled publishes.
+        DashboardSettled = "dashboard/settled" as DASHBOARD_SETTLED:
+            t::DashboardSettledParams => t::Empty, HostToDaemon, request Control, response Control;
+        /// The user changes a dashboard's **Access** list (revoke, or allow a thread).
+        DashboardAccessAnswer = "dashboard/access/answer" as DASHBOARD_ACCESS_ANSWER:
+            t::DashboardAccessAnswerParams => t::Empty, HostToDaemon, request Control, response Control, op;
         // ── Browser on the target (P638, under the `targetBrowser` feature) ─────────────
         /// The target's browsers and profiles, with the extension's state in each.
         TargetBrowserList = "targetBrowser/list" as TARGET_BROWSER_LIST:
@@ -825,6 +847,9 @@ catalogue! {
             t::ProviderRateLimitsParams => t::ProviderRateLimitsResult, HostToDaemon, request Control, response Control;
     }
     notifications {
+        /// A dashboard changed (docs/19-dashboards.md).
+        DashboardChanged = "dashboard/changed" as DASHBOARD_CHANGED:
+            t::DashboardChangedParams, DaemonToHost, Control;
         /// An instance's descriptor changed.
         ProviderUpdated = "provider/updated" as PROVIDER_UPDATED:
             t::ProviderUpdatedParams, DaemonToHost, Control;

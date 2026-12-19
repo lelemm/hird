@@ -29,6 +29,15 @@ through the same API. Read `Tab::diagnostics_since(cursor)` on a worker to get c
 exception and network history in order. Each of the two logs (console and network) retains
 up to 1,000 entries and 4 MiB of serialized payloads. A cursor starts at zero.
 
+## Dashboards
+
+`BrowserHost::open_dashboard(wake)` opens the bundled renderer (`dashboard/`, docs/19) in its own
+context with no network. Send `Action::DashboardPush(json)`; read `Event::Dashboard`
+(`OpenChat`, `Copy`, `Size`) — `Preview::dashboard_events` collects them. Check the renderer in a
+plain browser with `python3 -m http.server -d crates/hird-preview/dashboard` and
+`/test/fixture.html`, or in CEF with
+`cargo run -p hird-preview --example dashboard_probe -- out.ppm [dark] [width] [height]`.
+
 ## Dev run on Linux x64
 
 From the repository root, with Cargo on PATH and a graphical display:
