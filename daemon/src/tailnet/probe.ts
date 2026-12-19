@@ -6,7 +6,7 @@
 // tailscaled socket, never `tailscale.exe`), the service manager and linger, `hubs.json` (hub
 // nodes and names, never secrets), whether HIRD's listener runs, WSL facts (distro, networking
 // mode, the PC's name through interop `hostname.exe`, whether tailscaled starts with the
-// distro), and, when the hub names one, whether a key is in `authorized_keys`. The only
+// distro, whether the PC's Windows HIRD can be found through interop), and, when the hub names one, whether a key is in `authorized_keys`. The only
 // side effect is a test bind of port 47381 on the addresses the listener would bind, closed at
 // once.
 
@@ -19,7 +19,7 @@ import type {
 } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
 import type { RunResult } from "../util/exec.js";
-import { readHubs, TAILNET_PORT, type TailscaleRunner } from "./listener.js";
+import { defaultWindowsHird, readHubs, TAILNET_PORT, type TailscaleRunner, type WindowsHird } from "./listener.js";
 import { holdsKey } from "./ssh-key.js";
 
 export type ProbeRunner = (program: string, args: string[]) => Promise<RunResult>;
@@ -44,6 +44,9 @@ export interface ProbeDeps {
   testBind: (ip: string, port: number) => Promise<BindOutcome>;
   /** WSL interop is on. */
   interop: () => boolean;
+  /** Inside WSL: finds the PC's Windows HIRD as the listener does for the header target
+   *  `"windows"` (read only: one `cmd.exe` through interop). */
+  windowsHird?: () => Promise<WindowsHird>;
   authorizedKeys: string;
   port?: number;
 }
@@ -159,12 +162,16 @@ async function probeWsl(d: ProbeDeps): Promise<TailnetProbeWsl> {
   const networkingMode = mode.code === 0 ? mode.stdout.trim().split(/\r?\n/)[0]?.trim() : undefined;
   const pcName = (pc.code === 0 ? pc.stdout.trim().split(/\r?\n/)[0]?.trim() : undefined) || d.hostname || undefined;
   const atBoot = parseIsEnabled(boot);
+  // Whether Windows behind this distro could be reached: only asked while interop is on.
+  const win = d.interop() && d.windowsHird ? await d.windowsHird().catch(() => undefined) : undefined;
   return {
     distro: d.env.WSL_DISTRO_NAME ?? "",
     ...(networkingMode ? { networkingMode } : {}),
     ...(pcName ? { pcName } : {}),
     interop: d.interop(),
     ...(atBoot !== undefined ? { tailscaledAtBoot: atBoot } : {}),
+    // Found, or genuinely not installed; a timeout or a failed call says nothing.
+    ...(win && "exe" in win ? { windowsHird: true } : win?.notInstalled ? { windowsHird: false } : {}),
   };
 }
 
@@ -231,6 +238,7 @@ export function defaultProbeDeps(o: {
     hostname: os.hostname(),
     testBind,
     interop: interopOn,
+    ...(o.inWsl ? { windowsHird: defaultWindowsHird(o.env) } : {}),
     authorizedKeys: path.join(os.homedir(), ".ssh", "authorized_keys"),
   };
 }

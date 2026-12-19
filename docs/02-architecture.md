@@ -768,8 +768,9 @@ The hub builds the connector itself (`hird_transport::tailnet::TailnetConnector`
    own stable node id (`Self.ID`). A target with no secret for its node is not dialled: *HIRD
    has no secret for this machine; use Use Tailscale or Add machine again.*
 3. **Header.** One line of JSON, at most 16 KiB:
-   `{"target":"host"|{"wsl":{"distro":"Ubuntu","user":null}},"env":{"HIRD_…":"…"},"stage0Bytes":<n>,"nonce":N_h}`.
-   `env` carries only `HIRD_[A-Z0-9_]+` names with values free of line breaks and single
+   `{"target":"host"|"windows"|{"wsl":{"distro":"Ubuntu","user":null}},"env":{"HIRD_…":"…"},"stage0Bytes":<n>,"nonce":N_h}`.
+   `"windows"` is the PC's Windows behind a WSL distro that is the node (transport
+   `windows: {}`); the hub sends it only for such a target. `env` carries only `HIRD_[A-Z0-9_]+` names with values free of line breaks and single
    quotes (the rule of the SSH remote command); `stage0Bytes` is the length of the stage 0
    program; `nonce` is 32 random bytes, hex.
 4. **Proof** ([tailnet-hub-secret](decisions/tailnet-hub-secret.md)). The listener answers
@@ -787,9 +788,10 @@ The hub builds the connector itself (`hird_transport::tailnet::TailnetConnector`
    count=<n> 2>/dev/null)"' hird-stage0 'HIRD_…=…'…` as argv, with no shell in between (for a
    WSL target behind `wsl.exe -d <distro> [-u <user>] --`), and bridges the connection to it.
    The hub then does exactly what the SSH connector does: it writes the program first and runs
-   [stage 0](#stage-0) to the hand-over. With `"stage0":false` (a native Windows machine) the
-   listener already runs its installed `hirdd connect`, and the connection is the protocol
-   stream at once.
+   [stage 0](#stage-0) to the hand-over. With `"stage0":false` (a native Windows machine, or
+   `"target":"windows"`, for which the distro's listener runs the Windows HIRD's
+   `hird.exe local-daemon` through WSL interop) the listener already runs an installed
+   `hirdd connect`, and the connection is the protocol stream at once.
 
 The TCP connection is the target's one connection: no child, no second channel.
 
@@ -1111,8 +1113,9 @@ listens nowhere and looks again every 30 s. Each connection then goes through th
    once and more are closed. Whois has 10 s. The hub's identity is whois's `Node.StableID` and
    `Node.Name`, never anything the client sends.
 2. **One header line** from the hub (UTF-8 JSON, `\n`-terminated, at most 16 KiB, within 15 s):
-   `{"target":"host"|{"wsl":{"distro":…,"user":…|null}},"env":{"HIRD_…":"…"},"stage0Bytes":n,"nonce":N_h}`.
-   Env names match `^HIRD_[A-Z0-9_]+$`, values hold no `\n`, `\r` or `'`, and there are at most
+   `{"target":"host"|"windows"|{"wsl":{"distro":…,"user":…|null}},"env":{"HIRD_…":"…"},"stage0Bytes":n,"nonce":N_h}`.
+   The target is exactly one of these shapes (`"Windows"`, `{"windows":{}}` and the like are a
+   `badRequest`). Env names match `^HIRD_[A-Z0-9_]+$`, values hold no `\n`, `\r` or `'`, and there are at most
    64. `stage0Bytes` is an integer from 1 to 65536. `nonce` is 64 hex digits. A distro or user
    is non-empty, has no control characters and does not start with `-`.
 3. **Ownership.** `~/.hird/hubs.json` (`{"hubs":[{"node":"<StableID>","name":"…","secret":"<64 hex>"}]}`,
@@ -1135,7 +1138,31 @@ listens nowhere and looks again every 30 s. Each connection then goes through th
    this installation's own `hirdd connect` (`stage0:false`, with the header's `HIRD_` variables
    added to its environment). A WSL target runs `wsl.exe -d <distro> [-u <user>] --exec sh -c
    <same program> hird-stage0 …`, which is `--exec` as in the WSL transport, so no login shell
-   re-splits the program. A WSL target on Linux or macOS is a `badRequest`. Socket and child are
+   re-splits the program. A WSL target on Linux or macOS is a `badRequest`.
+   **Windows behind the distro's node** (`"target":"windows"`, in a WSL distro with its own
+   Tailscale node only; anywhere else a `badRequest`). Only after the hub's proof matched, the
+   listener looks for the PC's Windows HIRD by the rule of the `windowsInterop` transport (the
+   WSL-side path of the installed `hird.exe`): WSL interop must be on
+   (`/proc/sys/fs/binfmt_misc/WSLInterop` or `WSLInterop-late` reads `enabled`), and
+   `reg.exe query HKCU\…\Uninstall\{D4E51E77-CEB5-41FA-9AE5-81FBD3469914}_is1 /v
+   InstallLocation` (Windows Setup's record, [install](install.md#what-goes-where)) must name a
+   folder whose `hird.exe`, as `wslpath -u` gives it, exists. The query runs as `cmd.exe /d /c
+   "chcp 65001>nul & reg.exe query …"`, so the path arrives in UTF-8 (through a pipe `reg.exe`
+   alone writes the OEM code page, which would garble `C:\Users\João\…`). `cmd.exe` is Windows'
+   own (`wslpath -u C:\Windows\System32`, run from that folder), else the one on `PATH`. Each
+   interop call has 4 s, each `wslpath` 2 s, and the whole lookup 10 s, inside the hub's 15 s
+   wait for the reply. A found `hird.exe` is remembered for 5 minutes while the file exists; a
+   refusal is not. Otherwise the reply is `unavailable` with *Windows interop is off in this
+   distro…*, *HIRD is not installed on Windows on this PC…* or *…did not say in time…*. The child is that
+   `hird.exe local-daemon` (`stage0:false`, `os:"windows"`): the Windows HIRD's bridge to its
+   own `hirdd`, as a hub in this PC's WSL reaches it ([15](15-hub-transfer.md#what-keeps-a-distro-running-verified-2026-11-28-wsl-2630-systemdtrue)).
+   The header's `HIRD_` variables are added to its environment and named in `WSLENV`, so they
+   reach the Windows process. It runs as the Windows user who started the distro. One TCP
+   connection is one interop child, and nothing listens on Windows. The proof is the distro
+   node's (`T` is the distro's `Self.ID`, the secret its `hubs.json` entry). While the distro
+   is stopped its node is offline, so Windows behind it is *Offline* too: nothing starts or
+   keeps the distro running. A `hirdd` in a WSL distro with the tailnet listener advertises
+   `tailnetWindowsBridge`. Socket and child are
    piped both ways, and bytes that came after the hub's proof line go to the child first. The child's
    standard error goes to `hirdd listen`'s log, at most 16 KiB per connection. When the socket
    closes the child is killed, and when the child ends the socket is closed.

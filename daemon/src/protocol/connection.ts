@@ -33,6 +33,8 @@ export interface FrozenCoreHost {
   entraSignInSupported?(): boolean;
   hubHostSupported?(): boolean;
   tailnetEnrollSupported?(): boolean;
+  /** This distro's listener serves the header target `"windows"` (inside WSL only). */
+  tailnetWindowsBridgeSupported?(): boolean;
   textSearchSupported?(): boolean;
   channelsSupported?(): boolean;
   daemonInfo(): DaemonInfo;
@@ -450,6 +452,7 @@ export class ServerConnection implements ConnectionView {
     capabilities.push("budgetTimeLimit", "transcription", "voiceCall", "voiceCallLanguage", "voiceCallPresence");
     if (this.host.hubHostSupported?.()) capabilities.push("hubHost", "hubHostRoutes");
     if (this.host.tailnetEnrollSupported?.()) capabilities.push("tailnetEnroll", "sshKeyRemove", "tailnetProbe");
+    if (this.host.tailnetEnrollSupported?.() && this.host.tailnetWindowsBridgeSupported?.()) capabilities.push("tailnetWindowsBridge");
     if (this.host.textSearchSupported?.()) capabilities.push("textSearch");
     if (this.host.channelsSupported?.()) capabilities.push("channels", "dialogFiles");
     if (threadFamilyRetention) capabilities.push("threadFamilyRetention");

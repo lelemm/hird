@@ -11,8 +11,10 @@
   (`hub/tailnet/revert`) and **Forget SSH route** (`hub/tailnet/forgetSsh`; item 8), the reroute
   of a distro through its PC inside the move (item 9; no separate `hub/tailnet/reroute`: the
   single-target case is a move of that one target), the send hold and the running-turn count on
-  plan rows (item 10). Not built yet: Windows behind a distro's node (the reverse bridge, item
-  9b; such a row stays on SSH and says so), **Change node…**, and every window and phone page. Known limit of the plan: a PC side that
+  plan rows (item 10). **Built (part 2c):** Windows behind a distro's node (item 9b): the
+  distro listener's `{"target":"windows"}` through interop, the transport's `windows: {}`, the
+  feature `tailnetWindowsBridge`, the probe's `wsl.windowsHird`, and the move's reroute of such
+  a row once its distro serves this hub. Not built yet: **Change node…**, and every window and phone page. Known limit of the plan: a PC side that
   already serves this hub is recognised by its node (a distro's probe) or by its Tailscale
   HostName being the PC's name; one renamed on Tailscale is not, since the hub records no PC on
   a tailnet target. Builds on
@@ -304,6 +306,30 @@ has its parts:
 - **Order in the run:** the distro first (enrolled and verified), then the
   Windows target is rerouted to `{ node: D, windows: {} }` and verified, as any move. If the
   distro does not move, Windows stays on SSH and says why.
+
+**Built (part 2c, `wizard-windows-bridge`):** the listener and transport side of this bridge.
+The distro's `hirdd listen` accepts `{"target":"windows"}` only inside WSL with its own node,
+and only after the hub's proof (the distro node's secret). It then checks interop
+(`WSLInterop`/`WSLInterop-late` reads `enabled`), finds the Windows HIRD from Windows Setup's
+`InstallLocation` (`reg.exe query HKCU\…\Uninstall\{D4E51E77-…}_is1` inside `cmd.exe` after
+`chcp 65001`, so a non-ASCII path survives; then `wslpath -u`; at most 10 s, remembered 5
+minutes), and
+bridges one `hird.exe local-daemon` child with `"stage0":false, "os":"windows"`. It refuses with
+`unavailable` (*Windows interop is off in this distro…*, *HIRD is not installed on Windows on
+this PC…*) or `badRequest` (not a WSL distro). The hub's `TailnetTransport` has `windows: {}`
+(never with `wsl`: `hub/targets/add`/`update` refuse that), the connector sends the header, the
+Targets row reads *Windows on ‹PC› · through ‹distro-node› · Tailscale*, and a distro's `hirdd`
+advertises `tailnetWindowsBridge` so the wizard knows it can serve it. Not built here: the
+wizard's probe, plan and reroute that pick this route ([02](../02-architecture.md#tailnet)).
+Verified 2026-12-18 in a Windows 11 VM (WSL 3.0.5, an Ubuntu 24.04 WSL2 distro, HIRD
+0.1.0+1067 from Windows Setup): this listener code in the distro, with only `tailscale` faked,
+proved the secret, ran `hird.exe local-daemon` through interop, and the Windows `hirdd` answered
+`initialize`; interop off, `hird.exe` missing, `InstallLocation` missing and `reg.exe` off `PATH`
+each behaved as above. Checked again after the UTF-8 fix with HIRD installed in
+`C:\Programas\Instalação\HIRD` (OEM code page 437): plain `reg.exe` through the pipe wrote
+`Instala\x87ao`, the `chcp 65001` query read the path whole, the lookup took about 0.2 s, and a
+second connection used the remembered `hird.exe`. Not verified: two real tailnet nodes, and the listener as the distro's
+systemd user service.
 
 **While the distro is stopped** (its node offline on the tailnet), the distro's targets and the
 Windows target behind it are simply *Offline*, as any machine that is off. Turns on Windows keep

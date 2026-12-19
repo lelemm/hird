@@ -143,6 +143,24 @@ test("inside WSL: distro, networking mode, the PC's name through interop, tailsc
   assert.ok(!g.runs.some(l => l.includes("tailscale.exe")), "never Windows' Tailscale");
 });
 
+test("inside WSL with interop: whether the PC's Windows HIRD can be found, as the listener finds it", async () => {
+  let asked = 0;
+  const f = fake({ inWsl: true, answers: SYSTEMD });
+  f.deps.windowsHird = async () => { asked++; return { exe: "/mnt/c/HIRD/hird.exe" }; };
+  assert.equal((await probe(f.deps, {})).wsl?.windowsHird, true);
+  f.deps.windowsHird = async () => { asked++; return { error: "unavailable", message: "not installed", notInstalled: true }; };
+  assert.equal((await probe(f.deps, {})).wsl?.windowsHird, false);
+  // A timeout or a failed interop call is not "not installed": the field is left out.
+  f.deps.windowsHird = async () => { asked++; return { error: "unavailable", message: "cannot ask Windows where HIRD is installed: timeout" }; };
+  assert.equal((await probe(f.deps, {})).wsl?.windowsHird, undefined);
+  f.deps.windowsHird = async () => { asked++; throw new Error("spawn failed"); };
+  assert.equal((await probe(f.deps, {})).wsl?.windowsHird, undefined);
+  const g = fake({ inWsl: true, interop: false, answers: SYSTEMD });
+  g.deps.windowsHird = async () => { asked++; return { exe: "x" }; };
+  assert.equal((await probe(g.deps, {})).wsl?.windowsHird, undefined, "not asked while interop is off");
+  assert.equal(asked, 4);
+});
+
 test("the hub's key: present, absent, or the request refused when it is not a key", async () => {
   assert.equal((await probe(fake({ authorized: `ssh-ed25519 ${KEY} hird:box:abc\n` }).deps, { key: { key: KEY } })).key, "present");
   assert.equal((await probe(fake({ authorized: "ssh-ed25519 AAAAOther me\n" }).deps, { key: { key: KEY } })).key, "absent");

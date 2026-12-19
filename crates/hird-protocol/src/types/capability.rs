@@ -35,6 +35,12 @@ open_enum! {
         /// This target's `hirdd` answers `tailnet/probe`: a read-only check of what moving it to
         /// Tailscale would need (docs/design/ssh-to-tailnet-wizard.md).
         TailnetProbe = "tailnetProbe",
+        /// This target is a WSL distro with its own Tailscale node whose listener serves the
+        /// header target `"windows"`: the PC's Windows HIRD (`hird.exe local-daemon`) through
+        /// WSL interop (transport `tailnet` with `windows: {}`,
+        /// docs/design/ssh-to-tailnet-wizard.md). Readiness (interop on, Windows HIRD
+        /// installed) is checked on each connection.
+        TailnetWindowsBridge = "tailnetWindowsBridge",
         /// This target supports interactive PTY sessions.
         Terminal = "terminal",
         /// `hirdd` answers `desktop/endpoints` and `desktop/probe`: where the graphical desktop of this machine (the

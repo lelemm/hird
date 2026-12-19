@@ -87,8 +87,9 @@ fn stored_secret(data: &std::path::Path, node: &str) -> Option<TailnetSecret> {
 }
 
 /// `hirdd`'s listener on `m`'s address: proves the secret the hub keeps for `m`'s node, checks
-/// the hub's proof, and bridges to `host` (or to `wsl` for a header naming a distro).
-fn listener(m: &Machine, port: u16, host: FakeDaemon, wsl: Option<FakeDaemon>, data: std::path::PathBuf) -> (u16, Arc<Mutex<u32>>) {
+/// the hub's proof, and bridges to `host` (or to `behind` for a header naming a distro, or
+/// `"windows"` on a distro's own node).
+fn listener(m: &Machine, port: u16, host: FakeDaemon, wsl: Option<FakeDaemon>, data: std::path::PathBuf, headers: Arc<Mutex<Vec<Value>>>) -> (u16, Arc<Mutex<u32>>) {
     let count = Arc::new(Mutex::new(0));
     let seen = count.clone();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -100,12 +101,13 @@ fn listener(m: &Machine, port: u16, host: FakeDaemon, wsl: Option<FakeDaemon>, d
             tx.send(l.local_addr().unwrap().port()).unwrap();
             loop {
                 let Ok((s, _)) = l.accept().await else { return };
-                let (host, wsl, seen, data) = (host.clone(), wsl.clone(), seen.clone(), data.clone());
+                let (host, wsl, seen, data, headers) = (host.clone(), wsl.clone(), seen.clone(), data.clone(), headers.clone());
                 tokio::spawn(async move {
                     let mut s = BufReader::new(s);
                     let mut line = String::new();
                     s.read_line(&mut line).await.unwrap();
                     let header: Value = serde_json::from_str(&line).unwrap();
+                    headers.lock().unwrap().push(header["target"].clone());
                     let Some(secret) = stored_secret(&data, node) else {
                         s.get_mut().write_all(b"{\"error\":{\"code\":\"noSecret\",\"message\":\"none\"}}\n").await.unwrap();
                         return;
@@ -122,7 +124,8 @@ fn listener(m: &Machine, port: u16, host: FakeDaemon, wsl: Option<FakeDaemon>, d
                         s.get_mut().write_all(b"{\"error\":{\"code\":\"badProof\",\"message\":\"bad\"}}\n").await.unwrap();
                         return;
                     }
-                    let daemon = if header["target"].get("wsl").is_some() { wsl.expect("a distro behind this machine") } else { host };
+                    let behind = header["target"].get("wsl").is_some() || header["target"] == "windows";
+                    let daemon = if behind { wsl.expect("a target behind this machine") } else { host };
                     *seen.lock().unwrap() += 1;
                     s.get_mut().write_all(b"{\"ok\":true,\"os\":\"linux\",\"stage0\":false}\n").await.unwrap();
                     let stream = daemon.connect(&ConnectCtx::default()).await.unwrap();
@@ -159,6 +162,8 @@ struct Rig {
     home: Home,
     daemons: Vec<(Machine, FakeDaemon, Option<FakeDaemon>)>,
     dialled: HashMap<&'static str, Arc<Mutex<u32>>>,
+    /// The header targets each listener read.
+    headers: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Rig {
@@ -178,7 +183,7 @@ impl Rig {
                 (m.clone(), d, None)
             })
             .collect();
-        Self { home, daemons, dialled: HashMap::new() }
+        Self { home, daemons, dialled: HashMap::new(), headers: Arc::default() }
     }
 
     fn daemon(&self, name: &str) -> FakeDaemon {
@@ -189,7 +194,7 @@ impl Rig {
         let data = self.home.paths().data_dir;
         let mut port = 0;
         for (m, d, wsl) in &self.daemons {
-            let (p, dialled) = listener(m, port, d.clone(), wsl.clone(), data.clone());
+            let (p, dialled) = listener(m, port, d.clone(), wsl.clone(), data.clone(), self.headers.clone());
             port = p;
             self.dialled.insert(m.name, dialled);
         }
@@ -519,5 +524,150 @@ fn a_distro_over_ssh_is_rerouted_through_its_pc_after_the_pc_moves() {
     assert!(matches!(transport(&c, "ubuntu"), TargetTransport::Ssh(_)));
     assert!(stored_secret(&rig.home.paths().data_dir, PC.node).is_some(), "the PC still proves it");
     assert!(rig.daemon("pc").family_calls().iter().all(|(m, _)| m != names::TAILNET_RELEASE));
+    hub.shutdown();
+}
+
+/// A WSL distro with its own Tailscale node, `PC` (WSL gives the node the PC's host name), whose
+/// `hirdd` serves it; Windows on the same PC (not on the tailnet) as the SSH target `win` behind it.
+const UBU: Machine = Machine { node: "nUbuPc5CNTRL", name: "PC", os: "linux", ip: Ipv4Addr::new(127, 0, 0, 6) };
+
+fn windows_behind_rig(bridge: bool, windows_hird: bool) -> (Rig, FakeDaemon) {
+    let mut rig = Rig::new(&[UBU]);
+    let mut features = vec![Capability::TailnetEnroll, Capability::TailnetProbe, Capability::SshKeyRemove];
+    if bridge {
+        features.push(Capability::TailnetWindowsBridge);
+    }
+    rig.daemon("PC").set_features(features);
+    let mut p = probe(&UBU);
+    p["hostname"] = json!("PC");
+    p["wsl"] = json!({ "distro": "Ubuntu", "networkingMode": "nat", "pcName": "PC", "interop": true, "tailscaledAtBoot": true, "windowsHird": windows_hird });
+    rig.daemon("PC").set_family_answer(names::TAILNET_PROBE, Ok(p));
+    let win = FakeDaemon::new("win");
+    win.set_features(vec![Capability::TailnetEnroll, Capability::TailnetProbe, Capability::SshKeyRemove]);
+    win.set_family_answer(
+        names::TAILNET_PROBE,
+        Ok(json!({
+            "os": "windows", "hostname": "PC", "user": "leandro",
+            "tailscale": { "state": "stopped", "tagged": false },
+            "service": { "kind": "windows" },
+            "port": { "state": "notChecked" }, "listening": false, "hubs": []
+        })),
+    );
+    win.set_family_answer(names::SSH_KEY_REMOVE, Ok(json!({ "removed": true })));
+    rig.home.fakes.add(&win);
+    rig.daemons[0].2 = Some(win.clone());
+    let windows = json!({ "id": "t-win", "name": "win", "transport": { "kind": "ssh", "host": "win.lan", "user": "dev" }, "enabled": true });
+    rig.seed(&[windows], Some("win"));
+    (rig, win)
+}
+
+#[test]
+fn windows_is_rerouted_behind_its_distros_own_node_after_the_distro_moves() {
+    let (mut rig, win) = windows_behind_rig(true, true);
+    let hub = rig.start();
+    let c = hub.client();
+    connect_all(&c, &["PC", "win"]);
+
+    // The plan: the distro is the node, Windows goes through it.
+    let plan = c.call(attach::names::TAILNET_PLAN, json!({})).expect("plan");
+    let rows = plan["machines"][0]["rows"].as_array().unwrap();
+    let w = rows.iter().find(|r| r["name"] == "win").unwrap();
+    assert_eq!((w["kind"].as_str(), w["state"].as_str(), w["through"].as_str()), (Some("windowsThroughDistro"), Some("through"), Some("Ubuntu")), "{plan}");
+
+    c.call(attach::names::TAILNET_MIGRATE, json!({ "opId": "mvw", "targets": [id("win"), id("PC")] })).unwrap();
+    let done = wait_run(&c, "the move", |r| r.state == HubTailnetRunState::Finished);
+    let order: Vec<&str> = done.targets.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(order, vec!["PC", "win"], "the distro (the node) before Windows behind it");
+    assert_eq!(state_of(&done, "PC"), HubTailnetMoveState::Moved, "{done:#?}");
+    let p = done.targets.iter().find(|t| t.name == "win").unwrap();
+    assert_eq!(p.state, HubTailnetMoveState::Moved, "{p:?}");
+    assert!(p.reroute);
+    assert!(done.question.is_none(), "no pause");
+    assert!(win.family_calls().iter().all(|(m, _)| m != names::TAILNET_ENROLL), "no enrolment on Windows");
+    assert_eq!(rig.enrolls("PC").len(), 1);
+
+    // Windows is reached through the distro's node, under the same id, with its SSH route kept,
+    // proving the distro node's secret; HIRD's key went over the new connection.
+    let TargetTransport::Tailnet(t) = transport(&c, "win") else { panic!("win is not on Tailscale") };
+    assert_eq!((t.node.as_str(), t.host.as_str(), t.wsl.is_none(), t.windows.is_some()), (UBU.node, "PC.tail0.ts.net", true, true));
+    c.wait_status(&id("win"), ConnectionStatus::Connected);
+    assert!(rig.headers.lock().unwrap().iter().any(|h| h == "windows"), "{:?}", rig.headers.lock().unwrap());
+    let entry = c.targets().into_iter().find(|t| t.id == id("win")).unwrap();
+    assert_eq!(entry.previous_ssh.as_ref().map(|s| s.host.clone()), Some("win.lan".into()));
+    assert_eq!(p.key, Some(attach::HubTailnetKey::Revoked), "{p:?}");
+    assert!(win.family_calls().iter().any(|(m, _)| m == names::SSH_KEY_REMOVE));
+
+    // Back to SSH for Windows: the distro keeps serving this hub, nothing is released.
+    let r = c.call(attach::names::TAILNET_REVERT, json!({ "opId": "back-w", "id": id("win") })).unwrap();
+    assert!(r.get("released").is_none(), "{r}");
+    assert!(matches!(transport(&c, "win"), TargetTransport::Ssh(_)));
+    assert!(stored_secret(&rig.home.paths().data_dir, UBU.node).is_some(), "the distro still proves it");
+    assert!(rig.daemon("PC").family_calls().iter().all(|(m, _)| m != names::TAILNET_RELEASE));
+    hub.shutdown();
+}
+
+#[test]
+fn windows_stays_on_ssh_with_the_reason_when_the_distros_hird_cannot_reach_it() {
+    // An older HIRD in the distro (no tailnetWindowsBridge): the plan says what to do, and the
+    // run moves the distro and leaves Windows on SSH, saying why.
+    let (mut rig, win) = windows_behind_rig(false, true);
+    let hub = rig.start();
+    let c = hub.client();
+    connect_all(&c, &["PC", "win"]);
+    let plan = c.call(attach::names::TAILNET_PLAN, json!({})).expect("plan");
+    let w = plan["machines"][0]["rows"].as_array().unwrap().iter().find(|r| r["name"] == "win").unwrap().clone();
+    assert_eq!(w["state"], "needsFix", "{w}");
+    assert!(w["fixes"].as_array().unwrap().iter().any(|f| f["text"] == "Update HIRD in Ubuntu: this version cannot reach Windows through it."), "{w}");
+
+    c.call(attach::names::TAILNET_MIGRATE, json!({ "opId": "mvx", "targets": [id("win"), id("PC")] })).unwrap();
+    let done = wait_run(&c, "the move", |r| r.state == HubTailnetRunState::Finished);
+    assert_eq!(state_of(&done, "PC"), HubTailnetMoveState::Moved);
+    let p = done.targets.iter().find(|t| t.name == "win").unwrap();
+    assert_eq!(p.state, HubTailnetMoveState::Stayed, "{p:?}");
+    assert_eq!(p.text, "Update HIRD in Ubuntu: this version cannot reach Windows through it. Nothing was changed.");
+    assert!(matches!(transport(&c, "win"), TargetTransport::Ssh(_)));
+
+    // Moved anyway: the run checks the distro's HIRD itself and still leaves Windows on SSH.
+    c.call(attach::names::TAILNET_MIGRATE, json!({ "opId": "mvy", "targets": [id("win")], "anyway": [id("win")] })).unwrap();
+    let done = wait_run(&c, "the second move", |r| r.op_id.as_str() == "mvy" && r.state == HubTailnetRunState::Finished);
+    let p = done.targets.iter().find(|t| t.name == "win").unwrap();
+    assert_eq!(p.state, HubTailnetMoveState::Stayed, "{p:?}");
+    assert!(p.text.contains("cannot reach Windows yet (update it)"), "{}", p.text);
+    assert!(matches!(transport(&c, "win"), TargetTransport::Ssh(_)));
+    assert!(!rig.headers.lock().unwrap().iter().any(|h| h == "windows"), "Windows was never dialled");
+    assert!(win.family_calls().iter().all(|(m, _)| m != names::SSH_KEY_REMOVE));
+    hub.shutdown();
+}
+
+#[test]
+fn a_distro_that_cannot_find_hird_on_windows_says_install_it() {
+    let (mut rig, _win) = windows_behind_rig(true, false);
+    let hub = rig.start();
+    let c = hub.client();
+    connect_all(&c, &["PC", "win"]);
+    let plan = c.call(attach::names::TAILNET_PLAN, json!({})).expect("plan");
+    let w = plan["machines"][0]["rows"].as_array().unwrap().iter().find(|r| r["name"] == "win").unwrap().clone();
+    assert_eq!(w["state"], "needsFix", "{w}");
+    assert!(w["fixes"].as_array().unwrap().iter().any(|f| f["text"] == "Install HIRD on Windows on PC."), "{w}");
+    hub.shutdown();
+}
+
+#[test]
+fn windows_stays_on_ssh_when_its_distros_move_fails() {
+    let (mut rig, win) = windows_behind_rig(true, true);
+    rig.daemon("PC").set_family_answer(names::TAILNET_ENROLL, Err(ErrorObject::new(ErrorCode::InternalError, "systemctl --user failed")));
+    let hub = rig.start();
+    let c = hub.client();
+    connect_all(&c, &["PC", "win"]);
+    c.call(attach::names::TAILNET_MIGRATE, json!({ "opId": "mvz", "targets": [id("win"), id("PC")] })).unwrap();
+    let done = wait_run(&c, "the move", |r| r.state == HubTailnetRunState::Finished);
+    assert_eq!(state_of(&done, "PC"), HubTailnetMoveState::Stayed, "{done:#?}");
+    let w = done.targets.iter().find(|t| t.name == "win").unwrap();
+    assert_eq!(w.state, HubTailnetMoveState::Stayed, "{w:?}");
+    assert_eq!(w.text, "Ubuntu does not use Tailscale in this hub, so win stays on SSH. Nothing was changed.");
+    assert!(matches!(transport(&c, "PC"), TargetTransport::Ssh(_)));
+    assert!(matches!(transport(&c, "win"), TargetTransport::Ssh(_)));
+    assert!(!rig.headers.lock().unwrap().iter().any(|h| h == "windows"), "Windows was never dialled");
+    assert!(win.family_calls().iter().all(|(m, _)| m != names::SSH_KEY_REMOVE && m != names::TAILNET_ENROLL));
     hub.shutdown();
 }

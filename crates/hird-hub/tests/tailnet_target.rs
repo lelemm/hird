@@ -157,6 +157,26 @@ fn a_tailnet_target_is_dialled_where_tailscale_says_and_waits_while_offline() {
     assert_eq!(headers.lock().unwrap()[1]["target"], json!({ "wsl": { "distro": "Ubuntu", "user": null } }));
     c.wait_status(&entry.id, ConnectionStatus::Connected);
 
+    // Windows behind a distro's node (`windows: {}`): the header says `"windows"`, and the same
+    // secret (the node's) is proved. Both `wsl` and `windows` at once is refused, by add and update.
+    let both = json!({ "kind": "tailnet", "node": NODE, "host": "box.tail0.ts.net", "wsl": { "distro": "Ubuntu" }, "windows": {} });
+    let e = c.call(attach::names::TARGETS_UPDATE, json!({ "id": entry.id, "transport": both })).unwrap_err();
+    assert!(e.message.contains("not both"), "{e:?}");
+    let e = c.call(attach::names::TARGETS_ADD, json!({ "name": "both", "transport": both, "enabled": false })).unwrap_err();
+    assert!(e.message.contains("not both"), "{e:?}");
+    assert!(!c.targets().iter().any(|t| t.name.as_str() == "both"), "nothing was added");
+    let updated = c
+        .call(attach::names::TARGETS_UPDATE, json!({
+            "id": entry.id,
+            "transport": { "kind": "tailnet", "node": NODE, "host": "box.tail0.ts.net", "windows": {} }
+        }))
+        .expect("update to Windows behind the node");
+    assert_eq!(updated["target"]["transport"]["windows"], json!({}));
+    assert!(updated["target"]["transport"].get("wsl").is_none());
+    wait_until("the reconnection for Windows", || headers.lock().unwrap().len() == 3);
+    assert_eq!(headers.lock().unwrap()[2]["target"], json!("windows"));
+    c.wait_status(&entry.id, ConnectionStatus::Connected);
+
     // Removing the target forgets its secret: it is not carried by a move or reused.
     assert!(SecretStore::new(&home.paths().data_dir).get(NODE).unwrap().is_some());
     c.call(attach::names::TARGETS_REMOVE, json!({ "id": entry.id })).expect("remove");

@@ -767,6 +767,10 @@ export class Daemon implements FrozenCoreHost {
 
   tailnetEnrollSupported() { return this.tailnet !== undefined; }
 
+  /** A WSL distro's listener can reach the PC's Windows HIRD through interop (the header target
+   *  `"windows"`); whether it is ready is checked on each such connection. */
+  tailnetWindowsBridgeSupported() { return this.tailnet !== undefined && this.tailnet.d.platform === "linux" && this.tailnet.d.inWsl; }
+
   textSearchSupported() { return this.core.textSearch?.available === true; }
   channelsSupported() { return !this.config.noSocket; }
 

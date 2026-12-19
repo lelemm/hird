@@ -280,6 +280,41 @@ async fn without_stage0_the_stream_is_the_protocol_at_once() {
     assert_eq!(header, json!({ "target": { "wsl": { "distro": "Ubuntu", "user": null } }, "env": { "HIRD_HOME": "/h" }, "stage0Bytes": STAGE0.len() }));
 }
 
+/// Windows behind a distro's node: the header says `"windows"`, the distro's listener answers
+/// `"stage0":false` (it runs `hird.exe local-daemon` through interop), and the connection is the
+/// Windows `hirdd`'s protocol stream at once. A distro that cannot reach Windows says why.
+#[tokio::test(flavor = "current_thread")]
+async fn windows_behind_a_distro_node_is_the_protocol_at_once() {
+    let (port, seen) = listener(|mut s, _| async move {
+        s.get_mut().write_all(b"{\"ok\":true,\"os\":\"windows\",\"stage0\":false}\nwin").await.unwrap();
+        let mut buf = [0u8; 64];
+        let n = s.read(&mut buf).await.unwrap();
+        s.get_mut().write_all(&buf[..n]).await.unwrap();
+    })
+    .await;
+    let c = config(port, TailnetTarget::Windows, vec![LOOPBACK]);
+    assert_eq!(c.label(), "Windows through box.example.ts.net over Tailscale");
+    let mut stream = TailnetConnector::new(c).connect(&ConnectCtx::default()).await.expect("connected");
+    let mut first = [0u8; 3];
+    stream.reader.read_exact(&mut first).await.unwrap();
+    assert_eq!(&first, b"win");
+    stream.writer.write_all(b"ping").await.unwrap();
+    stream.writer.flush().await.unwrap();
+    let mut back = [0u8; 4];
+    stream.reader.read_exact(&mut back).await.unwrap();
+    assert_eq!(&back, b"ping", "no stage 0 was sent: the first bytes are the hub's own");
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.proof_ok, "the distro node's secret was proved");
+    assert_eq!(seen.header.unwrap()["target"], json!("windows"));
+
+    let (port, _) = listener(|mut s, _| async move {
+        write_json(&mut s, &json!({ "error": { "code": "unavailable", "message": "HIRD is not installed on Windows on this PC." } })).await;
+    })
+    .await;
+    let e = TailnetConnector::new(config(port, TailnetTarget::Windows, vec![LOOPBACK])).connect(&ConnectCtx::default()).await.unwrap_err();
+    assert!(e.to_string().contains("HIRD is not installed on Windows on this PC."), "{e}");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn each_refusal_carries_the_listeners_sentence() {
     let e = refused_with(json!({ "error": { "code": "notOwner", "message": "This machine belongs to another hub.", "hubs": ["office-pc"] } })).await;

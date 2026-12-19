@@ -664,6 +664,17 @@ fn file_view_missing() -> ErrorObject {
     err(ErrorCode::CapabilityMissing, "the target daemon does not support the worktree browser (fileView)")
 }
 
+/// Why a tailnet transport naming both a WSL distro and Windows cannot be a target.
+const BOTH_WSL_AND_WINDOWS: &str = "a Tailscale target is a WSL distro or Windows behind a distro, not both";
+
+/// Refuses a transport no connector can serve: a tailnet target with both `wsl` and `windows`.
+fn check_transport(transport: &attach::TargetTransport) -> Result<(), ErrorObject> {
+    match transport {
+        attach::TargetTransport::Tailnet(n) if n.wsl.is_some() && n.windows.is_some() => Err(err(ErrorCode::InvalidParams, BOTH_WSL_AND_WINDOWS)),
+        _ => Ok(()),
+    }
+}
+
 fn hub_err(code: &str, message: impl Into<String>) -> ErrorObject {
     ErrorObject::new(ErrorCode::from_wire(code), message)
 }
@@ -2855,6 +2866,7 @@ impl Core {
             // Tailnet targets: the hub's own connector, which asks its Tailscale where the
             // machine is on every attempt.
             // Its secret is read here, never kept in settings or shown.
+            (attach::TargetTransport::Tailnet(n), _) if n.wsl.is_some() && n.windows.is_some() => Err(BOTH_WSL_AND_WINDOWS.into()),
             (attach::TargetTransport::Tailnet(n), _) => match &self.cfg.tailnet_targets {
                 Some(defaults) => {
                     let secret = crate::tailnet_secrets::SecretStore::new(&self.cfg.paths.data_dir).get(&n.node).unwrap_or_else(|e| {
@@ -2973,6 +2985,7 @@ impl Core {
         if name.is_empty() || !self.settings.name_is_free(name, None) {
             return Err(hub_err(ext::codes::NAME_TAKEN, format!("a target named {name:?} already exists, or the name is empty")));
         }
+        check_transport(&p.transport)?;
         let def = TargetDef {
             id: TargetId::new(new_id("t")),
             name: TargetName::new(name),
@@ -3014,6 +3027,9 @@ impl Core {
             if name.is_empty() || !self.settings.name_is_free(name, Some(&p.id)) {
                 return Err(hub_err(ext::codes::NAME_TAKEN, format!("a target named {name:?} already exists, or the name is empty")));
             }
+        }
+        if let Some(transport) = &p.transport {
+            check_transport(transport)?;
         }
         let before = self.settings.targets[index].clone();
         if let Some(name) = &p.name {
