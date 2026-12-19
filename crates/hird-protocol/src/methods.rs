@@ -292,6 +292,13 @@ catalogue! {
         /// Stop serving this hub over Tailscale (the target is removed from it).
         TailnetRelease = "tailnet/release" as TAILNET_RELEASE:
             t::TailnetReleaseParams => t::TailnetReleaseResult, HostToDaemon, request Control, response Control, op;
+        /// Remove the SSH key HIRD installed for this user from `~/.ssh/authorized_keys` (after
+        /// a switch to Tailscale has connected), and HIRD's record of it.
+        SshKeyRemove = "sshKey/remove" as SSH_KEY_REMOVE:
+            t::SshKeyRemoveParams => t::SshKeyRemoveResult, HostToDaemon, request Control, response Control, op;
+        /// What moving this target to Tailscale would need, read only: nothing is written.
+        TailnetProbe = "tailnet/probe" as TAILNET_PROBE:
+            t::TailnetProbeParams => t::TailnetProbeResult, HostToDaemon, request Control, response Control;
 
         // ── Providers ──────────────────────────────────────────────────────────────────
         /// All provider instances on the target, each with a full descriptor.

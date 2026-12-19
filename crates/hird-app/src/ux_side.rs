@@ -346,7 +346,8 @@ fn meta_width(ui: &Ui, it: &MetaItem) -> f32 {
         MetaKind::Git { parts } => parts.iter().map(|g| symbols_width(ui, &g.text, &f)).sum::<f32>() + space::XS * parts.len().saturating_sub(1) as f32,
         MetaKind::Workers { count } => META_GLYPH + space::XS + width(ui, &count.to_string(), f),
         MetaKind::Pr(pr) => width(ui, &pr.text, font(BOLD_CAPTION)),
-        MetaKind::PrState { text: t } | MetaKind::Model { name: t } | MetaKind::Target { name: t } => width(ui, t, f),
+        MetaKind::PrState { text: t } | MetaKind::Model { name: t } => width(ui, t, f),
+        MetaKind::Target { name } => META_GLYPH + space::XS + width(ui, name, f),
         MetaKind::Schedule { name } => META_GLYPH + space::XS + width(ui, name, f),
     }
 }
@@ -410,7 +411,12 @@ fn meta_item(ui: &Ui, p: &Palette, x: f32, top: f32, it: &MetaItem, room: Option
             let ink = put(painter, galley(ui, &pr.text, font(BOLD_CAPTION), c), x, top, h, c);
             Rect::from_min_max(pos2(ink.left(), top), pos2(ink.right(), top + h))
         }
-        MetaKind::PrState { text: t } | MetaKind::Model { name: t } | MetaKind::Target { name: t } => put(painter, galley(ui, t, f, c2), x, top, h, c2),
+        MetaKind::PrState { text: t } | MetaKind::Model { name: t } => put(painter, galley(ui, t, f, c2), x, top, h, c2),
+        // The machine the thread runs on: a monitor before its name.
+        MetaKind::Target { name } => {
+            ux::glyph(painter, pos2(x + META_GLYPH / 2.0, mid), META_GLYPH, icon::MONITOR, c2);
+            start.union(put(painter, galley(ui, name, f, c2), x + META_GLYPH + space::XS, top, h, c2))
+        }
     }
 }
 

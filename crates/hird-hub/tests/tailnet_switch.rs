@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use support::{FakeDaemon, Home, wait_until};
 use hird_hub::TailnetDefaults;
-use hird_hub::tailnet::{NodeStatus, Tailnet, ThisNode};
+use hird_hub::tailnet::{NodeStatus, OwnNode, OwnNodes, Tailnet, ThisNode};
 use hird_protocol::attach::{self, ConnectionStatus, TargetEntry, TargetTransport};
 use hird_protocol::methods::names;
 use hird_protocol::Capability;
@@ -25,8 +25,12 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 const NODE: &str = "nBox11CNTRL";
 const HUB: &str = "nHub22CNTRL";
 
-/// A tailnet where this hub is `HUB` and the machine `NODE` is online at 127.0.0.1.
-struct Fake;
+/// A tailnet where this hub is `HUB` and the machine `NODE` is online at 127.0.0.1. Unless
+/// `box_elsewhere`, `NODE` (`box.tail0.ts.net`, 100.64.0.2) is a machine of the hub's own login.
+#[derive(Clone, Copy, Default)]
+struct Fake {
+    box_elsewhere: bool,
+}
 
 impl Tailnet for Fake {
     fn this_node(&self) -> BoxFuture<'static, Result<ThisNode, String>> {
@@ -41,6 +45,21 @@ impl Tailnet for Fake {
     }
     fn hub_node(&self) -> BoxFuture<'static, Result<hird_protocol::TailnetHub, String>> {
         Box::pin(async { Ok(hird_protocol::TailnetHub { node: HUB.into(), name: "hub.tail0.ts.net".into() }) })
+    }
+    fn own_nodes(&self) -> BoxFuture<'static, Result<OwnNodes, String>> {
+        let node = |node: &str, name: &str, ip: u8| OwnNode {
+            node: node.into(),
+            name: name.into(),
+            dns_name: Some(format!("{name}.tail0.ts.net")),
+            addresses: vec![IpAddr::V4(Ipv4Addr::new(100, 64, 0, ip))],
+            os: "linux".into(),
+            online: true,
+        };
+        let mut nodes = vec![node(HUB, "hub", 1)];
+        if !self.box_elsewhere {
+            nodes.push(node(NODE, "box", 2));
+        }
+        Box::pin(async move { Ok(OwnNodes { login: "me@example.com".into(), nodes }) })
     }
 }
 
@@ -109,6 +128,7 @@ struct Rig {
     home: Home,
     daemon: FakeDaemon,
     dialled: Arc<Mutex<u32>>,
+    tailnet: Fake,
 }
 
 impl Rig {
@@ -118,14 +138,14 @@ impl Rig {
         daemon.set_features(vec![Capability::TailnetEnroll]);
         home.fakes.add(&daemon);
         let (_, dialled) = (0, Arc::new(Mutex::new(0)));
-        Self { home, daemon, dialled }
+        Self { home, daemon, dialled, tailnet: Fake::default() }
     }
 
     fn start(&mut self) -> support::RunningHub {
         let (port, dialled) = listener(self.daemon.clone(), self.home.paths().data_dir);
         self.dialled = dialled;
         let mut config = self.home.config();
-        config.tailnet = Arc::new(Fake);
+        config.tailnet = Arc::new(self.tailnet);
         config.tailnet_targets = Some(Arc::new(TailnetDefaults { port, bundle: None, env: Vec::new(), runtime: None }));
         self.home.start_with(config)
     }
@@ -175,6 +195,7 @@ fn use_tailscale_switches_the_same_target_and_shows_needs() {
 
     let r = c.call(attach::names::TAILNET_SWITCH, json!({ "opId": "op-switch-1", "id": before.id })).expect("switched");
     assert_eq!(r["switched"], true);
+    assert_eq!(r["connected"], true, "it answered over Tailscale before the switch did");
     assert_eq!(r["key"], json!({ "kind": "none" }), "HIRD had installed no key");
     assert_eq!(r["needs"][0]["kind"], "linger", "needs are passed on as warnings");
     let after = entry(&r["target"]);
@@ -198,7 +219,10 @@ fn use_tailscale_switches_the_same_target_and_shows_needs() {
     wait_until("the tailnet connection", || *rig.dialled.lock().unwrap() == 1 && rig.daemon.connects() == 2);
     c.wait_status(&before.id, ConnectionStatus::Connected);
     let steps = progress_steps(&c);
-    assert!(steps.contains(&"enroll".to_owned()) && steps.contains(&"switch".to_owned()), "{steps:?}");
+    for step in ["enroll", "check", "verify"] {
+        assert!(steps.contains(&step.to_owned()), "{step}: {steps:?}");
+    }
+    assert!(!rig.home.paths().data_dir.join("tailnet").join("ops.json").exists(), "a finished operation leaves no record");
 
     // The same operation id is not run twice at once, and an SSH-only action refuses a
     // tailnet target.
@@ -457,5 +481,143 @@ fn a_second_users_target_of_a_machine_cannot_use_tailscale() {
     c.call(attach::names::TARGETS_ADD, json!({ "name": "alice-ubuntu", "transport": { "kind": "tailnet", "node": NODE, "host": "box.tail0.ts.net", "wsl": { "distro": "Ubuntu" } }, "enabled": false })).unwrap();
     let r = c.call(attach::names::TAILNET_SWITCH, json!({ "opId": "op-3", "id": by_node.id })).expect("switched");
     assert_eq!(r["switched"], true, "{r}");
+    hub.shutdown();
+}
+
+/// The machine must be on the hub's own Tailscale login: its listener admits only that login, so a
+/// machine signed in elsewhere could never be reached. The enrolment is undone over the same
+/// connection and nothing is switched.
+#[test]
+fn a_machine_on_another_tailscale_login_is_not_switched() {
+    let mut rig = Rig::new("box");
+    rig.tailnet = Fake { box_elsewhere: true };
+    rig.daemon.set_family_answer(names::TAILNET_ENROLL, Ok(enrolled(true)));
+    rig.daemon.set_family_answer(names::TAILNET_RELEASE, Ok(json!({ "remaining": [], "uninstalled": true })));
+    let hub = rig.start();
+    let c = hub.client();
+    let t = entry(&c.call(attach::names::TARGETS_ADD, json!({ "name": "box", "transport": { "kind": "ssh", "host": "box.lan" }, "enabled": true })).unwrap()["target"]);
+    c.wait_status(&t.id, ConnectionStatus::Connected);
+    let e = c.call(attach::names::TAILNET_SWITCH, json!({ "opId": "op-1", "id": t.id })).unwrap_err();
+    assert!(e.message.contains("not signed in to Tailscale as me@example.com") && e.message.contains("Nothing was switched"), "{e:?}");
+    wait_until("the undo", || rig.daemon.family_calls().iter().any(|(m, p)| m == names::TAILNET_RELEASE && p["opId"] == "op-1-undo" && p["node"] == HUB));
+    assert!(matches!(c.targets()[0].transport, TargetTransport::Ssh(_)), "still SSH");
+    assert!(stored_secrets(&rig.home.paths().data_dir).is_empty(), "no secret kept");
+    assert_eq!(*rig.dialled.lock().unwrap(), 0);
+    hub.shutdown();
+}
+
+/// One user per machine, by node before anything is sent: the SSH host is an address of a
+/// machine of the login that already has a host Tailscale target.
+#[test]
+fn a_second_user_of_a_tailnet_machine_named_by_its_address_is_refused_before_enrolling() {
+    let mut rig = Rig::new("box");
+    rig.daemon.set_family_answer(names::TAILNET_ENROLL, Ok(enrolled(true)));
+    let hub = rig.start();
+    let c = hub.client();
+    c.call(attach::names::TARGETS_ADD, json!({ "name": "alice", "transport": { "kind": "tailnet", "node": NODE, "host": "box.tail0.ts.net" }, "enabled": false })).unwrap();
+    let bob = entry(&c.call(attach::names::TARGETS_ADD, json!({ "name": "box", "transport": { "kind": "ssh", "host": "100.64.0.2", "user": "bob" }, "enabled": true })).unwrap()["target"]);
+    c.wait_status(&bob.id, ConnectionStatus::Connected);
+    let e = c.call(attach::names::TAILNET_SWITCH, json!({ "opId": "op-1", "id": bob.id })).unwrap_err();
+    assert!(e.message.contains("box.tail0.ts.net is already a Tailscale target as alice"), "{e:?}");
+    assert!(rig.daemon.family_calls().is_empty(), "nothing was sent");
+    hub.shutdown();
+}
+
+/// With `sshKeyRemove`, HIRD's key goes only once the target answers over Tailscale, and over
+/// that connection: no SSH session beside it.
+#[test]
+fn hirds_key_is_removed_over_tailscale_once_the_target_answers_there() {
+    let line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBV0dJ hird:test-host:abc123";
+    let mut rig = Rig::new("box");
+    rig.daemon.set_features(vec![Capability::TailnetEnroll, Capability::SshKeyRemove]);
+    rig.daemon.set_family_answer(names::TAILNET_ENROLL, Ok(enrolled(true)));
+    rig.daemon.set_family_answer(names::SSH_KEY_REMOVE, Ok(json!({ "removed": true })));
+    rig.seed(
+        &json!([{ "id": "t-box", "name": "box", "transport": { "kind": "ssh", "host": "box.lan", "user": "dev" }, "enabled": true }]),
+        &json!([{ "host": "box.lan", "port": 22, "user": "dev", "record": { "kind": "installedByHird", "line": line, "comment": "hird:test-host:abc123", "atMs": 1 } }]),
+    );
+    let hub = rig.start();
+    let c = hub.client();
+    let id = hird_protocol::TargetId::new("t-box");
+    c.wait_status(&id, ConnectionStatus::Connected);
+    let r = c.call(attach::names::TAILNET_SWITCH, json!({ "opId": "op-1", "id": id })).expect("switched");
+    assert_eq!((r["switched"].clone(), r["connected"].clone()), (json!(true), json!(true)), "{r}");
+    assert_eq!(r["key"]["kind"], "revoked", "{r}");
+    let (_, params) = rig.daemon.family_calls().into_iter().find(|(m, _)| m == names::SSH_KEY_REMOVE).expect("sshKey/remove was sent");
+    assert_eq!(params, json!({ "opId": "op-1-key", "key": "AAAAC3NzaC1lZDI1NTE5AAAAIBV0dJ", "id": "abc123" }));
+    assert_eq!(*rig.dialled.lock().unwrap(), 1, "sent over the Tailscale connection");
+    let records = c.call(hird_hub::protocol::names::SSH_RECORDS, json!({})).unwrap();
+    assert_eq!(records["records"][0]["record"]["kind"], "revoked", "{records}");
+    let steps = progress_steps(&c);
+    assert!(steps.contains(&"key".to_owned()) && !steps.contains(&"revoke".to_owned()), "{steps:?}");
+    hub.shutdown();
+}
+
+/// An operation cut short by the hub's stop is shown as interrupted on the next start, with what
+/// may have happened, until dismissed; nothing of it is sent again.
+#[test]
+fn an_operation_the_hubs_stop_cut_short_is_shown_until_dismissed() {
+    let mut rig = Rig::new("box");
+    let ops = rig.home.paths().data_dir.join("tailnet").join("ops.json");
+    std::fs::create_dir_all(ops.parent().unwrap()).unwrap();
+    std::fs::write(&ops, serde_json::to_vec(&json!({ "running": { "op-9": { "kind": "switch", "target": "t-box", "name": "box", "step": "enroll", "atMs": 5 } } })).unwrap()).unwrap();
+    let hub = rig.start();
+    let c = hub.client();
+    let r: attach::HubTailnetMachinesResult = serde_json::from_value(c.call(attach::names::TAILNET_MACHINES, json!({})).unwrap()).unwrap();
+    assert_eq!(r.interrupted.len(), 1, "{r:?}");
+    assert_eq!(r.interrupted[0].op_id.as_str(), "op-9");
+    assert!(r.interrupted[0].text.contains("box may serve this hub over Tailscale now"), "{}", r.interrupted[0].text);
+    c.call(attach::names::TAILNET_DISMISS, json!({ "opId": "op-9" })).unwrap();
+    let r: attach::HubTailnetMachinesResult = serde_json::from_value(c.call(attach::names::TAILNET_MACHINES, json!({})).unwrap()).unwrap();
+    assert!(r.interrupted.is_empty());
+    assert!(rig.daemon.family_calls().is_empty(), "nothing was sent again");
+    hub.shutdown();
+}
+
+/// HIRD's key kept on a switched server (its removal failed) is revoked later over the tailnet
+/// target's connection, never in an SSH session beside it; with the target disconnected, Revoke
+/// is refused.
+#[test]
+fn a_kept_key_is_revoked_over_the_tailnet_connection_never_over_ssh_beside_it() {
+    let line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBV0dJ hird:test-host:abc123";
+    let mut rig = Rig::new("box");
+    rig.daemon.set_features(vec![Capability::TailnetEnroll, Capability::SshKeyRemove]);
+    rig.daemon.set_family_answer(names::TAILNET_ENROLL, Ok(enrolled(true)));
+    rig.daemon.set_family_answer(names::SSH_KEY_REMOVE, Err(hird_protocol::rpc::ErrorObject::new(hird_protocol::rpc::ErrorCode::InternalError, "read-only file system")));
+    rig.seed(
+        &json!([{ "id": "t-box", "name": "box", "transport": { "kind": "ssh", "host": "box.lan", "user": "dev" }, "enabled": true }]),
+        &json!([{ "host": "box.lan", "port": 22, "user": "dev", "record": { "kind": "installedByHird", "line": line, "comment": "hird:test-host:abc123", "atMs": 1 } }]),
+    );
+    let hub = rig.start();
+    let c = hub.client();
+    let id = hird_protocol::TargetId::new("t-box");
+    c.wait_status(&id, ConnectionStatus::Connected);
+    let r = c.call(attach::names::TAILNET_SWITCH, json!({ "opId": "op-1", "id": id })).expect("switched");
+    assert_eq!(r["key"]["kind"], "removeByHand", "{r}");
+    let records = c.call(hird_hub::protocol::names::SSH_RECORDS, json!({})).unwrap();
+    assert_eq!(records["records"][0]["record"]["kind"], "installedByHird");
+    assert_eq!(records["records"][0]["record"]["tailnet"], "t-box", "the kept key names its tailnet target");
+
+    // Revoke goes over the tailnet connection.
+    rig.daemon.set_family_answer(names::SSH_KEY_REMOVE, Ok(json!({ "removed": true })));
+    let r = c.call(hird_hub::protocol::names::SSH_REVOKE, json!({ "host": "box.lan", "port": 22, "user": "dev" })).expect("revoked");
+    assert_eq!(r["removed"], true);
+    let sent: Vec<_> = rig.daemon.family_calls().into_iter().filter(|(m, _)| m == names::SSH_KEY_REMOVE).collect();
+    assert_eq!(sent.len(), 2, "the switch's attempt and the Revoke's");
+    let records = c.call(hird_hub::protocol::names::SSH_RECORDS, json!({})).unwrap();
+    assert_eq!(records["records"][0]["record"]["kind"], "revoked", "{records}");
+
+    // Kept again and the target off: Revoke is refused instead of signing in over SSH.
+    let rec = json!([{ "host": "box.lan", "port": 22, "user": "dev", "record": { "kind": "installedByHird", "line": line, "comment": "hird:test-host:abc123", "atMs": 1, "tailnet": "t-box" } }]);
+    hub.shutdown();
+    let file = rig.home.paths().settings_file();
+    let mut settings: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    settings["ssh"] = rec;
+    settings["targets"][0]["enabled"] = json!(false);
+    std::fs::write(&file, serde_json::to_vec(&settings).unwrap()).unwrap();
+    let hub = rig.start();
+    let c = hub.client();
+    let e = c.call(hird_hub::protocol::names::SSH_REVOKE, json!({ "host": "box.lan", "port": 22, "user": "dev" })).unwrap_err();
+    assert!(e.message.contains("reached over Tailscale now") && e.message.contains("not by signing in over SSH"), "{e:?}");
     hub.shutdown();
 }

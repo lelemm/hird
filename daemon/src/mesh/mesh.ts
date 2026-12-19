@@ -79,7 +79,7 @@ import { BROWSER_TOOLS, inspectBrowser, noBrowserText } from "./browser.js";
 import { NO_PROFILE } from "../browser/service.js";
 import { createMeshServer, readable } from "./mcp.js";
 import { BRIDGE_DISCONNECTED } from "./link.js";
-import { NO_TIME_LIMIT, SPAWN_RESULT, TURN_REPORT, type MessageRecord, type RootState, type StateFile } from "./store.js";
+import { NO_TIME_LIMIT, SPAWN_RESULT, TURN_REPORT, TURN_REPORT_WAKE, type MessageRecord, type RootState, type StateFile } from "./store.js";
 import { TransactionalMeshStore, type MeshEdit, type ReadOnly } from "./transaction-store.js";
 import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
 import type { BrowserAsk } from "../browser/service.js";
@@ -131,7 +131,7 @@ function reportNotice(m: MeshMessage): boolean {
 }
 
 function wakes(m: MeshMessage): boolean {
-  return m.kind !== "notice" || m.id.startsWith(REPORT_REMINDER) || m.id.startsWith(CALL_OUTCOME);
+  return m.kind !== "notice" || m.id.startsWith(REPORT_REMINDER) || m.id.startsWith(CALL_OUTCOME) || m.id.startsWith(TURN_REPORT_WAKE);
 }
 
 export interface MeshOptions {
@@ -882,7 +882,7 @@ export class Mesh implements CoreMeshHooks {
 
   private resourceCandidate(rt: ThreadRuntime): boolean {
     return !rt.deleted && !rt.opening && !rt.external.external
-      && (!rt.activeTurn || rt.turnOrigin === "user" || rt.turnOrigin === "mesh" || rt.turnOrigin === "hird")
+      && (!rt.activeTurn || rt.turnOrigin === "user" || rt.turnOrigin === "mesh" || rt.turnOrigin === "hird" || rt.turnOrigin === "harness")
       && !rt.committedRecord.nativeParent && !rt.committedRecord.subagent && !rt.committedRecord.resourceIncident
       && !rt.committedRecord.archived && !this.core.retentionFencesThread(rt.id);
   }
@@ -4306,6 +4306,11 @@ export class Mesh implements CoreMeshHooks {
       this.kick(rt.id);
       return;
     }
+    // The harness went on with its own work: the orchestration it belongs to goes on too.
+    if (origin === "harness") {
+      this.kick(rt.id);
+      return;
+    }
     // A person (here or in a terminal) acted: this thread is the root of what follows.
     const self = this.addressOf(rt.id);
     await this.store.edit(draft => {
@@ -4373,7 +4378,12 @@ export class Mesh implements CoreMeshHooks {
       return;
     }
     const root = this.rootOf(rt);
-    await this.send({ id: TURN_REPORT + reportId, from, fromRt: null, to: parent, kind: "notice",
+    // A turn the worker's harness started on its own (a background task or monitor finishing)
+    // continues work the parent is waiting for: its report wakes the parent, unless the worker
+    // already messaged the parent in that turn (worker-self-turn-wake).
+    const wake = rt.turnOrigin === "harness" &&
+      !this.store.all().some((r) => r.sender === rt.id && r.sentTurn === turnId && this.normalise(r.message.to) === parent);
+    await this.send({ id: (wake ? TURN_REPORT_WAKE : TURN_REPORT) + reportId, from, fromRt: null, to: parent, kind: "notice",
       text: notice, root, sentItem: false });
 
     const remind = tm?.parentTurn?.id === turnId ? tm.parentTurn.reportReminder :

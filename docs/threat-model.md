@@ -230,9 +230,9 @@ A change that breaks one is a finding unless the same change adds a decision tha
   `HKCU`, or the LaunchAgent `~/Library/LaunchAgents/dev.hird.listen.plist`; `listen.json`
   (`0600`: pid, build, bound addresses) and, on Windows and macOS, `listen.log`. Who can write
   `$HIRD_HOME/daemon` can already run code as the user through stage 0, so the launcher picking
-  the newest build there adds no new authority. `loginctl enable-linger` is tried only with
-  `--no-ask-password` for the user itself; anything that needs an administrator is returned to
-  the user as a command, never run. The listener exits for a newer build only while no
+  the newest build there adds no new authority. HIRD never runs `loginctl enable-linger` (owner,
+  2026-12-18): when linger is off, the result carries the command for the user to run. Anything
+  that needs an administrator is returned to the user as a command, never run. The listener exits for a newer build only while no
   connection is active, and on Windows it hands its port over only after the newer build has
   bound.
 - **The hub's side of a tailnet target** (`hird_transport::tailnet`). The hub dials only the
@@ -264,9 +264,62 @@ A change that breaks one is a finding unless the same change adds a decision tha
     `<data>/tailnet/secrets.json`. On the machine, `tailnet/enroll` writes this hub's node id and
     the secret into `~/.hird/hubs.json` and installs the user service, as the decision says.
     `tailnet/enroll` and `hub/tailnet/add` are secret methods (never compressed).
-  - **The switch** runs `tailnet/enroll` over the target's existing connection, then Revoke of
-    HIRD's own key (only that line) once that connection is closed. If Revoke fails, the record
-    and the key stay and the user is shown the line, as with Revoke.
+  - **The switch** runs `tailnet/enroll` over the target's existing connection, and switches
+    only a machine of the hub's own Tailscale login (otherwise it undoes the enrolment with
+    `tailnet/release` over the same connection). HIRD's own key (only that line) then goes in
+    one of two ways. With `sshKeyRemove`, once the target answered over Tailscale, by
+    **`sshKey/remove`** over that connection (below). With an older `hirdd`, by Revoke in a short
+    SSH session once the SSH connection is closed and before the Tailscale one opens. If removal
+    fails, the record and the key stay and the user is shown the line, as with Revoke.
+  - **`sshKey/remove { opId, key, id }`** (`daemon/src/tailnet/ssh-key.ts`) is a new remote
+    command a hub can send any target whose `hirdd` advertises `sshKeyRemove`. It edits the
+    user's `~/.ssh/authorized_keys`, which the hub could already do through stage 0, so it
+    grants a hub nothing new. It is narrow on purpose. It removes only lines holding exactly
+    the given key, and only when HIRD's own record of installing it (`~/.hird/ssh/<id>`, `id`
+    restricted to `[A-Za-z0-9._-]`) names that key, so it never removes a key HIRD did not add
+    (invariant 12). It never rewrites, reorders or removes another line, and it replaces the
+    file through a `0600` temporary file. It carries no secret: the key is the public half.
+    While HIRD's key stays on a switched server (the target did not answer in time, or the
+    removal failed or was cut short), the server's record names the tailnet target. A later
+    Revoke then sends `sshKey/remove` over that target's live connection, or refuses when it is
+    not connected. It never signs in over SSH beside the tailnet connection (invariant 1).
+  - **`tailnet/probe { key? }`** (`daemon/src/tailnet/probe.ts`, feature `tailnetProbe`) is a new
+    read-only remote command a hub can send any target whose `hirdd` advertises it, over the
+    target's existing connection (the **Move to Tailscale** check, `hub/tailnet/plan`). It writes
+    nothing and starts no service; it never turns linger on. It runs read-only programs:
+    `tailscale status --json` (in WSL only the distro's own CLI pinned to its own socket, never
+    `tailscale.exe`), `systemctl --user show-environment`, `loginctl show-user`, `systemctl
+    is-enabled tailscaled`, `wslinfo --networking-mode`, `hostname.exe` through WSL interop, and
+    `ss -Hltnp` for port 47381. Its one side effect is a **test bind** of TCP 47381 on the
+    machine's own Tailscale addresses (`Self.TailscaleIPs`, never a wildcard), closed as soon as
+    it succeeds; it accepts nothing on it. It skips the bind while HIRD's listener runs. It
+    returns `hubs.json`'s hub nodes and names, never their secrets, and, when the hub names a
+    public key blob, whether that blob is in `authorized_keys` (yes or no, never the file). What
+    it reveals (Tailscale login and node, user name, PC name, which programs hold the port) a hub
+    could already read through stage 0, so it grants a hub nothing new. The plan changes
+    nothing on the hub either: no setting, secret or record.
+  - **`<data>/tailnet/ops.json`** records each tailnet operation under way (kind, target, name,
+    step, time) and those the hub's stop cut short, user-only, with no secret. It only lets the
+    window say what may have happened; nothing in it is ever sent again.
+  - **The move (`hub/tailnet/migrate`)** adds no new remote command: per target it runs the
+    switch above (or, for a WSL distro whose PC already serves this hub, only changes the
+    target's route to `tailnet { node: PC, wsl }`, enrolling nothing), each over the target's own
+    connection, one machine at a time. It is a window → hub method like the others; it can only
+    move SSH targets the hub already has, to machines of the hub's own login that the plan's
+    checks admit. **`<data>/tailnet/migration.json`** records the run (the targets' ids and
+    names, each one's step, state and text, what happened to HIRD's key, the options),
+    user-only (`0600` in `0700`), with no secret, no key and no command line. A run the hub's
+    stop cut short is shown as interrupted, its step under way as not known; nothing in the
+    file is ever sent again or continued by itself.
+  - **The kept SSH route (`previousSsh`)** holds host, port, user and the `via` route of a moved
+    target in the settings file, never a password, key or passphrase. **Back to SSH**
+    (`hub/tailnet/revert`) sends `tailnet/release` over the live tailnet connection first, then
+    closes it, and only then lets the SSH connection start (invariant 1). It never re-installs a
+    key: when HIRD's key was removed the target needs SSH Setup, with its once-only sign-in.
+  - **The send hold.** While a target switches route the hub keeps new state-changing requests
+    to it in memory (at most the switch's wait) and sends them on the new connection to the
+    same target id; nothing is persisted, nothing is sent to another target, and a request
+    already on the wire is never re-sent.
 - The hub listens on TCP only when `tailscaleAttach` is on, only on
   the addresses `tailscale status` reports for this host — never `0.0.0.0`, `::`, or a LAN
   address — and only after `tailscale whois` names the **same login** (case-insensitive). A
@@ -1025,6 +1078,10 @@ New MCP tools (`dashboard_*`) let agents write data that the window draws in a C
   they are not bound to the TCP connection. Closing this needs channel binding: a key exchange
   under the proof, or TLS with an exporter. Both footholds are local accounts on the user's own
   trusted machines, so this is accepted.
+- **One user per machine counts only host tailnet targets** (owner, 2026-12-18). When a
+  machine's host target is removed while its WSL targets stay, another OS user of that machine
+  can switch it to Tailscale; the hub then keeps that user's new secret for the machine, and the
+  WSL targets prove it to that user's listener.
 - Agents run with the user's privileges, can read anything the user can, and can reach the
   network. Prompt injection through files, web pages or messages can make an agent misbehave
   within the mode the user chose. HIRD's controls are the approval modes, visibility and stop.

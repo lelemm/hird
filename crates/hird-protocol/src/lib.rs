@@ -24,7 +24,7 @@
 //! item kinds, and union variants are preserved and round-trip. Nothing outside
 //! [`dialect`] can read a protocol version number.
 
-// The `Capability` open enum has grown past the default macro recursion limit of `json_schema!`.
+// The capability list outgrew `json_schema!`'s default macro recursion depth.
 #![recursion_limit = "256"]
 
 mod macros;

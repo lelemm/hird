@@ -984,7 +984,7 @@ export class Core {
       const ending = () => turn ? journal.entries().findLast(({ event }) => event.type === "turnCompleted" && event.turnId === turn)?.event : undefined;
       let end = ending();
       const knownOwn = turn && journal.entries().some(({ event }) => event.type === "turnStarted" && event.turnId === turn &&
-        (event.origin === "user" || event.origin === "mesh" || event.origin === "hird")) ? turn : undefined;
+        (event.origin === "user" || event.origin === "mesh" || event.origin === "hird" || event.origin === "harness")) ? turn : undefined;
       // Without positive ownership evidence, leave a cold Codex turn unclassified. A
       // native id on a different store can name a completely different conversation.
       const canProbe = rt.record.kind !== "codex" || knownOwn !== undefined;

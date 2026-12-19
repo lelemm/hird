@@ -169,6 +169,7 @@ pub enum MetaKind {
     /// A pull request's state words after its link: `merged`, `draft · checks running`, `+1`.
     PrState { text: String },
     Model { name: String },
+    /// The monitor glyph and the machine (target) the thread runs on.
     Target { name: String },
     /// A schedule's run (P627): the clock glyph and the schedule's name.
     Schedule { name: String },
@@ -250,8 +251,10 @@ pub fn sidebar_row(state: &AppState, section: &Section, row: &ThreadRow) -> RowV
     let (meta, meta_trailing) = match &row.line2 {
         Some(l) => {
             let mut m = vec![item(MetaKind::Provider { kind: l.kind.clone(), name: provider_name(state, &row.key) }, None)];
-            // Every row names its machine (cross-machine-projects), unless the right end does.
-            if !matches!(row.right, RowRight::Machine { .. }) {
+            // Every row names its machine (cross-machine-projects), unless the right end or a
+            // heading above it does.
+            let named = section.header.as_ref().is_some_and(|h| h.machine_named);
+            if !named && !matches!(row.right, RowRight::Machine { .. }) {
                 m.push(item(MetaKind::Target { name: state.target_name(&row.key.target) }, None));
             }
             // A schedule's run is told from other threads by the clock and its schedule (P627).

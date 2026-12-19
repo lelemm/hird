@@ -755,7 +755,7 @@ mod tests {
         for host in ["own-key", "user-key"] {
             settings.ssh.push(SshRecordEntry {
                 conn: serde_json::from_value::<SshConnParams>(serde_json::json!({ "host": host })).unwrap(),
-                record: SshRecord { kind: if host == "own-key" { SshRecordKind::InstalledByHird } else { SshRecordKind::AlreadyInPlace }, line: None, comment: None, at_ms: 0 },
+                record: SshRecord { kind: if host == "own-key" { SshRecordKind::InstalledByHird } else { SshRecordKind::AlreadyInPlace }, line: None, comment: None, at_ms: 0, tailnet: None },
             });
         }
         let ident = crate::ssh::Ident::from_transport(match &settings.targets[3].transport { TargetTransport::Ssh(s) => s, _ => unreachable!() });
@@ -801,7 +801,7 @@ mod tests {
         let mut settings = Settings::first_run(false, true);
         settings.targets = vec![def("here", TargetTransport::Local(LocalTransport {})), def("x", ssh("box"))];
         let conn: SshConnParams = serde_json::from_value(serde_json::json!({ "host": "100.64.0.9", "user": "me" })).unwrap();
-        settings.ssh.push(SshRecordEntry { conn: conn.clone(), record: SshRecord { kind: SshRecordKind::InstalledByHird, line: None, comment: None, at_ms: 0 } });
+        settings.ssh.push(SshRecordEntry { conn: conn.clone(), record: SshRecord { kind: SshRecordKind::InstalledByHird, line: None, comment: None, at_ms: 0, tailnet: None } });
         let slug = crate::ssh::Ident::from_params(&conn).slug();
         let key_dir = ssh_dir.join("keys").join(&slug);
         std::fs::create_dir_all(&key_dir).unwrap();

@@ -185,6 +185,99 @@ pub trait Tailnet: Send + Sync {
     fn hub_node(&self) -> BoxFuture<'static, Result<hird_protocol::TailnetHub, String>> {
         Box::pin(async { Err("Tailscale did not say which machine this is.".to_owned()) })
     }
+    /// This host's login and every machine of it, this host included, whatever its system and
+    /// whether online ([`parse_own_nodes`]): what **Use Tailscale** checks a machine against. An
+    /// error is a sentence for the user. A tailnet that cannot tell knows none.
+    fn own_nodes(&self) -> BoxFuture<'static, Result<OwnNodes, String>> {
+        Box::pin(async { Err("Tailscale did not list the machines of this login.".to_owned()) })
+    }
+}
+
+/// This host's Tailscale login and its machines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnNodes {
+    /// The login (`LoginName`).
+    pub login: String,
+    /// Every machine of the login, untagged and not shared in, this host first.
+    pub nodes: Vec<OwnNode>,
+}
+
+/// A machine of this host's own login.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnNode {
+    /// Its stable node id (`ID`).
+    pub node: String,
+    /// `HostName`.
+    pub name: String,
+    /// The MagicDNS name, without the final dot.
+    pub dns_name: Option<String>,
+    /// Its Tailscale addresses.
+    pub addresses: Vec<IpAddr>,
+    /// `OS` as Tailscale says it, lower case (`linux`, `windows`, `macos`); empty when not said.
+    pub os: String,
+    /// Tailscale says it is online (this host always is).
+    pub online: bool,
+}
+
+impl OwnNodes {
+    /// The machine with this stable node id.
+    pub fn get(&self, node: &str) -> Option<&OwnNode> {
+        self.nodes.iter().find(|n| n.node == node)
+    }
+
+    /// The machine an SSH target's host names: its name, its MagicDNS name or the first label
+    /// of it, or one of its addresses (without regard to case).
+    pub fn named_by(&self, host: &str) -> Option<&OwnNode> {
+        self.nodes.iter().find(|n| {
+            let peer = TailnetPeer { name: n.name.clone(), dns_name: n.dns_name.clone(), addresses: n.addresses.clone(), os: String::new(), tailscale_ssh: false, node: n.node.clone() };
+            peer.is_named_by(host)
+        })
+    }
+}
+
+/// `tailscale status --json` → this host's login and the machines of it: `Self`, then every peer
+/// of the same login (by `UserID`, then by `LoginName` without case) that carries no ACL tags
+/// and is not shared in. Tailscale must be running here.
+pub fn parse_own_nodes(status: &Value) -> Result<OwnNodes, String> {
+    let me = parse_status(status)?;
+    let my_id = status.pointer("/Self/UserID").cloned();
+    let login_of = |id: &Value| -> Option<String> {
+        let key = match id {
+            Value::Number(n) => n.to_string(),
+            Value::String(s) => s.clone(),
+            _ => return None,
+        };
+        status.get("User")?.get(&key)?.get("LoginName")?.as_str().map(str::to_owned)
+    };
+    let node_of = |p: &Value| -> Option<OwnNode> {
+        let node = p.get("ID").and_then(Value::as_str).filter(|id| !id.is_empty())?.to_owned();
+        let name = p.get("HostName").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let dns_name = p.get("DNSName").and_then(Value::as_str).map(|d| d.trim_end_matches('.').to_owned()).filter(|d| !d.is_empty());
+        let addresses = p
+            .get("TailscaleIPs")
+            .and_then(Value::as_array)
+            .map(|ips| ips.iter().filter_map(Value::as_str).filter_map(|ip| ip.parse().ok()).collect())
+            .unwrap_or_default();
+        let os = p.get("OS").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
+        let online = p.get("Online").and_then(Value::as_bool).unwrap_or(false);
+        Some(OwnNode { node, name, dns_name, addresses, os, online })
+    };
+    let mut nodes: Vec<OwnNode> = status.get("Self").and_then(node_of).map(|n| OwnNode { online: true, ..n }).into_iter().collect();
+    nodes.extend(
+        status
+            .get("Peer")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|peers| peers.values())
+            .filter(|p| !tagged(Some(p)))
+            .filter(|p| p.get("ShareeNode").and_then(Value::as_bool) != Some(true))
+            .filter(|p| {
+                let Some(id) = p.get("UserID") else { return false };
+                my_id.as_ref() == Some(id) || login_of(id).is_some_and(|l| same_login(&l, &me.login))
+            })
+            .filter_map(node_of),
+    );
+    Ok(OwnNodes { login: me.login, nodes })
 }
 
 /// `tailscale status --json` → this host as a hub: `Self.ID`, and its MagicDNS name (without
@@ -383,6 +476,11 @@ impl Tailnet for TailscaleCli {
     fn hub_node(&self) -> BoxFuture<'static, Result<hird_protocol::TailnetHub, String>> {
         let run = self.run(vec!["status".into(), "--json".into()]);
         Box::pin(async move { parse_self(&run.await?) })
+    }
+
+    fn own_nodes(&self) -> BoxFuture<'static, Result<OwnNodes, String>> {
+        let run = self.run(vec!["status".into(), "--json".into()]);
+        Box::pin(async move { parse_own_nodes(&run.await?) })
     }
 }
 
@@ -893,6 +991,27 @@ mod tests {
         assert!(boxed.tailscale_ssh);
         assert_eq!(machines[2].os, "windows");
         assert!(!machines[2].tailscale_ssh);
+    }
+
+    #[test]
+    fn own_nodes_are_this_host_and_its_logins_untagged_peers_of_any_system() {
+        let mut status = tailnet_status();
+        status["Self"]["ID"] = json!("nSelf");
+        for (k, id) in [("a", "nBox"), ("b", "nLaptop"), ("c", "nAsleep"), ("d", "nPhone"), ("e", "nTagged"), ("f", "nShared"), ("g", "nTheirs"), ("h", "nMac"), ("i", "nAlias")] {
+            status["Peer"][k]["ID"] = json!(id);
+        }
+        let own = parse_own_nodes(&status).unwrap();
+        assert_eq!(own.login, "me@example.com");
+        let mut ids: Vec<&str> = own.nodes.iter().map(|n| n.node.as_str()).collect();
+        assert_eq!(ids.remove(0), "nSelf", "this host first");
+        ids.sort_unstable();
+        assert_eq!(ids, ["nAlias", "nAsleep", "nBox", "nLaptop", "nMac", "nPhone"], "tagged, shared-in and other logins are left out; offline and any system stay");
+        assert_eq!(own.named_by("100.64.0.2").map(|n| n.node.as_str()), Some("nBox"));
+        assert_eq!(own.named_by("box.tail0.ts.net.").map(|n| n.node.as_str()), Some("nBox"));
+        assert!(own.named_by("box.lan").is_none());
+        assert!(own.get("nTheirs").is_none());
+        status["BackendState"] = json!("NeedsLogin");
+        assert!(parse_own_nodes(&status).is_err());
     }
 
     #[test]

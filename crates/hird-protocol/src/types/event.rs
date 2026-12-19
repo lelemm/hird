@@ -34,6 +34,9 @@ open_enum! {
         Hird = "hird",
         /// Outside HIRD (a terminal, another app).
         External = "external",
+        /// The harness itself, in HIRD's own session: work it ran in the background
+        /// (a task or monitor finishing) started a turn without a new prompt.
+        Harness = "harness",
     }
 }
 

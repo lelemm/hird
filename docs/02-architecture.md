@@ -803,21 +803,53 @@ connection is reported as unknown, never sent again.
 - **Use Tailscale** (`hub/tailnet/switch`) on an SSH target that is connected and whose
   `hirdd` has the `tailnetEnroll` feature, when Tailscale tells the hub its own node
   (`Self.ID`):
-  1. `tailnet/enroll { opId, hub: { node, name, secret } }` on the live SSH connection, with a
+  1. **Before anything is sent**, the hub reads its own login's machines from Tailscale
+     (`tailscale status --json`: this host and every untagged, not shared-in peer of the same
+     login, any system). When the SSH host names one of them (by name, MagicDNS name or address)
+     and that machine already has another host tailnet target, the switch is refused (one user
+     per machine, by node).
+  2. `tailnet/enroll { opId, hub: { node, name, secret } }` on the live SSH connection, with a
      fresh secret from the OS CSPRNG ([tailnet-hub-secret](decisions/tailnet-hub-secret.md)).
      If the machine answers `listening: false`, or refuses, nothing changes, no secret is kept,
      and the reason (its `needs`, or the error) is shown.
-  2. The hub keeps the secret in `<data>/tailnet/secrets.json` under the machine's node,
+  3. **The machine must be of the hub's own login.** The hub reads its login's machines again
+     and looks for the node the machine answered with. A machine signed in to another login (or
+     tagged, or shared in) could never be reached: its listener admits only its own login. So
+     is a machine that already has another user's host tailnet target. In either case the hub
+     sends `tailnet/release` over the same connection to undo the enrolment, keeps no secret,
+     and says why, with *Nothing was switched*.
+  4. The hub keeps the secret in `<data>/tailnet/secrets.json` under the machine's node,
      replacing an earlier one; the machine's other running tailnet targets reconnect with it. The target's transport becomes `{ kind: "tailnet", node, host }` under the
-     **same id**, so its threads and their view state stay. The SSH connection is closed.
-  3. If HIRD installed its key on that server, Revoke runs now, while there is no live
-     connection to the server (invariant 1). If another target still reaches that server over
-     SSH, the key is kept and the window says so. If Revoke cannot remove it (or SSH is not
-     available in this hub), the switch still goes on and the window shows the complete line to
-     remove by hand, as Revoke does; the record stays until it is gone.
-  4. The hub connects over Tailscale. The answer carries the machine's `needs` (for example
-     `linger`, with the command the user can run), which the window shows as warnings on the
-     row. HIRD runs none of them.
+     **same id**, so its threads and their view state stay; its SSH route is kept as
+     `previousSsh` for **Back to SSH** (below). The SSH connection is closed.
+  5. The hub connects over Tailscale and **waits for the target to answer there**
+     (`initialize`), at most a minute. The answer says whether it did (`connected`). It carries
+     the machine's `needs` (for example `linger`, with the command the user can run), which the
+     window shows as warnings on the row. HIRD runs none of them.
+  6. **HIRD's SSH key.** If HIRD installed its key on that server and no other target still
+     reaches the server over SSH with it (then it is kept, and the window says so):
+     - When the target's `hirdd` has `sshKeyRemove`, the key is removed **only once the target
+       answered over Tailscale, and over that connection**: `sshKey/remove { opId, key, id }`.
+       `hirdd` removes every line of `~/.ssh/authorized_keys` holding exactly that key, and only
+       if its own record of installing it (`~/.hird/ssh/<id>`) names the same key; then the hub
+       deletes its copy of the key and records it as revoked. No SSH session is opened beside the
+       Tailscale connection (invariant 1). A target that does not answer within the minute keeps
+       the key, so it can still be reached over SSH; the window says so. A refusal, or an answer
+       lost with the connection, shows the complete line to remove by hand. While the key stays,
+       the server's SSH record names the tailnet target (`tailnet`), the target's row offers
+       **Revoke**, and `hub/ssh/revoke` sends `sshKey/remove` over that target's connection; when
+       it is not connected, Revoke is refused rather than signing in over SSH beside it.
+     - With an older `hirdd`, Revoke runs before the Tailscale connection, in its own short SSH
+       session while no live connection exists. If Revoke cannot remove the line (or SSH is not
+       available in this hub), the switch still goes on and the window shows the complete line to
+       remove by hand, as Revoke does; the record stays until it is gone.
+
+  Every step is recorded in `<data>/tailnet/ops.json` (`0600` in `0700`; no secret) as it
+  begins, for **Use Tailscale**, **Add machine…** and **Remove** alike, and the record goes when
+  the operation answers. An operation still recorded when the hub starts was cut short by its
+  stop: `hub/tailnet/machines` lists it under `interrupted`, with what may have happened at the
+  step it reached, until a window dismisses it (`hub/tailnet/dismiss`). Nothing of it is sent
+  again (invariant 10).
 - **Add machine…** (`hub/tailnet/add`) for a machine `hub/tailnet/machines` lists: an online
   machine of the hub's own Tailscale login that no target uses yet (by name, address or node
   id). The window first reads and confirms the host key with `hub/ssh/reach` as SSH Setup does;
@@ -841,6 +873,83 @@ connection is reported as unknown, never sent again.
   with its last tailnet target. A machine has at most one host tailnet target (one user per
   machine over Tailscale, [tailnet-hub-secret](decisions/tailnet-hub-secret.md)); Use Tailscale
   and Add machine refuse a second.
+
+- **Move to Tailscale: the check** (`hub/tailnet/plan`, `hub/hello` `tailnetMigrate`;
+  [design](design/ssh-to-tailnet-wizard.md#step-1--check)). Read only: nothing is written on the
+  hub or on any target. The hub sends `tailnet/probe` to every connected SSH target whose
+  `hirdd` has `tailnetEnroll` and `tailnetProbe`, each over its own live connection (invariant 1),
+  all at once, and reads its own login's machines (`tailscale status --json`). It waits at most
+  20 seconds; a target that has not answered is shown as such, and nothing is sent again.
+  `tailnet/probe` reads the machine's own Tailscale (in WSL only the distro's own), the service
+  manager and linger, `hubs.json` (no secrets), WSL facts (distro, networking mode, the PC's
+  name from interop `hostname.exe`) and whether 47381 can be bound (a test bind, closed at once).
+  The hub then:
+  1. groups the targets by machine: by the node the probe names, by the PC's name for WSL
+     distros and Windows, else by the SSH host (a host that names a machine of the login goes to
+     that node);
+  2. on a PC with WSL distros, picks the **one node** that serves this hub: only a side signed in
+     to the hub's login, untagged, that the hub sees online counts. Windows alone or a distro
+     alone is the node; both: Windows, unless the window chose the distro (`choices`); neither:
+     every target of the PC *Cannot move*. A side that **already serves this hub** stays the
+     node, online or not, and no other is offered: an existing tailnet target belongs to the PC
+     when its node is a distro's own node a probe named, or the hub's own peer whose HostName is
+     the PC's name (Windows, or a distro node, which WSL names after the PC). A side renamed on
+     Tailscale away from the PC's name is not recognised (known limit; the hub records no PC on
+     a tailnet target);
+  3. judges every row: Tailscale missing, stopped or signed out, the hub not seeing the peer,
+     linger off, port 47381 held → *Needs a fix* with the command (HIRD runs none); another
+     login, a tagged node, no systemd user manager → *Cannot move*; not connected → *Offline*;
+     an older `hirdd` → *Update HIRD first*; a distro behind its PC's Windows node, or Windows
+     behind a distro's node → *Through ‹side›* once that side can move; two host users of one
+     node → *Choose one*, or *Cannot move* when the node already has a host tailnet target.
+     Windows sign-in, macOS and another hub in `hubs.json` are warnings.
+
+- **Move to Tailscale: the move** (`hub/tailnet/migrate`;
+  [design](design/ssh-to-tailnet-wizard.md#step-4--move)). The run belongs to the hub, not to a
+  window: closing the window does not stop it, and every client sees it
+  (`hub/tailnet/migration`, `…/get` for one attaching mid-run). The hub:
+  1. checks the chosen targets as the plan does (same probe, same rules, the window's node
+     choices) and orders them: **one machine at a time**, machines with no running turns first;
+     within a machine its own target (host, or a distro with its own node) before the distros
+     behind it;
+  2. for each machine: with *Wait until a machine has no running turns* it waits until the
+     machine is idle (it never stops a turn); probes the machine's targets **again**, just
+     before; and moves each target that is still *Ready* (or *Choose one*, or *Needs a fix* the
+     user chose to move anyway). A host goes through the steps of **Use Tailscale** above, with
+     its own operation id derived from the run's. A WSL distro reached over SSH (its own `sshd`,
+     or a `via` route) whose PC is now a tailnet target of this hub is **rerouted**: its
+     transport becomes `tailnet { node: PC, host, wsl: { distro, user } }` under the same id, the
+     user being the Linux user the probe saw. Nothing is enrolled in the distro: the PC's
+     `hubs.json` entry and secret already cover it. HIRD's key on the distro's `sshd` goes over
+     the new connection, as for a switch. Windows behind a distro's node is not moved yet (it
+     needs the reverse bridge) and says so;
+  3. after the **first** machine, if any of its targets did not move, pauses and asks
+     (`continue` / `stop`); later failures do not pause. **Stop** finishes the machine under way;
+     the rest stay *Not started*;
+  4. writes the run to `<data>/tailnet/migration.json` (`0600` in `0700`, no secret) before each
+     step and after each answer. An answer lost with a dropped connection makes that target *Not
+     known*; nothing is sent to it again and the run goes on. When the hub starts with a run
+     still under way in that file, the run is *Interrupted*: the step under way is *Not known*
+     (only a probe under way counts as *Not started*), the rest *Not started*, and nothing
+     continues by itself. A finished run is kept until a window closes it or starts another.
+- **The kept SSH route.** Every switch to Tailscale (Use Tailscale, the move, a reroute) keeps
+  the target's SSH route (`host`, `port`, `user`, `via`; the SSH record of HIRD's key is found by
+  the same host, port and user) as `previousSsh` in the target's settings, until **Forget SSH
+  route** (`hub/tailnet/forgetSsh`). HIRD never drops it on its own. Older builds keep it as a
+  field they do not know.
+- **Back to SSH** (`hub/tailnet/revert`) on a tailnet target with `previousSsh`: when it is the
+  machine's last tailnet target of this hub and not a distro behind its PC, `tailnet/release`
+  over the **live tailnet connection** first (not connected: the machine is not told and the
+  answer says it still lists this hub); then the transport becomes the kept SSH route under the
+  same id; the machine's secret goes with its last tailnet target; the SSH record's link to the
+  tailnet target is cleared; the tailnet connection is closed, and only then does the SSH
+  connection start (invariant 1). If HIRD's key was removed, the answer says so (`setupNeeded`)
+  and the row needs SSH **Set up…** (one sign-in).
+- **The send hold.** From the moment a target's route changes (switch, reroute, Back to SSH)
+  until it connects again, at most the switch's wait, new state-changing requests routed to it
+  wait in the hub and then go out on the new connection; if it does not connect in time, they
+  fail as not sent. A request already on the wire when the old connection closed is shown as not
+  known, never re-sent.
 
 Removing any target keeps its threads' view state (settled, pinned, muted) in the drafts store
 under the target id, so the same id coming back finds it again.
@@ -1047,8 +1156,8 @@ service **of this user, never root**:
   a development build runs itself) with the runtime that enrolled it, as `hirdd listen`. Then
   `systemctl --user daemon-reload` (when a file changed) and `enable --now`. A running listener
   is never restarted by enrol: it may carry the very connection. Linger is read with `loginctl
-  show-user`; when it is off, `loginctl --no-ask-password enable-linger` is tried once, and if
-  that is refused the result carries a `linger` need with `sudo loginctl enable-linger <user>`.
+  show-user`; when it is off, HIRD changes nothing and the result carries a `linger` need with
+  `sudo loginctl enable-linger <user>` (owner, 2026-12-18: HIRD never turns linger on itself).
   Without a user manager the result carries a `service` need.
 - **Windows:** the per-user Run value `HIRD listener` under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, quoted as the hub's own:

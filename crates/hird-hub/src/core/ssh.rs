@@ -73,7 +73,7 @@ fn fail(f: Fail) -> ErrorObject {
 }
 
 pub(super) fn record(kind: SshRecordKind, key: Option<&SshInstalledKey>) -> SshRecord {
-    SshRecord { kind, line: key.map(|k| k.line.clone()), comment: key.map(|k| k.comment.clone()), at_ms: now_ms() }
+    SshRecord { kind, line: key.map(|k| k.line.clone()), comment: key.map(|k| k.comment.clone()), at_ms: now_ms(), tailnet: None }
 }
 
 /// Runs `job` on a task with the setup token, answering `client` with its outcome.
@@ -134,6 +134,22 @@ impl Core {
         if method == ext::names::SSH_RECORDS {
             let records = self.settings.ssh.clone();
             return Some(Ok(to_value(&SshRecordsResult { records })));
+        }
+        // HIRD's key on a server whose machine is a tailnet target now goes over that target's
+        // connection, whether or not this hub can run SSH (invariant 1).
+        if method == ext::names::SSH_REVOKE
+            && let Ok(p) = serde_json::from_value::<SshConnParams>(params.clone())
+            && let Ok(ident) = Self::ident(&p)
+            && let Some(rec) = self.ssh_record(&ident).filter(|r| r.has_key()).cloned()
+            && let Some(t) = rec.tailnet.clone().filter(|t| self.targets.contains_key(t))
+        {
+            let (Some(line), Some(comment)) = (rec.line, rec.comment) else {
+                return Some(Err(hub_err(codes::SSH_FAILED, "HIRD's record of the installed line is missing")));
+            };
+            return match self.tailnet_revoke(client, id, &t, ident, &line, &comment) {
+                Ok(()) => None,
+                Err(e) => Some(Err(e)),
+            };
         }
         let defaults = match self.ssh_defaults() {
             Ok(d) => d,

@@ -21,6 +21,8 @@ import { Persistence } from "../util/persist.js";
 
 // Stable IDs also let the legacy dispatcher deduplicate a recovered passive report.
 export const TURN_REPORT = "m_turn_report_";
+/** A turn report that wakes its parent: the worker's harness started that turn on its own (worker-self-turn-wake). */
+export const TURN_REPORT_WAKE = TURN_REPORT + "wake_";
 export const SPAWN_RESULT = "m_spawn_result_";
 
 /** A message's life on this target. */

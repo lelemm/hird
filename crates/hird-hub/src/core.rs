@@ -21,6 +21,9 @@ mod project_icon_generation;
 mod retention;
 mod retention_views;
 mod ssh;
+mod tailnet_log;
+mod tailnet_migrate;
+mod tailnet_plan;
 mod tailnet_targets;
 mod telemetry;
 mod stream;
@@ -628,6 +631,7 @@ impl Target {
             enabled: self.def.enabled,
             state: self.state.clone(),
             default_tier: Some(self.def.default_tier.clone().unwrap_or(hird_protocol::attach::TargetDefaultTier::HarnessDefault)),
+            previous_ssh: tailnet_migrate::previous_ssh(&self.def),
         }
     }
 
@@ -853,6 +857,8 @@ pub(crate) struct Core {
     /// SSH setup state: host keys to confirm, open install sessions.
     ssh: ssh::SshState,
     tailnet_ops: tailnet_targets::TailnetOps,
+    tailnet_plans: tailnet_plan::Plans,
+    tailnet_migration: tailnet_migrate::Migrations,
     /// Hand-overs asked of older daemons, per target ([`Handover`]).
     handovers: HashMap<TargetId, Handover>,
     /// Rate limits of every account on every target (D161).
@@ -954,6 +960,8 @@ impl Core {
             }
             (key, state)
         }).collect();
+        let tailnet_ops = tailnet_targets::TailnetOps::load(&cfg.paths.data_dir);
+        let tailnet_migration = tailnet_migrate::Migrations::load(&cfg.paths.data_dir);
         let mut core = Self {
             catalog_proposals: Default::default(),
             verifying_migration: cfg.paths.data_dir.join(crate::paths::IMPORT_VERIFY).exists(),
@@ -1030,7 +1038,9 @@ impl Core {
             pool,
             starts: HashMap::new(),
             ssh: ssh::SshState::default(),
-            tailnet_ops: tailnet_targets::TailnetOps::default(),
+            tailnet_ops,
+            tailnet_plans: tailnet_plan::Plans::default(),
+            tailnet_migration,
             handovers: HashMap::new(),
             limits: limits::LimitsState::new(loaded.rate_limits),
             exit: None,
@@ -1883,7 +1893,19 @@ impl Core {
                 None
             }
             attach::names::TRANSFER_START => self.transfer_start(client, id, params),
-            attach::names::TAILNET_MACHINES | attach::names::TAILNET_SWITCH | attach::names::TAILNET_ADD | attach::names::TAILNET_REMOVE => {
+            attach::names::TAILNET_MACHINES
+            | attach::names::TAILNET_SWITCH
+            | attach::names::TAILNET_ADD
+            | attach::names::TAILNET_REMOVE
+            | attach::names::TAILNET_DISMISS
+            | attach::names::TAILNET_PLAN
+            | attach::names::TAILNET_MIGRATE
+            | attach::names::TAILNET_MIGRATE_CONTINUE
+            | attach::names::TAILNET_MIGRATE_STOP
+            | attach::names::TAILNET_MIGRATION_GET
+            | attach::names::TAILNET_MIGRATION_CLOSE
+            | attach::names::TAILNET_REVERT
+            | attach::names::TAILNET_FORGET_SSH => {
                 self.tailnet_request(client, id, method, params)
             }
             attach::names::TRANSFER_CONFIRM => Some(self.transfer_confirm(params)),
@@ -2541,6 +2563,7 @@ impl Core {
             finish_notice: Some(true),
             tailnet_machines: Some(true),
             tailnet_targets: Some(true),
+            tailnet_migrate: Some(true),
             latest_family_retention: self.retention.latest_report().cloned(),
             compression: hello.compression.as_deref().and_then(hird_protocol::compress::choose).map(|a| a.name().to_owned()),
         }))
@@ -3086,6 +3109,7 @@ impl Core {
             log(format!("tailnet: cannot forget the secret of a removed target: {e}"));
         }
         self.stop_target(&p.id, state(ConnectionStatus::Disabled, None));
+        self.tailnet_unhold(&p.id, false);
         self.preview_removed(&p.id);
         self.targets.remove(&p.id);
         self.index_target_removed(&p.id);
@@ -3508,6 +3532,7 @@ impl Core {
         self.worker.submit(move |s| s.cache.put_target(&target, Some(&facts), &stored).err().map(|e| CoreEvent::StoreError(e.to_string())));
         self.set_state(id, new);
         self.send_kept(id);
+        self.tailnet_on_ready(id);
         let dest = id.clone();
         self.worker.submit(move |s| Some(match s.drafts.claim_modes(&dest) {
             Ok(changes) => CoreEvent::PendingModes(dest, generation, changes),
@@ -4774,6 +4799,11 @@ impl Core {
         if !self.targets.contains_key(&target) {
             return Some(Err(err(ErrorCode::TargetUnknown, format!("no target {target}"))));
         }
+        // A target switching route (Use Tailscale, Move to Tailscale, Back to SSH): a new
+        // state-changing request waits for its new connection instead of failing.
+        if self.tailnet_held(client, rid, &request) {
+            return None;
+        }
         let method = request.method.as_str();
         if matches!(method, names::TARGET_BROWSER_CAST | names::TARGET_BROWSER_UNCAST) {
             let params = request.params.clone();
@@ -5910,6 +5940,8 @@ impl Core {
     pub(crate) fn tick(&mut self) {
         self.flush_outboxes();
         let now = Instant::now();
+        self.tailnet_hold_tick(now);
+        self.migration_tick();
         self.poll_platform_update_report(now);
         self.poll_settle_prs(now);
         self.notifications.flush(now, self.settings.hub.notifications,

@@ -1535,6 +1535,41 @@ function turnReports(d: Daemon, parent: string) {
   return inboxOf(d, parent).filter((r) => r.message.kind === "notice" && r.message.id.startsWith("m_turn_report_"));
 }
 
+test("a worker turn its harness started on its own wakes the parent with its report", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const parent = await idleThread(d, c);
+    const spawned = await call(d, parent, "spawn_thread", { title: "Builder", text: "/fake say The build runs in the background.\n/fake harness-turn All checks passed." });
+    assert.equal(spawned.isError, false, spawned.text);
+    const report = await until(() => turnReports(d, parent).find((r) => r.message.text.includes("All checks passed")), "the harness turn's report");
+    assert.ok(report.message.id.startsWith("m_turn_report_wake_"), report.message.id);
+    assert.equal(report.message.text, "Builder finished its turn (completed). Last message: «All checks passed.»");
+    // The result woke the parent once, and the report a second time.
+    await until(() => fakeOf(d).turnLog(native(d, parent)).length === 3 ? true : undefined, "the report to wake the parent");
+    await until(() => inboxOf(d, parent).find((r) => r.message.id === report.message.id && r.inState === "consumed"), "the report consumed by that turn");
+  } finally {
+    await done();
+  }
+});
+
+test("a harness turn that already messaged the parent leaves its report passive", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const parent = await idleThread(d, c);
+    const worker = await spawnReporter(d, parent);
+    const before = fakeOf(d).turnLog(native(d, parent)).length;
+    void fakeOf(d).runHarnessTurn(native(d, worker), "carrying on", [{ k: "mesh", tool: "send_message", args: `${addressOf(d, parent)} | progress`, form: "send" }]);
+    const report = await until(() => turnReports(d, parent).find((r) => r.message.text.includes("«carrying on»")), "the report");
+    assert.ok(!report.message.id.startsWith("m_turn_report_wake_"), "the worker's own message already woke the parent");
+    await until(() => fakeOf(d).turnLog(native(d, parent)).length === before + 1 ? true : undefined, "the parent woken once");
+    await untilIdle(d, parent);
+    await sleep(200);
+    assert.equal(fakeOf(d).turnLog(native(d, parent)).length, before + 1, "the report did not wake it again");
+  } finally {
+    await done();
+  }
+});
+
 test("a queued parent follow-up produces one attributed, passive report for a silent turn", async () => {
   const { d, c, done } = await setup();
   try {

@@ -21,6 +21,8 @@ export type Step =
   | { k: "limit"; resetSeconds: number | null }
   | { k: "inUse"; holder: string; ms: number | null }
   | { k: "externalTurn"; ms: number; text: string }
+  /** After the turn, the harness starts a turn of its own (background work finished) that says `text`. */
+  | { k: "harnessTurn"; ms: number; text: string }
   | { k: "outsideThread"; title: string }
   /** One of the harness's own sub-agents (D151), run inside this turn. */
   | { k: "subagent"; agentType: string; description: string; reply: string; fail: boolean; approve: string | null; background: number | null }
@@ -136,6 +138,12 @@ export function parseScript(text: string): Script {
         const ms = /^\d+$/.test(words[0] ?? "") ? num(words[0], 2000) : 2000;
         const text = (/^\d+$/.test(words[0] ?? "") ? words.slice(1) : words).join(" ");
         steps.push({ k: "externalTurn", ms, text: text || "Working on it from the terminal." });
+        break;
+      }
+      case "harness-turn": {
+        const ms = /^\d+$/.test(words[0] ?? "") ? num(words[0], 100) : 100;
+        const text = (/^\d+$/.test(words[0] ?? "") ? words.slice(1) : words).join(" ");
+        steps.push({ k: "harnessTurn", ms, text: text || "The background task finished." });
         break;
       }
       case "outside-thread":

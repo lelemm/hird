@@ -676,6 +676,10 @@ pub struct AppState {
     /// hub's `hub/ssh/records`, per server, shown on every target of that server (window-local
     /// only with the demo hub).
     pub ssh_records: BTreeMap<TargetId, crate::ssh_setup::SetupRecord>,
+    /// For a tailnet target whose machine still has the SSH key HIRD installed before **Use
+    /// Tailscale** (the hub's record names the target): that server, `(host, port, user)`.
+    /// Revoke then goes through the hub over the target's Tailscale connection.
+    pub ssh_record_servers: BTreeMap<TargetId, (String, u16, String)>,
     /// SEAM (wire field missing): the per-instance switch "Offer HIRD tools to sessions
     /// started outside HIRD". No wire field or method exists; window-local.
     pub outside_tools: BTreeSet<(TargetId, InstanceId)>,
@@ -1388,5 +1392,27 @@ mod tests {
         let line = tailscale_status_line(&json!({ "state": "unavailable", "reason": "Tailscale is not running." })).unwrap();
         assert!(line.starts_with("Not available: Tailscale is not running."), "{line}");
         assert_eq!(tailscale_status_line(&json!({ "state": "off" })), None);
+    }
+}
+
+impl AppState {
+    /// The server Revoke acts on for `target`: its SSH route, or, for a tailnet target whose
+    /// machine still has HIRD's SSH key, the server the hub's record names.
+    pub fn revoke_conn(&self, target: &TargetId) -> Option<crate::ssh_setup::SshConn> {
+        let t = self.target(target)?;
+        let name = t.entry.name.to_string();
+        match &t.entry.transport {
+            hird_protocol::attach::TargetTransport::Ssh(s) => Some(crate::ssh_setup::SshConn {
+                name,
+                host: s.host.clone(),
+                port: s.port.unwrap_or(22),
+                user: s.user.clone().unwrap_or_default(),
+            }),
+            hird_protocol::attach::TargetTransport::Tailnet(_) => {
+                let (host, port, user) = self.ssh_record_servers.get(target)?.clone();
+                Some(crate::ssh_setup::SshConn { name, host, port, user })
+            }
+            _ => None,
+        }
     }
 }

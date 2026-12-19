@@ -1125,7 +1125,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "meshProjects" | "portForward" | "hubHost" | "hubHostRoutes" | "tailnetEnroll" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "projectsFolder" | "meshClone" | "textSearch" | "worktrees" | "worktreeBase" | "targetBrowser" | "targetBrowserSuggest" | "targetBrowserLossless" | "projectDefaultTier" | "threadWake" | "schedules" | "scheduleForgeEvents" | "dashboards" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "meshProjects" | "portForward" | "hubHost" | "hubHostRoutes" | "tailnetEnroll" | "sshKeyRemove" | "tailnetProbe" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "projectsFolder" | "meshClone" | "textSearch" | "worktrees" | "worktreeBase" | "targetBrowser" | "targetBrowserSuggest" | "targetBrowserLossless" | "projectDefaultTier" | "threadWake" | "schedules" | "scheduleForgeEvents" | "dashboards" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -8648,6 +8648,34 @@ export interface SpawnedThread {
 }
 
 /**
+ * `sshKey/remove` params: the key HIRD installed for this user on this machine, removed from
+ * the user's `~/.ssh/authorized_keys` over the live connection. `hirdd` removes it only when
+ * its own record (`<HIRD home>/ssh/<id>`, written when HIRD installed the key) holds the same
+ * key, so it never removes a key HIRD did not install.
+ */
+export interface SshKeyRemoveParams {
+  /**
+   * HIRD's id for the key: the last `:`-separated part of the line's comment.
+   */
+  id: string;
+  /**
+   * The public key's base64 blob (the second field of the `authorized_keys` line).
+   */
+  key: string;
+  opId: OpId;
+}
+
+/**
+ * `sshKey/remove` result.
+ */
+export interface SshKeyRemoveResult {
+  /**
+   * The line was there and is gone now (`false`: it was already gone).
+   */
+  removed: boolean;
+}
+
+/**
  * What a stop did to one thread.
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
@@ -8866,6 +8894,20 @@ export interface TailnetEnrollResult {
 }
 
 /**
+ * A hub as `~/.hird/hubs.json` records it.
+ */
+export interface TailnetHub {
+  /**
+   * The hub's display name.
+   */
+  name: string;
+  /**
+   * The hub's Tailscale stable node id (`Self.ID` in `tailscale status --json`).
+   */
+  node: string;
+}
+
+/**
  * What still stands between the target and being reachable over the tailnet. HIRD shows it
  * and changes nothing itself.
  */
@@ -8883,6 +8925,185 @@ export interface TailnetNeed {
    * A sentence for the user.
    */
   message: string;
+}
+
+/**
+ * HIRD's key to look for in the user's `authorized_keys`, as `sshKey/remove` names it.
+ */
+export interface TailnetProbeKey {
+  /**
+   * The public key's base64 blob (the second field of the `authorized_keys` line).
+   */
+  key: string;
+}
+
+/**
+ * Whether a key is in the user's `authorized_keys`.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type TailnetProbeKeyState = "present" | "absent" | "unknown";
+
+/**
+ * Linger of the user (`loginctl show-user`); read only, HIRD never turns it on.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type TailnetProbeLinger = "on" | "off" | "unknown";
+
+/**
+ * `tailnet/probe` params. Read only: the daemon writes nothing, starts no service and binds
+ * nothing beyond a test bind it closes at once.
+ */
+export interface TailnetProbeParams {
+  /**
+   * Also say whether this key is in the user's `authorized_keys`.
+   */
+  key?: TailnetProbeKey | null;
+}
+
+/**
+ * Port 47381 on this machine.
+ */
+export interface TailnetProbePort {
+  /**
+   * The program holding it, when the system says (`ss -p`).
+   */
+  holder?: string | null;
+  state: TailnetProbePortState;
+}
+
+/**
+ * TCP port 47381 on the addresses the listener would bind (`Self.TailscaleIPs`).
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type TailnetProbePortState = "free" | "ours" | "other" | "windows" | "notChecked";
+
+/**
+ * `tailnet/probe` result.
+ */
+export interface TailnetProbeResult {
+  /**
+   * This system's host name (in WSL: the distro's).
+   */
+  hostname: string;
+  /**
+   * The hubs `hubs.json` lists (never their secrets).
+   */
+  hubs?: TailnetHub[];
+  /**
+   * The asked key in `authorized_keys`; absent when none was asked, `unknown` when the file
+   * could not be read.
+   */
+  key?: TailnetProbeKeyState | null;
+  /**
+   * HIRD's listener is running and bound now.
+   */
+  listening: boolean;
+  /**
+   * `linux`, `macos`, `windows`.
+   */
+  os: string;
+  port: TailnetProbePort;
+  service: TailnetProbeService;
+  tailscale: TailnetProbeTailscale;
+  /**
+   * The user `hirdd` runs as (in WSL: the Linux user).
+   */
+  user: string;
+  /**
+   * Present inside WSL.
+   */
+  wsl?: TailnetProbeWsl | null;
+}
+
+/**
+ * What would keep `hirdd listen` running, and linger.
+ */
+export interface TailnetProbeService {
+  /**
+   * Why there is no service manager, for the user.
+   */
+  detail?: string | null;
+  kind: TailnetProbeServiceKind;
+  /**
+   * Linux with systemd only; `unknown` when `loginctl` could not tell.
+   */
+  linger?: TailnetProbeLinger | null;
+}
+
+/**
+ * What would keep `hirdd listen` running on this machine.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type TailnetProbeServiceKind = "systemd" | "launchd" | "windows" | "none";
+
+/**
+ * Where the machine's own Tailscale stands.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type TailnetProbeState = "missing" | "stopped" | "needsLogin" | "running";
+
+/**
+ * The machine's own Tailscale node. Inside WSL, only the distro's own (never `tailscale.exe`).
+ */
+export interface TailnetProbeTailscale {
+  /**
+   * Tailscale's own words when it is not running, for the user.
+   */
+  detail?: string | null;
+  /**
+   * The MagicDNS name, without the final dot.
+   */
+  host?: string | null;
+  /**
+   * The login (`LoginName` of `Self.UserID`).
+   */
+  login?: string | null;
+  /**
+   * `Self.ID`, when running.
+   */
+  node?: string | null;
+  state: TailnetProbeState;
+  /**
+   * The node carries ACL tags (a tagged node has no user login, and the listener's whois
+   * check would refuse it).
+   */
+  tagged?: boolean;
+  /**
+   * `Self.UserID`, as text.
+   */
+  userId?: string | null;
+}
+
+/**
+ * The machine runs inside WSL.
+ */
+export interface TailnetProbeWsl {
+  /**
+   * `WSL_DISTRO_NAME`.
+   */
+  distro: string;
+  /**
+   * WSL interop is on (`/proc/sys/fs/binfmt_misc/WSLInterop`).
+   */
+  interop: boolean;
+  /**
+   * `wslinfo --networking-mode` (`nat`, `mirrored`), when it answers.
+   */
+  networkingMode?: string | null;
+  /**
+   * The PC's name: `hostname.exe` through interop, else the distro's host name.
+   */
+  pcName?: string | null;
+  /**
+   * The distro's own `tailscaled` starts with the distro (`systemctl is-enabled tailscaled`);
+   * absent when it could not be told.
+   */
+  tailscaledAtBoot?: boolean | null;
 }
 
 /**
@@ -12114,7 +12335,7 @@ export interface TurnInterruptParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type TurnOrigin = "user" | "mesh" | "hird" | "external";
+export type TurnOrigin = "user" | "mesh" | "hird" | "external" | "harness";
 
 /**
  * `turn/queueCancel`: remove a queued message before it is delivered.

@@ -312,6 +312,28 @@ short SSH session that adds a machine.
   warnings. When Tailscale is not installed, not running or not signed in, nothing is written:
   the result has empty `node` and `host`, `listening: false` and one `tailscale` need. How the
   service is installed on each system: [02-architecture](02-architecture.md#tailnet).
+- `sshKey/remove { opId, key, id }` (feature `sshKeyRemove`) removes the SSH key HIRD installed
+  for this user: every line of `~/.ssh/authorized_keys` holding exactly `key` (the public key's
+  base64 blob), and HIRD's record `~/.hird/ssh/<id>`. It returns `{ removed }` (`false`: the line
+  was already gone). It refuses (`policy_denied`) when that record is missing or names another
+  key, so it never removes a key HIRD did not install. The hub sends it over the target's
+  Tailscale connection once a switch connected ([02](02-architecture.md#getting-a-machine-onto-tailscale)).
+- `tailnet/probe { key?: { key } }` (feature `tailnetProbe`, sent with `tailnetEnroll`) is the
+  read-only check of **Move to Tailscale**. It writes nothing, installs and starts nothing, and
+  never changes linger. It returns `{ os, hostname, user, tailscale: { state, node?, host?,
+  login?, userId?, tagged, detail? }, service: { kind, linger?, detail? }, port: { state,
+  holder? }, listening, hubs[{ node, name }], wsl?: { distro, networkingMode?, pcName?, interop,
+  tailscaledAtBoot? }, key? }`. `tailscale.state` is `missing`, `stopped`, `needsLogin` or
+  `running`; inside WSL only the distro's own CLI and `tailscaled` socket count (never
+  `tailscale.exe`). `service.kind` is `systemd` (a user manager answers; `linger` is `on`, `off`
+  or `unknown` from `loginctl show-user`), `launchd`, `windows` or `none`. `port.state` comes
+  from a test bind of 47381 on `Self.TailscaleIPs`, closed at once: `free`, `ours` (HIRD's
+  listener runs), `other` (with the program when `ss -p` says), `windows` (WSL mirrored
+  networking, held where no Linux socket shows it) or `notChecked` (no addresses). `hubs` never
+  carries a secret. `wsl.pcName` is `hostname.exe` through interop, else the distro's host name;
+  `networkingMode` is `wslinfo --networking-mode`; `tailscaledAtBoot` is `systemctl is-enabled
+  tailscaled`. `key` (`present`, `absent`, `unknown`) answers whether the asked key blob is in
+  `~/.ssh/authorized_keys`. Not state-changing, no `opId`.
 - `tailnet/release { opId, node }` removes that hub, and its secret, from `hubs.json`. It returns
   `{ remaining, uninstalled }`. The service is stopped and uninstalled only when no hub is left
   (then `hubs.json` is removed too); the listener stops shortly after the answer, which may
@@ -323,19 +345,90 @@ The window drives these through the hub, never directly (attach protocol, `hub/h
 - `hub/tailnet/machines {}` → `{ hub?: { node, name }, tailnet: { machines[{ name, host, os,
   tailscaleSsh, node }], unavailable? } }`: the hub's own node, and the machines of its login no
   target uses yet.
-- `hub/tailnet/switch { opId, id }` → `{ switched, target, needs, key? }`: **Use Tailscale** on a
-  connected SSH target. `key` is `none`, `revoked`, `kept { reason }` or
-  `removeByHand { line, reason }`.
+- `hub/tailnet/switch { opId, id }` → `{ switched, target, needs, key?, connected? }`: **Use
+  Tailscale** on a connected SSH target. `key` is `none`, `revoked`, `kept { reason }` or
+  `removeByHand { line, reason }`. `connected` says whether the target answered over Tailscale
+  before the hub replied (it waits at most a minute); it is absent when not switched.
 - `hub/tailnet/add { opId, name, node, host, port?, user?, fingerprint, password?, keyFile?,
   passphrase? }` → `{ target, needs }`: **Add machine…** through one short SSH session. Error
   `ssh_sign_in_needed`: sign in with a password or key file and call it again (a new `opId`).
 - `hub/tailnet/remove { opId, id }` → `{ released?, note? }`.
-- `hub/tailnet/progress { opId, step, text }`, hub → windows, as each step begins.
+- `hub/tailnet/progress { opId, step, text }`, hub → windows, as each step begins (`enroll`,
+  `check`, `reroute`, `revoke`, `verify`, `key`, `signIn`, `add`, `release`, `remove`, `ssh`).
+- `hub/tailnet/machines` also returns `interrupted[{ opId, target?, text, atMs }]`: operations
+  the hub's stop cut short, with what may have happened. `hub/tailnet/dismiss { opId }` → `{}`
+  forgets one. Nothing of them is sent again.
+- `hub/tailnet/plan { choices?[{ machine, side }] }` → `{ hub?, login?, unavailable?,
+  machines[] }` (`hub/hello` `tailnetMigrate`): the read-only check of **Move to Tailscale**
+  ([design](design/ssh-to-tailnet-wizard.md#step-1--check)). The hub sends `tailnet/probe` to
+  every connected SSH target whose `hirdd` has `tailnetEnroll` and `tailnetProbe`, over its live
+  connection and in parallel, waits at most 20 seconds, and changes nothing anywhere. Each
+  machine is `{ key, name, os?, node?, host?, side?, sides[], rows[] }`: `key` is `node:<id>`,
+  `pc:<name>` (a PC with WSL distros) or `host:<ssh host>`; `side` (`{ kind: "windows" }` or
+  `{ kind: "distro", distro }`) is the one node of a PC, and `sides` lists the choice when Windows
+  and a distro are both signed in to the hub's login (Windows first, the default; `choices`
+  picks another). Each row is `{ id, name, kind, state, fixes[{ text, command?, link?, action?
+  }], warnings[], through?, user? }` with `kind` `host`, `distroThroughPc`, `distroOwnNode`,
+  `windowsThroughDistro` or `unknown`, `state` `ready`, `needsFix`, `cannotMove`, `offline`,
+  `through` or `chooseOne`, and `action` `updateDaemon`, `checkAgain` or `connect`. `unavailable`
+  (with `tailscale up`) replaces the machines when the hub's own Tailscale cannot say its node.
+  Rows also carry `runningTurns` (turns running on the target now, for the Review page; absent
+  when none).
+- `hub/tailnet/migrate { opId, targets[], removeKey?, waitIdle?, choices?, anyway? }` →
+  the run (below), answered at once: **Move to Tailscale**
+  ([design](design/ssh-to-tailnet-wizard.md#step-4--move)). `removeKey` defaults to `true`;
+  `choices` are the plan's node sides; `anyway` lists *Needs a fix* targets the user chose to move
+  anyway (only those move; every other *Needs a fix* stays on SSH). The hub checks the targets
+  again (`tailnet/probe`), groups them by machine with the plan's rules, and moves one machine at
+  a time: idle machines first, the machine's own target before the WSL distros behind it, each
+  probed again just before. A host (or a distro with its own node) goes through the same steps
+  as `hub/tailnet/switch`; a distro *through* its PC is rerouted to `tailnet { node: PC, host,
+  wsl: { distro, user } }` once the PC is a tailnet target of this hub, with no enrolment.
+  Each target's step has the operation id `‹opId›-‹target id›` (`‹opId›-t‹n›` when that is not a
+  valid id), and its key removal `…-key`. With `waitIdle`, a machine with running turns waits
+  (`waiting`) until it has none; no turn is ever stopped. A failure on the first machine pauses
+  the run (`paused`, `question`); a later one does not. One run at a time
+  (`tailnet_unavailable` otherwise); the same `opId` again returns the run under way.
+- The run: `{ opId, state, removeKey, waitIdle, targets[], question?, startedAtMs, endedAtMs? }`
+  with `state` `checking`, `running`, `paused`, `stopping`, `finished` or `interrupted`. Each
+  target is `{ id, name, machine, state, step?, text, reroute?, key?, needs[], runningTurns? }` in
+  the order they move, `state` `notStarted`, `waiting`, `moving`, `moved`, `notConnected`,
+  `stayed` or `notKnown`, and `step` `probe`, `wait`, `enroll`, `check`, `reroute`, `revoke`,
+  `verify` or `key`. An answer lost on the way (the connection dropped) makes the target
+  `notKnown`; nothing is sent to it again and the run goes on (invariant 10).
+- `hub/tailnet/migrate/continue { opId }` and `hub/tailnet/migrate/stop { opId }` → `{}`.
+  **Stop** finishes the machine under way (`stopping`) and leaves the rest `notStarted`.
+- `hub/tailnet/migration { migration? }`, hub → clients, whenever the run changes (and without
+  `migration` once it is closed). `hub/tailnet/migration/get {}` → `{ migration? }` for a client
+  that attaches mid-run. `hub/tailnet/migration/close { opId }` → `{}` forgets a finished or
+  interrupted run; starting a new run replaces it. The run belongs to the hub, not to a window,
+  and is kept in `<data>/tailnet/migration.json` (user only, no secret), written before each step
+  and after each answer. When the hub starts, a run that was under way is `interrupted`: its step
+  under way `notKnown` (or `notStarted` while it was only being checked), the rest
+  `notStarted`. Nothing continues by itself.
+- `TargetEntry.previousSsh { host, port?, user?, via? }`: the SSH route a target had before
+  **Use Tailscale** or the move, kept for **Back to SSH** until **Forget SSH route**. It is a
+  field of the target in the settings file; older hubs keep it untouched.
+- `hub/tailnet/revert { opId, id }` → `{ target, released?, note?, setupNeeded? }`: **Back to
+  SSH**. Over the live tailnet connection the hub sends `tailnet/release` (only when the target is
+  the machine's last tailnet target of this hub and not a distro behind its PC; otherwise, or when
+  not connected, `note` says the machine still lists this hub), then switches the transport back
+  to `previousSsh` under the same id, deletes the machine's secret with its last tailnet target,
+  closes the tailnet connection, and only then connects over SSH (invariant 1). `setupNeeded`:
+  HIRD's key was removed, so the target needs SSH **Set up…** (one sign-in).
+- `hub/tailnet/forgetSsh { id }` → `{ target }`: drops `previousSsh`. HIRD never drops it on its
+  own.
+- While a target switches route (switch, move, reroute, revert) the hub holds new
+  state-changing requests routed to it (`hub/request`) until it connects again, at most the
+  switch's wait (75 seconds; a minute for Back to SSH), and then sends them on the new
+  connection; if it does not connect, they fail as not sent. A request already on the wire when
+  the old connection closed is not re-sent (invariant 10).
 
 Errors: `tailnet_unavailable` (not connected, not an SSH target, the hub's node unknown),
 `tailnet_not_enrolled` (the machine's HIRD refused or is too old), and the `hub/ssh/*` codes for
 the add session. `DaemonSummary.tailnetEnroll` tells the window which targets can be offered
-**Use Tailscale**.
+**Use Tailscale**. A `hirdd` without `tailnetProbe` is listed by the plan as *Update HIRD on
+‹name› first*.
 
 ### Terminal
 
@@ -1295,7 +1388,7 @@ Live updates arrive as `thread/event` notifications:
 
 | Event | Meaning |
 | --- | --- |
-| `turnStarted` · `turnCompleted` | Turn boundaries. Completion carries status and token usage. |
+| `turnStarted` · `turnCompleted` | Turn boundaries. A start carries its origin: `user`, `mesh`, `hird`, `external` (outside HIRD), or `harness` (the harness started it on its own in HIRD's session, e.g. after a background task finished; worker-self-turn-wake). Completion carries status and token usage. |
 | `itemStarted` · `itemCompleted` | An item appeared, or reached a final state. |
 | `itemDelta` | Text to append to an item's field (`text`, `reasoning`, `output`). |
 | `itemUpdated` | A full replacement snapshot of an item. May carry `throughSeq` ([backpressure](#backpressure)). |

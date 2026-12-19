@@ -166,9 +166,13 @@ import type {
   SetProjectsFolderParams,
   SkillsListParams,
   SkillsListResult,
+  SshKeyRemoveParams,
+  SshKeyRemoveResult,
   StreamCreditParams,
   TailnetEnrollParams,
   TailnetEnrollResult,
+  TailnetProbeParams,
+  TailnetProbeResult,
   TailnetReleaseParams,
   TailnetReleaseResult,
   TargetBrowserAgentControlParams,
@@ -338,6 +342,8 @@ export const METHODS = {
   HUB_HOST_ABORT: "hubHost/abort",
   TAILNET_ENROLL: "tailnet/enroll",
   TAILNET_RELEASE: "tailnet/release",
+  SSH_KEY_REMOVE: "sshKey/remove",
+  TAILNET_PROBE: "tailnet/probe",
   PROVIDER_LIST: "provider/list",
   PROVIDER_REFRESH: "provider/refresh",
   PROVIDER_MODEL_BEST_USE_SET: "provider/modelBestUse/set",
@@ -641,6 +647,10 @@ export interface RequestMap {
   "tailnet/enroll": { params: TailnetEnrollParams; result: TailnetEnrollResult };
   /** Stop serving this hub over Tailscale (the target is removed from it). */
   "tailnet/release": { params: TailnetReleaseParams; result: TailnetReleaseResult };
+  /** Remove the SSH key HIRD installed for this user from `~/.ssh/authorized_keys` (after */
+  "sshKey/remove": { params: SshKeyRemoveParams; result: SshKeyRemoveResult };
+  /** What moving this target to Tailscale would need, read only: nothing is written. */
+  "tailnet/probe": { params: TailnetProbeParams; result: TailnetProbeResult };
   /** All provider instances on the target, each with a full descriptor. */
   "provider/list": { params: Empty; result: ProviderListResult };
   /** Force a re-probe of one instance or all. */
@@ -1103,6 +1113,8 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "hubHost/abort": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "tailnet/enroll": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "tailnet/release": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "sshKey/remove": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "tailnet/probe": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "provider/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "provider/refresh": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "provider/modelBestUse/set": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },

@@ -41,6 +41,7 @@ fn flow_command(control: &ActionView) -> Option<&'static str> {
         ActionId::Connect => "tailnet.signIn",
         ActionId::TryAgain => "tailnet.tryAgain",
         ActionId::Done | ActionId::Close => "tailnet.close",
+        ActionId::DismissInterrupted => "tailnet.dismissInterrupted",
         _ => return None,
     })
 }
@@ -114,7 +115,7 @@ pub(super) fn panel(app: &HirdApp, flow: &Flow) -> Value {
             Some(match control.id {
                 ActionId::Close => with(button, json!({ "cancel": true })),
                 ActionId::ReachMachine | ActionId::Connect => submit(primary(button), false),
-                ActionId::Done | ActionId::ConfirmHost | ActionId::TryAgain => primary(button),
+                ActionId::Done | ActionId::ConfirmHost | ActionId::TryAgain | ActionId::DismissInterrupted => primary(button),
                 _ => button,
             })
         })
@@ -258,6 +259,7 @@ pub(super) fn command(app: &mut HirdApp, id: &str, values: &Value) -> Result<(),
             }
         }
         "tailnet.tryAgain" => app.client.tailnet_add_try_again(),
+        "tailnet.dismissInterrupted" => app.client.tailnet_dismiss_interrupted(),
         "tailnet.close" => {
             if app.client.state.tailnet.op.is_some() {
                 app.client.tailnet_close_op();
