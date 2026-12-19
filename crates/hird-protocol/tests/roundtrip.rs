@@ -616,7 +616,7 @@ fn a_tailnet_transport_round_trips_with_and_without_a_distro() {
     use hird_protocol::attach::{TailnetTransport, TargetTransport, WslTransport};
     let host = json!({ "kind": "tailnet", "node": "nA2Jzn16wf11CNTRL", "host": "box.tail0.ts.net" });
     let t: TargetTransport = serde_json::from_value(host.clone()).unwrap();
-    assert_eq!(t, TargetTransport::Tailnet(TailnetTransport { node: "nA2Jzn16wf11CNTRL".into(), host: "box.tail0.ts.net".into(), wsl: None }));
+    assert_eq!(t, TargetTransport::Tailnet(TailnetTransport { node: "nA2Jzn16wf11CNTRL".into(), host: "box.tail0.ts.net".into(), wsl: None, windows: None }));
     assert_eq!(serde_json::to_value(&t).unwrap(), host, "no wsl member when there is no distro");
 
     let distro = json!({ "kind": "tailnet", "node": "nA2Jzn16wf11CNTRL", "host": "box.tail0.ts.net", "wsl": { "distro": "Ubuntu" } });

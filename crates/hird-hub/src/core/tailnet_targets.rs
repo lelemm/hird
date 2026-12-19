@@ -340,7 +340,7 @@ impl Core {
         // (known here by its name; after enrolment, by its node) is refused before enrolling.
         let wanted = s.host.trim().trim_end_matches('.').to_ascii_lowercase();
         let taken = self.settings.targets.iter().find_map(|o| match &o.transport {
-            TargetTransport::Tailnet(n) if n.wsl.is_none() && n.host.trim().trim_end_matches('.').eq_ignore_ascii_case(&wanted) => Some((n.host.clone(), o.name.as_str().to_owned())),
+            TargetTransport::Tailnet(n) if !n.behind_node() && n.host.trim().trim_end_matches('.').eq_ignore_ascii_case(&wanted) => Some((n.host.clone(), o.name.as_str().to_owned())),
             _ => None,
         });
         if let Some((machine, other)) = taken {
@@ -567,7 +567,7 @@ impl Core {
                 return self.tailnet_finish(op, Err(hub_err(codes::TAILNET_UNAVAILABLE, format!("{} served over Tailscale, but the hub could not keep its secret ({e}); nothing was switched", ssh.host))));
             }
         };
-        let transport = TailnetTransport { node: r.node.clone(), host, wsl: None };
+        let transport = TailnetTransport { node: r.node.clone(), host, wsl: None, windows: None };
         if !self.tailnet_route_switch(op, target, transport, r.needs) {
             let _ = secrets.restore(&r.node, previous.as_ref());
             return;
@@ -964,7 +964,7 @@ impl Core {
         }
         let host = if r.host.trim().is_empty() { host } else { r.host.trim().trim_end_matches('.').to_owned() };
         self.tailnet_progress(op, "add", format!("Adding {} and connecting over Tailscale…", name.as_str()));
-        let transport = TargetTransport::Tailnet(TailnetTransport { node: r.node.clone(), host, wsl: None });
+        let transport = TargetTransport::Tailnet(TailnetTransport { node: r.node.clone(), host, wsl: None, windows: None });
         let outcome = self
             .targets_add_with_secret(TargetsAddParams { name, transport, enabled: true }, Some((&r.node, &secret)))
             .and_then(|v| serde_json::from_value::<TargetResult>(v).map_err(|e| err(ErrorCode::InternalError, e.to_string())))
@@ -995,10 +995,15 @@ impl Core {
             return Ok(None);
         }
         // The hub's entry lives on the machine's host side (`hubs.json` of the user whose listener
-        // serves it); a WSL distro's `hirdd` has none, so a WSL target is never asked to release.
-        if n.wsl.is_some() {
+        // serves it); a target behind the node (a WSL distro of a Windows node, or Windows behind a
+        // distro node) has none, so it is never asked to release.
+        if n.behind_node() {
+            let note = if n.windows.is_some() {
+                format!("{name} is reached through {}, so that machine was not told: it still lists this hub.", n.host)
+            } else {
+                format!("{name} is a WSL distro, so its machine was not told: the machine still lists this hub.")
+            };
             self.tailnet_begin(&p.op_id, client, id, Some(p.id.clone()), Kind::Remove, &name)?;
-            let note = format!("{name} is a WSL distro, so its machine was not told: the machine still lists this hub.");
             self.tailnet_forget(&p.op_id, &p.id, None, Some(note));
             return Ok(None);
         }
@@ -1093,7 +1098,7 @@ impl Core {
             .iter()
             .find(|o| o.id != p.id && matches!(&o.transport, TargetTransport::Tailnet(m) if m.node == n.node))
             .map(|o| o.name.as_str().to_owned());
-        let behind = n.wsl.is_some();
+        let behind = n.behind_node();
         let conn = t.conn.as_ref().filter(|c| c.ready);
         let can_release = conn.and_then(|c| c.session.features()).is_some_and(|f| f.allows(&Capability::TailnetEnroll));
         let connected = conn.is_some();
@@ -1196,7 +1201,7 @@ impl Core {
         self.settings
             .targets
             .iter()
-            .find(|t| Some(&t.id) != except && matches!(&t.transport, TargetTransport::Tailnet(n) if n.node == node && n.wsl.is_none()))
+            .find(|t| Some(&t.id) != except && matches!(&t.transport, TargetTransport::Tailnet(n) if n.node == node && !n.behind_node()))
             .map(|t| t.name.as_str().to_owned())
     }
 

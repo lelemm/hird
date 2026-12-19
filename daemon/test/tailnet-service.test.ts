@@ -464,6 +464,7 @@ test("the daemon announces tailnetEnroll and records enrol under its op id", { s
   const c2 = await TestClient.connect(daemon.socketPath);
   const result = await c2.initialize();
   assert.ok(result.features.includes("tailnetEnroll"));
+  assert.ok(!result.features.includes("tailnetWindowsBridge"), "outside WSL there is no Windows behind this node");
   const first = await c2.request("tailnet/enroll", { opId: "op_enroll_1", hub: HUB });
   assert.equal(first.listening, true);
   const calls = f.calls.length;
@@ -490,4 +491,15 @@ test("the daemon announces tailnetEnroll and records enrol under its op id", { s
   assert.ok(opLog, "the enrol is in the operation log");
   assert.ok(holders.some(h => h.endsWith("ops.jsonl")) === false, `the operation log holds the secret: ${holders.join(", ")}`);
   assert.deepEqual(holders.filter(h => !h.endsWith("hubs.json")), [], "only hubs.json holds it");
+});
+
+test("a WSL distro's daemon announces tailnetWindowsBridge", { skip: process.platform === "win32" }, async (t) => {
+  const f = fake();
+  const home = tmpHome();
+  const daemon = await startDaemon(home, { tailnet: { ...f.deps, platform: "linux", inWsl: true } });
+  t.after(async () => { await daemon.stop("test finished"); fs.rmSync(home, { recursive: true, force: true }); });
+  const c = await TestClient.connect(daemon.socketPath);
+  const result = await c.initialize();
+  assert.ok(result.features.includes("tailnetEnroll") && result.features.includes("tailnetWindowsBridge"));
+  await c.close();
 });

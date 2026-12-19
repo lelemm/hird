@@ -1654,8 +1654,10 @@ pub struct WslTransport {
     pub user: Option<String>,
 }
 
-/// A target on a machine of the user's tailnet: the machine itself, or one of its WSL distros
-/// (reached through the Windows side's listener, which runs `wsl.exe` for it).
+/// A target on a machine of the user's tailnet: the machine itself, one of its WSL distros
+/// (reached through the Windows side's listener, which runs `wsl.exe` for it), or the PC's
+/// Windows behind a distro that is the node (the distro's listener runs the Windows HIRD's
+/// `hird.exe local-daemon` through WSL interop). `wsl` and `windows` are never both set.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TailnetTransport {
@@ -1669,7 +1671,25 @@ pub struct TailnetTransport {
     /// the machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wsl: Option<WslTransport>,
+    /// `{}` when the target is the PC's Windows behind the node, which is one of its WSL
+    /// distros with its own Tailscale node (header target `"windows"`). Only offered for a node
+    /// whose `hirdd` has [`crate::Capability::TailnetWindowsBridge`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<TailnetWindows>,
 }
+
+impl TailnetTransport {
+    /// Whether the target is behind the node (a WSL distro of a Windows node, or Windows behind
+    /// a distro node) rather than the node's own side, whose user keeps the hub's entry.
+    pub fn behind_node(&self) -> bool {
+        self.wsl.is_some() || self.windows.is_some()
+    }
+}
+
+/// The marker of a tailnet target that is the PC's Windows behind its distro's node. Empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TailnetWindows {}
 
 /// Windows target reached by a hub in WSL on the same PC.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

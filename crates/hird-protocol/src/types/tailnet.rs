@@ -262,6 +262,11 @@ pub struct TailnetProbeWsl {
     /// absent when it could not be told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailscaled_at_boot: Option<bool>,
+    /// The PC's Windows HIRD can be found through interop, as the listener finds it for the
+    /// header target `"windows"` (Windows Setup's `InstallLocation` and its `hird.exe`). Absent
+    /// when interop is off or from an older `hirdd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_hird: Option<bool>,
 }
 
 open_enum! {

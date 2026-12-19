@@ -95,9 +95,12 @@ impl TailnetDefaults {
     pub(crate) fn connector(&self, t: &hird_protocol::attach::TailnetTransport, secret: Option<hird_transport::tailnet::TailnetSecret>, tailnet: Arc<dyn crate::tailnet::Tailnet>) -> Arc<dyn Connector> {
         use hird_transport::{TailnetConfig, TailnetConnector, TailnetTarget};
         let host = if t.host.trim().is_empty() { t.node.clone() } else { t.host.clone() };
-        let target = match &t.wsl {
-            Some(w) => TailnetTarget::Wsl { distro: w.distro.clone(), user: w.user.clone() },
-            None => TailnetTarget::Host,
+        // `wsl` and `windows` together are refused when the target is added or updated
+        // ([`crate::core`]) and never reach a connector.
+        let target = match (&t.wsl, &t.windows) {
+            (Some(w), _) => TailnetTarget::Wsl { distro: w.distro.clone(), user: w.user.clone() },
+            (None, Some(_)) => TailnetTarget::Windows,
+            (None, None) => TailnetTarget::Host,
         };
         let resolver = Arc::new(crate::tailnet::NodeAddresses { tailnet, node: t.node.clone(), host: host.clone() });
         let mut config = TailnetConfig::new(host, target, t.node.clone(), secret, resolver, self.bundle.clone());
@@ -476,7 +479,7 @@ mod tests {
     #[test]
     fn tailnet_connectors_are_the_hubs_own() {
         let defaults = DefaultConnectors { local: LocalConfig::from_env(std::path::Path::new(".")), wsl: WslDefaults::default() };
-        let t = TailnetTransport { node: "nBox11CNTRL".into(), host: "box.tail0.ts.net".into(), wsl: None };
+        let t = TailnetTransport { node: "nBox11CNTRL".into(), host: "box.tail0.ts.net".into(), wsl: None, windows: None };
         let message = defaults.connector(&def(TargetTransport::Tailnet(t.clone()))).err().expect("not built by the factory");
         assert!(message.contains("not configured"), "{message}");
 
