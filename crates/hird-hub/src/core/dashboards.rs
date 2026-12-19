@@ -38,10 +38,6 @@ impl Core {
         self.targets.get(target).and_then(|t| t.conn.as_ref()).is_some_and(|c| c.ready && c.session.features().is_some_and(|f| f.allows(&Capability::Dashboards)))
     }
 
-    fn target_name(&self, target: &TargetId) -> String {
-        self.targets.get(target).map_or_else(|| target.as_str().to_owned(), |t| t.def.name.as_str().to_owned())
-    }
-
     fn dashboard_watchers(&self, key: &Key) -> Vec<ClientKey> {
         self.dashboards.watchers.iter().filter(|(_, k)| *k == key).map(|(c, _)| *c).collect()
     }
