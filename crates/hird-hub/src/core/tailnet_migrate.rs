@@ -27,7 +27,7 @@ use std::time::Duration;
 use hird_protocol::attach::{
     self as attach, HubTailnetKey, HubTailnetMigrateParams, HubTailnetMigration, HubTailnetMigrationGetResult, HubTailnetMigrationOpParams,
     HubTailnetMigrationTarget, HubTailnetMoveState, HubTailnetNodeChoice, HubTailnetPlanKind, HubTailnetPlanMachine, HubTailnetPlanRow,
-    HubTailnetPlanState, HubTailnetRunState, HubTailnetSwitchResult, SshTransport, TailnetTransport, TargetTransport, WslTransport,
+    HubTailnetPlanState, HubTailnetRunState, HubTailnetSwitchResult, SshTransport, TailnetTransport, TailnetWindows, TargetTransport, WslTransport,
 };
 use hird_protocol::methods::TailnetProbe;
 use hird_protocol::rpc::{ErrorCode, ErrorObject};
@@ -436,7 +436,7 @@ impl Core {
                     .targets
                     .iter()
                     .filter_map(|t| match &t.transport {
-                        TargetTransport::Tailnet(n) => Some(Existing { name: t.name.as_str().to_owned(), node: n.node.clone(), behind: n.behind_node() }),
+                        TargetTransport::Tailnet(n) => Some(Existing { name: t.name.as_str().to_owned(), node: n.node.clone(), behind: n.behind_node(), bridge: self.allows(&t.id, &Capability::TailnetWindowsBridge) }),
                         _ => None,
                     })
                     .collect();
@@ -494,7 +494,7 @@ impl Core {
                         if new { Check::Failed(format!("HIRD could not ask {}.", def.name.as_str())) } else { Check::OldHird }
                     }
                 };
-                Some(PlanTarget { id: id.clone(), name: def.name.as_str().to_owned(), host: s.host.clone(), user: s.user.clone(), check })
+                Some(PlanTarget { id: id.clone(), name: def.name.as_str().to_owned(), host: s.host.clone(), user: s.user.clone(), check, bridge: conn.and_then(|c| c.session.features()).is_some_and(|f| f.allows(&Capability::TailnetWindowsBridge)) })
             })
             .collect()
     }
@@ -674,9 +674,41 @@ impl Core {
                     self.migration_step_failed(&id, &e.message);
                 }
             }
-            (HubTailnetPlanKind::WindowsThroughDistro, _) => {
-                self.migration_set(&id, HubTailnetMoveState::Stayed, None, format!("Reaching Windows through a distro's Tailscale is not available in this hub yet, so {name} stays on SSH. Nothing was changed."));
-                self.migration_next_target();
+            // Windows behind a distro's own node: the reroute, once the distro serves this hub
+            // (it moved first, or before this run) and its HIRD can reach Windows through
+            // interop. No enrolment: the distro node's entry and secret serve it.
+            (HubTailnetPlanKind::WindowsThroughDistro, state) if *state == HubTailnetPlanState::Through || (*state == HubTailnetPlanState::NeedsFix && anyway) => {
+                let through = row.through.clone().unwrap_or_else(|| "its distro".into());
+                let distro = node.as_deref().and_then(|node| {
+                    self.settings.targets.iter().find_map(|t| match &t.transport {
+                        TargetTransport::Tailnet(n) if n.node == node && !n.behind_node() => Some((t.id.clone(), n.node.clone(), n.host.clone())),
+                        _ => None,
+                    })
+                });
+                let Some((distro_id, d_node, d_host)) = distro else {
+                    self.migration_set(&id, HubTailnetMoveState::Stayed, None, format!("{through} does not use Tailscale in this hub, so {name} stays on SSH. Nothing was changed."));
+                    return self.migration_next_target();
+                };
+                let connected = self.targets.get(&distro_id).and_then(|t| t.conn.as_ref()).is_some_and(|c| c.ready);
+                if !connected {
+                    self.migration_set(&id, HubTailnetMoveState::Stayed, None, format!("{through} is not connected, so {name} cannot be reached through it yet and stays on SSH. Nothing was changed."));
+                    return self.migration_next_target();
+                }
+                if !self.allows(&distro_id, &Capability::TailnetWindowsBridge) {
+                    self.migration_set(&id, HubTailnetMoveState::Stayed, None, format!("The HIRD in {through} cannot reach Windows yet (update it), so {name} stays on SSH. Nothing was changed."));
+                    return self.migration_next_target();
+                }
+                if let Some(t) = self.tailnet_migration.target(&id) {
+                    t.reroute = true;
+                    t.state = HubTailnetMoveState::Moving;
+                }
+                if let Some(l) = self.tailnet_migration.live.as_mut() {
+                    l.step = Some((op.clone(), id.clone()));
+                }
+                let transport = TailnetTransport { node: d_node, host: d_host, wsl: None, windows: Some(TailnetWindows {}) };
+                if let Err(e) = self.tailnet_reroute_start(&op, &id, transport, keep_key) {
+                    self.migration_step_failed(&id, &e.message);
+                }
             }
             (_, HubTailnetPlanState::Offline) => {
                 self.migration_set(&id, HubTailnetMoveState::NotStarted, None, "Offline · connect it first. Nothing was changed.".into());

@@ -11,8 +11,10 @@
   (`hub/tailnet/revert`) and **Forget SSH route** (`hub/tailnet/forgetSsh`; item 8), the reroute
   of a distro through its PC inside the move (item 9; no separate `hub/tailnet/reroute`: the
   single-target case is a move of that one target), the send hold and the running-turn count on
-  plan rows (item 10). Not built yet: Windows behind a distro's node (the reverse bridge, item
-  9b; such a row stays on SSH and says so), **Change node…**, and every window and phone page. Known limit of the plan: a PC side that
+  plan rows (item 10). **Built (part 2c):** Windows behind a distro's node (item 9b): the
+  distro listener's `{"target":"windows"}` through interop, the transport's `windows: {}`, the
+  feature `tailnetWindowsBridge`, the probe's `wsl.windowsHird`, and the move's reroute of such
+  a row once its distro serves this hub. Not built yet: **Change node…**, and every window and phone page. Known limit of the plan: a PC side that
   already serves this hub is recognised by its node (a distro's probe) or by its Tailscale
   HostName being the PC's name; one renamed on Tailscale is not, since the hub records no PC on
   a tailnet target. Builds on

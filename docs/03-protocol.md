@@ -330,7 +330,7 @@ short SSH session that adds a machine.
   never changes linger. It returns `{ os, hostname, user, tailscale: { state, node?, host?,
   login?, userId?, tagged, detail? }, service: { kind, linger?, detail? }, port: { state,
   holder? }, listening, hubs[{ node, name }], wsl?: { distro, networkingMode?, pcName?, interop,
-  tailscaledAtBoot? }, key? }`. `tailscale.state` is `missing`, `stopped`, `needsLogin` or
+  tailscaledAtBoot?, windowsHird? }, key? }`. `tailscale.state` is `missing`, `stopped`, `needsLogin` or
   `running`; inside WSL only the distro's own CLI and `tailscaled` socket count (never
   `tailscale.exe`). `service.kind` is `systemd` (a user manager answers; `linger` is `on`, `off`
   or `unknown` from `loginctl show-user`), `launchd`, `windows` or `none`. `port.state` comes
@@ -339,7 +339,8 @@ short SSH session that adds a machine.
   networking, held where no Linux socket shows it) or `notChecked` (no addresses). `hubs` never
   carries a secret. `wsl.pcName` is `hostname.exe` through interop, else the distro's host name;
   `networkingMode` is `wslinfo --networking-mode`; `tailscaledAtBoot` is `systemctl is-enabled
-  tailscaled`. `key` (`present`, `absent`, `unknown`) answers whether the asked key blob is in
+  tailscaled`; `windowsHird` (only while interop is on) says whether the PC's Windows HIRD is
+  found as the listener finds it for the header target `"windows"` ([02](02-architecture.md#tailnet)). `key` (`present`, `absent`, `unknown`) answers whether the asked key blob is in
   `~/.ssh/authorized_keys`. Not state-changing, no `opId`.
 - Feature `tailnetWindowsBridge` (no method): this `hirdd` runs in a WSL distro, has the tailnet
   listener, and that listener serves the header target `"windows"` (transport `windows: {}`
@@ -394,7 +395,14 @@ The window drives these through the hub, never directly (attach protocol, `hub/h
   a time: idle machines first, the machine's own target before the WSL distros behind it, each
   probed again just before. A host (or a distro with its own node) goes through the same steps
   as `hub/tailnet/switch`; a distro *through* its PC is rerouted to `tailnet { node: PC, host,
-  wsl: { distro, user } }` once the PC is a tailnet target of this hub, with no enrolment.
+  wsl: { distro, user } }` once the PC is a tailnet target of this hub, with no enrolment; and
+  Windows *through* a distro that is the node is rerouted to `tailnet { node: D, host,
+  windows: {} }` once that distro is a connected tailnet target of this hub whose `hirdd` has
+  `tailnetWindowsBridge`, with no enrolment (the distro node's secret), then verified as every
+  move. Otherwise it stays on SSH and says why (*…cannot reach Windows yet (update it)…*, *…is not
+  connected…*). The plan's Windows row *Needs a fix* with *Update HIRD in ‹distro›…* without that
+  feature, *Turn on interop in ‹distro›.*, or *Install HIRD on Windows on ‹PC›.* when the distro's
+  probe says `windowsHird: false`.
   Each target's step has the operation id `‹opId›-‹target id›` (`‹opId›-t‹n›` when that is not a
   valid id), and its key removal `…-key`. With `waitIdle`, a machine with running turns waits
   (`waiting`) until it has none; no turn is ever stopped. A failure on the first machine pauses

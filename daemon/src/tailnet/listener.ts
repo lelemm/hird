@@ -910,9 +910,22 @@ export const nodeSpawner: Spawner = (program, args, env) =>
  *  HIRD installs) lets it exit for a newer installed build: the service manager starts it again
  *  through the launcher, which runs the newest. On Windows (a Run value, no supervisor) it
  *  starts the newest itself and exits once that one is bound. */
+function isFile(p: string): boolean {
+  try { return fs.statSync(p).isFile(); } catch { return false; }
+}
+
+/** [`findWindowsHird`] on this machine, as the listener and `tailnet/probe` run it. */
+export function defaultWindowsHird(env: NodeJS.ProcessEnv): () => Promise<WindowsHird> {
+  return () => findWindowsHird({
+    run: (program, args, timeoutMs, cwd) => run(program, args, { env, timeoutMs, cwd: cwd ?? "/" }),
+    interop: () => interopEnabled(),
+    isFile,
+    isDir: p => { try { return fs.statSync(p).isDirectory(); } catch { return false; } },
+  });
+}
+
 export async function runListen(env: NodeJS.ProcessEnv, home: string, script: string, build?: string): Promise<void> {
   const inWsl = runningInWsl();
-  const isFile = (p: string) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
   const log = (line: string) => { process.stderr.write(`${new Date().toISOString()} ${line}\n`); };
   let handingOver = false;
   const failed = new Set<string>();
@@ -925,14 +938,7 @@ export async function runListen(env: NodeJS.ProcessEnv, home: string, script: st
     wslOwnNode: () => wslOwnTailscale(env) !== undefined,
     selfConnect: { program: process.execPath, args: [...process.execArgv, script, "connect"] },
     wslExe: path.join(env.SystemRoot ?? env.windir ?? "C:\\Windows", "System32", "wsl.exe"),
-    ...(inWsl ? {
-      windowsHird: cachedWindowsHird(() => findWindowsHird({
-        run: (program, args, timeoutMs, cwd) => run(program, args, { env, timeoutMs, cwd: cwd ?? "/" }),
-        interop: () => interopEnabled(),
-        isFile,
-        isDir: p => { try { return fs.statSync(p).isDirectory(); } catch { return false; } },
-      }), isFile),
-    } : {}),
+    ...(inWsl ? { windowsHird: cachedWindowsHird(defaultWindowsHird(env), isFile) } : {}),
     env,
     log,
     ...(build ? { build } : {}),

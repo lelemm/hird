@@ -8366,6 +8366,12 @@ export interface TailnetProbeWsl {
    * absent when it could not be told.
    */
   tailscaledAtBoot?: boolean | null;
+  /**
+   * The PC's Windows HIRD can be found through interop, as the listener finds it for the
+   * header target `"windows"` (Windows Setup's `InstallLocation` and its `hird.exe`). Absent
+   * when interop is off or from an older `hirdd`.
+   */
+  windowsHird?: boolean | null;
 }
 
 /**

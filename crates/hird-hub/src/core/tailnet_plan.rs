@@ -60,6 +60,8 @@ pub(crate) struct PlanTarget {
     /// The SSH user, when set.
     pub user: Option<String>,
     pub check: Check,
+    /// Its `hirdd` has `tailnetWindowsBridge`: a WSL distro whose listener can reach Windows.
+    pub bridge: bool,
 }
 
 /// A target this hub already reaches over Tailscale.
@@ -69,6 +71,8 @@ pub(crate) struct Existing {
     pub node: String,
     /// Behind the node (a WSL distro, or Windows behind a distro), not the node's host user.
     pub behind: bool,
+    /// Its `hirdd` has `tailnetWindowsBridge` (connected now and a WSL distro with the listener).
+    pub bridge: bool,
 }
 
 fn fix(text: impl Into<String>) -> HubTailnetPlanFix {
@@ -524,8 +528,15 @@ fn pc_machine(
             } else {
                 own_rows.iter().min_by_key(|r| rank(&r.row.state)).map(|r| r.row.state.clone())
             };
-            let probes: Vec<&TailnetProbeResult> = distros.iter().filter(|t| distro_name(t) == *distro).filter_map(|t| probed(t)).collect();
+            let mine: Vec<&PlanTarget> = distros.iter().copied().filter(|t| distro_name(t) == *distro).collect();
+            let probes: Vec<&TailnetProbeResult> = mine.iter().filter_map(|t| probed(t)).collect();
             let interop = probes.is_empty() || probes.iter().any(|p| p.wsl.as_ref().is_some_and(|w| w.interop));
+            // The distro's HIRD reaches Windows (`tailnetWindowsBridge`): from its SSH target, or
+            // from its tailnet target when it already serves this hub.
+            let bridge = mine.iter().any(|t| t.bridge) || node.as_deref().is_some_and(|n| existing.iter().any(|e| e.node == n && !e.behind && e.bridge));
+            // Whether the Windows HIRD was found through interop; unknown counts as found (the
+            // run's check says so if not).
+            let windows_hird = !probes.iter().any(|p| p.wsl.as_ref().is_some_and(|w| w.interop && w.windows_hird == Some(false)));
             let mut win_rows: Vec<Row> = Vec::new();
             for t in &windows {
                 let mut r = Row::new(t, HubTailnetPlanKind::WindowsThroughDistro);
@@ -537,6 +548,11 @@ fn pc_machine(
                 }
                 if !interop {
                     r.needs(fix(format!("Turn on interop in {distro}.")));
+                } else if !windows_hird {
+                    r.needs(fix(format!("Install HIRD on Windows on {pc}.")));
+                }
+                if !bridge {
+                    r.needs(fix(format!("Update HIRD in {distro}: this version cannot reach Windows through it.")));
                 }
                 win_rows.push(r);
             }
@@ -663,6 +679,16 @@ impl Core {
         self.tailnet_plan_try(plan, true);
     }
 
+    /// Whether `target` is connected now and its `hirdd` has `capability`.
+    pub(super) fn allows(&self, target: &TargetId, capability: &Capability) -> bool {
+        self.targets
+            .get(target)
+            .and_then(|t| t.conn.as_ref())
+            .filter(|c| c.ready)
+            .and_then(|c| c.session.features())
+            .is_some_and(|f| f.allows(capability))
+    }
+
     fn target_name(&self, target: &TargetId) -> String {
         self.targets.get(target).map(|t| t.def.name.as_str().to_owned()).unwrap_or_else(|| target.as_str().to_owned())
     }
@@ -692,7 +718,7 @@ impl Core {
                     .targets
                     .iter()
                     .filter_map(|t| match &t.transport {
-                        TargetTransport::Tailnet(n) => Some(Existing { name: t.name.as_str().to_owned(), node: n.node.clone(), behind: n.behind_node() }),
+                        TargetTransport::Tailnet(n) => Some(Existing { name: t.name.as_str().to_owned(), node: n.node.clone(), behind: n.behind_node(), bridge: self.allows(&t.id, &Capability::TailnetWindowsBridge) }),
                         _ => None,
                     })
                     .collect();
@@ -731,7 +757,7 @@ impl Core {
                         if new { Check::Failed(format!("HIRD could not ask {}.", def.name.as_str())) } else { Check::OldHird }
                     }
                 };
-                Some(PlanTarget { id: def.id.clone(), name: def.name.as_str().to_owned(), host: s.host.clone(), user: s.user.clone(), check })
+                Some(PlanTarget { id: def.id.clone(), name: def.name.as_str().to_owned(), host: s.host.clone(), user: s.user.clone(), check, bridge: conn.and_then(|c| c.session.features()).is_some_and(|f| f.allows(&Capability::TailnetWindowsBridge)) })
             })
             .collect()
     }
@@ -802,13 +828,13 @@ mod tests {
     fn distro(tailscale: TailnetProbeTailscale, distro: &str, pc: &str) -> TailnetProbeResult {
         TailnetProbeResult {
             hostname: pc.to_lowercase(),
-            wsl: Some(TailnetProbeWsl { distro: distro.into(), networking_mode: Some("nat".into()), pc_name: Some(pc.into()), interop: true, tailscaled_at_boot: Some(true) }),
+            wsl: Some(TailnetProbeWsl { distro: distro.into(), networking_mode: Some("nat".into()), pc_name: Some(pc.into()), interop: true, tailscaled_at_boot: Some(true), windows_hird: Some(true) }),
             ..linux(tailscale, "leandro")
         }
     }
 
     fn target(id: &str, host: &str, check: Check) -> PlanTarget {
-        PlanTarget { id: TargetId::new(id), name: id.into(), host: host.into(), user: None, check }
+        PlanTarget { id: TargetId::new(id), name: id.into(), host: host.into(), user: None, check, bridge: true }
     }
 
     fn checked(p: TailnetProbeResult) -> Check {
@@ -942,7 +968,7 @@ mod tests {
             assert_eq!(r.state, HubTailnetPlanState::ChooseOne);
             assert_eq!(r.fixes[0].text, "box has 2 SSH targets, nas-admin (admin) and nas-backup (backup). Only one user per machine can use Tailscale.");
         }
-        let existing = [Existing { name: "nas".into(), node: "nBox".into(), behind: false }];
+        let existing = [Existing { name: "nas".into(), node: "nBox".into(), behind: false, bridge: true }];
         let m = decide(&[b], &own, &hub(), &existing, &[]);
         let r = row(&m, "nas-backup");
         assert_eq!(r.state, HubTailnetPlanState::CannotMove);
@@ -1000,7 +1026,7 @@ mod tests {
         let r = row(&plan(&t, &own), "ubuntu").clone();
         assert_eq!(r.state, HubTailnetPlanState::NeedsFix);
         assert_eq!(r.fixes[0].text, "Add gaming-pc first (install HIRD on Windows, or Add machine…), then move this distro.");
-        let existing = [Existing { name: "gaming-pc".into(), node: "nPc".into(), behind: false }];
+        let existing = [Existing { name: "gaming-pc".into(), node: "nPc".into(), behind: false, bridge: true }];
         assert_eq!(row(&decide(&t, &own, &hub(), &existing, &[]), "ubuntu").state, HubTailnetPlanState::Through);
     }
 
@@ -1076,7 +1102,7 @@ mod tests {
     fn a_pc_whose_windows_already_serves_the_hub_keeps_windows_as_its_node_even_offline() {
         // Windows moved (node nPc, offline now); Ubuntu is still on SSH with its own node.
         let own = own(vec![node("nPc", "gaming-pc", "windows", false), node("nUbu", "ubuntu-node", "linux", true)]);
-        let existing = [Existing { name: "gaming-pc".into(), node: "nPc".into(), behind: false }];
+        let existing = [Existing { name: "gaming-pc".into(), node: "nPc".into(), behind: false, bridge: true }];
         let t = [target("ubuntu", "u", checked(distro(running("nUbu", LOGIN), "Ubuntu", "gaming-pc")))];
         let m = decide(&t, &own, &hub(), &existing, &[]);
         assert_eq!(m[0].side, Some(HubTailnetNodeSide::Windows));
@@ -1094,7 +1120,7 @@ mod tests {
         // Ubuntu moved on its own node (HostName gaming-pc, as WSL names it); Windows is still on
         // SSH and signed in too: it must not become a second node.
         let own = own(vec![node("nPc", "gaming-pc", "windows", true), node("nUbu", "gaming-pc", "linux", true)]);
-        let existing = [Existing { name: "ubuntu".into(), node: "nUbu".into(), behind: false }];
+        let existing = [Existing { name: "ubuntu".into(), node: "nUbu".into(), behind: false, bridge: true }];
         let t = [target("gaming-pc", "gaming-pc", checked(windows(running("nPc", LOGIN), "gaming-pc")))];
         let m = decide(&t, &own, &hub(), &existing, &[]);
         assert_eq!(m.len(), 1);
@@ -1102,6 +1128,32 @@ mod tests {
         let w = row(&m, "gaming-pc");
         assert_eq!((w.kind.clone(), w.state.clone()), (HubTailnetPlanKind::WindowsThroughDistro, HubTailnetPlanState::Through), "{w:?}");
         assert_eq!(row(&plan(&t, &own), "gaming-pc").state, HubTailnetPlanState::Ready, "without the moved distro, Windows is its own node");
+    }
+
+    #[test]
+    fn windows_behind_a_distro_needs_its_hird_to_reach_windows() {
+        let own = own(vec![node("nUbu", "ubuntu-node", "linux", true)]);
+        let win = || target("gaming-pc", "gaming-pc", checked(windows(off(TailnetProbeState::Stopped), "gaming-pc")));
+        let fixes = |m: &[HubTailnetPlanMachine]| row(m, "gaming-pc").fixes.iter().map(|f| f.text.clone()).collect::<Vec<_>>();
+        // An older HIRD in the distro: Update.
+        let mut old = target("ubuntu", "u", checked(distro(running("nUbu", LOGIN), "Ubuntu", "gaming-pc")));
+        old.bridge = false;
+        let m = plan(&[win(), old], &own);
+        assert_eq!(row(&m, "gaming-pc").state, HubTailnetPlanState::NeedsFix);
+        assert_eq!(fixes(&m), vec!["Update HIRD in Ubuntu: this version cannot reach Windows through it.".to_owned()]);
+        // No HIRD on Windows: Install.
+        let mut d = distro(running("nUbu", LOGIN), "Ubuntu", "gaming-pc");
+        if let Some(w) = d.wsl.as_mut() {
+            w.windows_hird = Some(false);
+        }
+        let m = plan(&[win(), target("ubuntu", "u", checked(d))], &own);
+        assert_eq!(fixes(&m), vec!["Install HIRD on Windows on gaming-pc.".to_owned()]);
+        // A distro that already serves this hub, with a HIRD that reaches Windows: Through.
+        let existing = [Existing { name: "ubuntu".into(), node: "nUbu".into(), behind: false, bridge: true }];
+        let own2 = super::tests::own(vec![node("nUbu", "gaming-pc", "linux", true)]);
+        assert_eq!(row(&decide(&[win()], &own2, &hub(), &existing, &[]), "gaming-pc").state, HubTailnetPlanState::Through);
+        let existing = [Existing { bridge: false, ..existing[0].clone() }];
+        assert_eq!(row(&decide(&[win()], &own2, &hub(), &existing, &[]), "gaming-pc").state, HubTailnetPlanState::NeedsFix);
     }
 
     #[test]
