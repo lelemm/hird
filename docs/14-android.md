@@ -414,6 +414,14 @@ notification permission state) and deduplicate `NotificationManager.notify` Bind
 and open WebViews in `BrowserHost` call `onPause()` and `pauseTimers()` when the app is
 backgrounded without an active agent browser call (resuming both on return or an agent call).
 
+The hello carries the side the app was on when the attach started. Over Tailscale the connect
+and the hello take seconds, and an attach started in the background (a screen-on wake, a
+network change) is often still unanswered when the user opens the app. `shell.visible` then
+only moves the controller's own flag, so the controller compares it with what its hello said
+once the hello is answered, and sends `hub/client/visibility` for the difference before it
+subscribes to its threads again. Without that the hub kept the phone in the background and
+withheld every live event of the open thread until the app went out of sight and back.
+
 The attach's TCP keepalive waits 15 minutes on the phone's end (20 on the hub's) in the
 background and 30 s in the foreground ([02](02-architecture.md#attaching-over-tailscale),
 [foreground-keepalive](decisions/foreground-keepalive.md)): with Tailscale each probe restarts
