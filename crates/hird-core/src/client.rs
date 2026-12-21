@@ -532,6 +532,10 @@ pub struct Client {
     /// In the background (P619): the hub sends only what notifications need, and the index
     /// token stays where it was so coming back syncs everything skipped meanwhile.
     background: bool,
+    /// The `background` the last hello told the hub. The app can come to the front (or leave it)
+    /// while that hello is unanswered — over Tailscale the connect alone takes seconds — and
+    /// `set_background` then only flips the flag; the attach sends the difference.
+    hello_background: bool,
     /// Targets to sync again once their pending sync answers: a patch did not apply.
     resync: BTreeSet<TargetId>,
     /// Rows a packed listing sent lean (P619): fetched whole when their thread's family opens.
@@ -708,6 +712,7 @@ impl Client {
             opening_history_enabled: false,
             resubscribe_after_read: HashSet::new(),
             background: false,
+            hello_background: false,
             resync: BTreeSet::new(),
             view_revision: None,
             lean_rows: HashSet::new(),
@@ -808,6 +813,7 @@ impl Client {
     fn hello(&mut self) {
         let phone = cfg!(target_os = "android") || self.message_device.as_ref()
             .is_some_and(|d| d.kind == hird_protocol::MessageClientKind::Android);
+        self.hello_background = self.background;
         let hello = attach::HelloParams {
             build: self.build.clone(),
             view_lease: (!self.run.is_empty()).then(|| self.run.clone()),
@@ -1868,6 +1874,14 @@ impl Client {
                 self.state.hub.offer_recovery = false;
                 let resumed = std::mem::take(&mut self.state.hub.reconnecting);
                 self.state.hub.attached = true;
+                // The app changed sides while the hello was unanswered: the hub still holds the
+                // hello's value, and a phone back in front would get no live transcript events.
+                // Sent first, so the subscriptions below are not held as missed.
+                if self.background != self.hello_background {
+                    self.hello_background = self.background;
+                    self.request(attach::names::CLIENT_VISIBILITY,
+                        json!(attach::ClientVisibilityParams { background: self.background, resume: None }), Call::Visibility);
+                }
                 self.state.hub.desktop_time_zone = hello.desktop_time_zone == Some(true);
                 self.state.hub.thread_family_retention = hello.thread_family_retention == Some(true);
                 self.state.hub.thread_family_delete = hello.thread_family_delete == Some(true);
@@ -7822,6 +7836,45 @@ mod voice_tests {
     fn deliver(client: &mut Client, wire: &Rc<RefCell<Wire>>, message: Message) {
         wire.borrow_mut().inbox.push_back(message);
         client.pump();
+    }
+
+    /// A phone that reattached in the background and came to the front before the hub answered
+    /// its hello: the hub holds `background: true` from that hello and withholds every live
+    /// transcript event, so the attach sends the change, ahead of the resubscriptions.
+    #[test]
+    fn coming_to_the_front_during_the_hello_tells_the_hub() {
+        let (mut client, wire, key) = setup(false);
+        let targets: Vec<_> = client.state.targets.iter().map(|t| t.entry.clone()).collect();
+        let visibility = |wire: &Rc<RefCell<Wire>>| wire.borrow().sent.iter().filter_map(|m| match m {
+            Message::Request { method, params, .. } if method == attach::names::CLIENT_VISIBILITY => Some(params["background"].clone()),
+            _ => None,
+        }).collect::<Vec<_>>();
+        client.set_background(true);
+        client.rebind(Box::new(Recording(wire.clone())));
+        let (hello, params) = last_request(&wire, attach::names::HELLO);
+        assert_eq!(params["background"], true);
+        client.set_background(false);
+        assert!(visibility(&wire).is_empty(), "not attached: only the flag moves");
+        deliver(&mut client, &wire, Message::Response { id: hello, result: json!({ "build": "test", "targets": targets }) });
+        assert_eq!(visibility(&wire), [json!(false)], "the hub learns the app is in front");
+        {
+        let guard = wire.borrow();
+        let sent = &guard.sent;
+        let at = |pred: &dyn Fn(&Message) -> bool| sent.iter().position(pred);
+        let vis = at(&|m| matches!(m, Message::Request { method, .. } if method == attach::names::CLIENT_VISIBILITY)).unwrap();
+        if let Some(sub) = at(&|m| matches!(m, Message::Request { params, .. } if params["params"]["threadId"] == key.thread.as_str()
+            && params["method"] == m::THREAD_SUBSCRIBE)) {
+            assert!(vis < sub, "before the transcript is subscribed again");
+        }
+        }
+
+        // Unchanged since the hello: nothing extra.
+        wire.borrow_mut().sent.clear();
+        client.rebind(Box::new(Recording(wire.clone())));
+        let (hello, params) = last_request(&wire, attach::names::HELLO);
+        assert!(params.get("background").is_none_or(Value::is_null));
+        deliver(&mut client, &wire, Message::Response { id: hello, result: json!({ "build": "test", "targets": targets }) });
+        assert!(visibility(&wire).is_empty());
     }
 
     fn setup_call(call: bool) -> (Client, Rc<RefCell<Wire>>, ThreadKey) {
