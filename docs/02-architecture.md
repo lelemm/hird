@@ -255,7 +255,8 @@ change (`crates/hird-hub/src/core/index_feed.rs`):
   if the result has that hash; otherwise it asks `hub/index/get { target, threadId }` for the
   row the hub last sent, and its sync token waits until the answer. Windows that do not ask get
   whole summaries as before.
-- **Background.** `hub/client/visibility { background }` (or `background` in the hello): a
+- **Background.** `hub/client/visibility { background }` (or `background` in the hello; a
+  window that changed sides while its hello was unanswered sends the visibility once it is): a
   window in the background gets at once what changes a notification it shows (P620): the
   request reminder's list (as patches when it asked), an incoming agent call and its own
   calls, removals of threads that needed attention or had an exhausted budget, and the index
