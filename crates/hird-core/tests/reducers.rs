@@ -404,3 +404,36 @@ fn a_streamed_reply_grows_by_deltas_and_completes() {
     assert_eq!(last.status, ItemStatus::Completed);
     assert!(t.active_turn.is_none());
 }
+
+#[test]
+fn long_turns_with_questions_do_not_evict_the_live_end() {
+    // Older snapshots can still mark answered questions as in progress.
+    for state in ["resolved", "pending"] {
+        let mut t = Transcript::new();
+        let mut rows = Vec::new();
+        for (turn, count) in [("first", 652), ("second", 107)] {
+            rows.push(serde_json::from_value(serde_json::json!({
+                "id": turn, "turnId": turn, "status": "inProgress", "kind": "request",
+                "requestId": turn, "requestKind": "question", "state": state,
+                "questions": [{"id": "q", "text": "Continue?"}]
+            })).unwrap());
+            rows.extend((1..count).map(|i| Item {
+                turn_id: turn.into(),
+                ..agent(&format!("{turn}-{i}"), "", ItemStatus::Completed)
+            }));
+        }
+        t.replace_all(rows, 1);
+        for i in 0..400 {
+            let item = Item {
+                turn_id: TurnId::new(format!("turn-{i}")),
+                ..agent(&format!("live-{i}"), "", ItemStatus::Completed)
+            };
+            t.apply(&ev(i + 1, ThreadEvent::ItemCompleted(ItemEvent { item })), i + 2);
+            assert_eq!(t.items().last().unwrap().id.as_str(), format!("live-{i}"));
+        }
+        assert_eq!(t.item(&"first".into()).is_some(), state == "pending");
+        assert_eq!(t.item(&"second".into()).is_some(), state == "pending");
+        assert_eq!(t.older_cursor.as_deref(), Some("history:live-40"));
+        assert_eq!(t.items().len(), 360 + if state == "pending" { 759 } else { 0 });
+    }
+}

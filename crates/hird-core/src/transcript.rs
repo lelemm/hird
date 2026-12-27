@@ -779,9 +779,12 @@ impl Transcript {
             return false;
         }
         let protected = |item: &Item| {
-            item.status == hird_protocol::ItemStatus::InProgress
-                || matches!(&item.body, ItemBody::Request(r) if matches!(r.state, RequestState::Pending | RequestState::Submitted))
-                || self.pending.iter().any(|p| p.item == item.id)
+            // Cached questions can still have their initial item status after resolution.
+            let active = match &item.body {
+                ItemBody::Request(r) => crate::hints::request_is_open(&r.state),
+                _ => item.status == hird_protocol::ItemStatus::InProgress,
+            };
+            active || self.pending.iter().any(|p| p.item == item.id)
         };
         let mut start = 0;
         let mut groups: Vec<_> = self.items.chunk_by(|left, right| left.turn_id == right.turn_id)
@@ -795,6 +798,11 @@ impl Transcript {
         let mut dropping = BTreeSet::new();
         for group in groups {
             if Some(&self.items[group.start].turn_id) == overlap || remaining - group.len() < WINDOW {
+                break;
+            }
+            // A protected old turn is extra history. Counting it toward the live
+            // window could evict a new message on the very event that inserted it.
+            if !newest && group.end > self.items.len() - WINDOW {
                 break;
             }
             if self.items[group.clone()].iter().any(protected) {

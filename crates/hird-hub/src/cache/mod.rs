@@ -1313,7 +1313,7 @@ fn apply_one(
                 if e.dismiss_stops_turn.is_some() || e.state != hird_protocol::RequestState::Pending {
                     request.dismiss_stops_turn = e.dismiss_stops_turn;
                 }
-                if e.state == hird_protocol::RequestState::Dismissed {
+                if matches!(e.state, hird_protocol::RequestState::Resolved | hird_protocol::RequestState::Expired | hird_protocol::RequestState::Dismissed) {
                     item.status = hird_protocol::ItemStatus::Completed;
                 }
                 if e.resolution.is_some() {
@@ -1442,6 +1442,8 @@ mod batch_tests {
             reference.commit_events(&t, &th, std::slice::from_ref(e), e.position_after()).unwrap();
         }
         let want = stored(&mut reference);
+        let question = want.0.as_ref().unwrap().items.iter().find(|item| item.id.as_str() == "request:q1").unwrap();
+        assert_eq!(question.status, hird_protocol::ItemStatus::Completed);
         assert!(!want.1.iter().any(|(_, _, item)| item.contains("hunter2")), "the secret is never written");
         assert!(want.1.iter().any(|(_, _, item)| item.contains("Ann")));
         for size in [2, 3, 7, 25, events.len()] {
