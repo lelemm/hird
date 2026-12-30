@@ -4856,6 +4856,13 @@ impl HirdApp {
 
     pub(crate) fn paint_window(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        // A cancelled drag has no drop. Also retire a release missed while the
+        // sidebar was hidden, before another press can inherit the rows.
+        if self.ui.drag.as_ref().is_some_and(|drag| drag.force_over.is_none())
+            && ctx.dragged_id().is_none() && !ctx.input(|i| i.pointer.primary_released())
+        {
+            self.ui.drag = None;
+        }
         crate::icons::set_spinner_window_hidden(&ctx, self.shell.hidden || self.startup_stale());
         let p = self.palette_for(&ctx);
         if self.applied != Some(p) {
@@ -11661,17 +11668,64 @@ pub(crate) mod tests {
         assert!(app.ui.list_order.contains(&key));
     }
 
-    #[test]
-    fn dragging_a_row_onto_another_projects_header_sends_thread_move_with_an_undo() {
-        let ctx = egui::Context::default();
-        let mut app = demo_app(&ctx);
+    fn row_drag_scene(ctx: &egui::Context) -> HirdApp {
+        let mut app = demo_app(ctx);
         for key in [threads::billing(), threads::search()] {
             app.client.state.threads.get_mut(&key).unwrap().summary.spawned_by = None;
         }
         app.apply(vec![Action::Open(threads::fix())]);
         for _ in 0..3 {
-            keys(&ctx, &mut app, vec![]);
+            keys(ctx, &mut app, vec![]);
         }
+        app
+    }
+
+    #[test]
+    fn delayed_row_release_is_a_click_even_after_eguis_drag_timeout() {
+        let ctx = egui::Context::default();
+        let mut app = row_drag_scene(&ctx);
+        let at = row_of(&app, &threads::billing());
+        let near = at + egui::vec2(2.0, 1.0);
+        let timeout = ctx.options(|o| o.input_options.max_click_duration);
+        let start = ctx.input(|i| i.time) + 0.1;
+        let frame = |app: &mut HirdApp, elapsed, event| window_frame(&ctx, app, egui::RawInput {
+            screen_rect: screen(), time: Some(start + elapsed), events: vec![event], ..Default::default()
+        });
+        frame(&mut app, 0.0, button(at, true));
+        frame(&mut app, timeout + 0.2, egui::Event::PointerMoved(near));
+        assert!(app.ui.drag.is_none() && ctx.dragged_id().is_none());
+        frame(&mut app, timeout + 0.4, button(near, false));
+        assert_eq!(app.client.state.selected_thread(), Some(&threads::billing()));
+        assert_eq!(ctx.options(|o| o.input_options.max_click_duration), timeout);
+    }
+
+    #[test]
+    fn interrupted_row_drag_never_drops_and_the_next_press_clicks() {
+        for interruption in [None, Some(egui::Event::PointerGone), Some(egui::Event::WindowFocused(false))] {
+            let ctx = egui::Context::default();
+            let mut app = row_drag_scene(&ctx);
+            let from = row_of(&app, &threads::billing());
+            let to = head_of(&app, &threads::fix());
+            keys(&ctx, &mut app, vec![button(from, true)]);
+            keys(&ctx, &mut app, vec![egui::Event::PointerMoved(to)]);
+            assert!(app.ui.drag.is_some());
+            if let Some(event) = interruption {
+                keys(&ctx, &mut app, vec![event]);
+                assert!(app.ui.drag.is_none() && ctx.dragged_id().is_none());
+                keys(&ctx, &mut app, vec![button(to, false)]);
+            }
+            let next = row_of(&app, &threads::search());
+            keys(&ctx, &mut app, vec![button(next, true), button(next, false)]);
+            assert!(app.ui.drag.is_none() && app.ui.move_dialog.is_none());
+            assert_eq!(app.client.state.selected_thread(), Some(&threads::search()));
+            assert!(app.demo.as_ref().unwrap().requests().iter().all(|(_, m, _)| m != "thread/move"));
+        }
+    }
+
+    #[test]
+    fn dragging_a_row_onto_another_projects_header_sends_thread_move_with_an_undo() {
+        let ctx = egui::Context::default();
+        let mut app = row_drag_scene(&ctx);
         let hub = app.demo.clone().unwrap();
         let billing = threads::billing();
         let hird = app.client.state.project_of(&threads::fix()).map(|p| p.wire_id.clone()).expect("hird on devbox");

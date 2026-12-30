@@ -2108,7 +2108,7 @@ fn drag_overlay(ui: &egui::Ui, app: &mut HirdApp, secs: &[Section], tint: &egui:
     if forced {
         return;
     }
-    if ctx.input(|i| !i.pointer.any_down()) {
+    if ctx.input(|i| i.pointer.primary_released()) {
         app.ui.drag = None;
         if let hird_core::moving::Drop::Move { keys, to, label, confirm } = verdict {
             if confirm {
@@ -2272,7 +2272,10 @@ pub(crate) fn thread_row(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, row:
     // worktree level; an archived one cannot move.
     let draggable = hird_core::moving::can_drag(app.ui.grouping) && !row.archived;
     let resp = ux::interact(ui, rect, id, if draggable { Sense::click_and_drag() } else { Sense::click() });
-    if draggable && resp.drag_started() {
+    if draggable && resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed() && !i.any_touches()) {
+        crate::input_queue::begin_row_press(ui.ctx());
+    }
+    if draggable && resp.dragged() && resp.drag_started_by(egui::PointerButton::Primary) {
         let keys = if app.ui.list_sel.len() >= 2 && app.ui.list_sel.contains(&row.key) { app.ui.list_sel.in_order(&app.ui.list_order) } else { vec![row.key.clone()] };
         app.ui.drag = Some(crate::app::DragRows { keys, force_over: None });
         app.ui.menu = None;
