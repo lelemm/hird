@@ -131,6 +131,9 @@ pub(crate) struct InputQueue {
     pressed: Option<Rect>,
     /// A press was delivered and its release has not been.
     held: bool,
+    /// A mouse press on a thread row stays a click until the pointer moves.
+    row_press: bool,
+    restore_click_duration: Option<f64>,
     /// The exit guard swallowed a press: its release goes too.
     swallow_release: bool,
     /// That press expired (it was made over another opening): so does its release.
@@ -189,6 +192,11 @@ pub(crate) fn on(ctx: &egui::Context) -> Shared {
     ctx.data_mut(|d| d.insert_temp(queue_key(), q.clone()));
     ctx.add_plugin(Deliver { q: q.clone() });
     q
+}
+
+/// Keep egui's own hit testing and movement threshold, even for a delayed mouse-up.
+pub(crate) fn begin_row_press(ctx: &egui::Context) {
+    on(ctx).lock().expect("the input queue").row_press = true;
 }
 
 impl InputQueue {
@@ -456,6 +464,12 @@ impl InputQueue {
             }
             let n = segment_len(&self.items);
             self.owner_change |= self.items.iter().take(n).any(|q| transition(&q.event));
+            // A second press without a release (lost capture, e.g. over RDP) must
+            // hit-test afresh. Give egui a pass to forget the old click and drag
+            // owners first, without synthesizing a release that could move a row.
+            if self.row_press && starts_press(&self.items) {
+                return Some((vec![Event::PointerGone], self.items.front().and_then(|q| q.at)));
+            }
             let mut seg: Vec<Queued> = self.items.drain(..n).collect();
             let at = seg.iter().find_map(|q| q.at);
             // A new press belongs to what the frame on screen painted, as keys do: made over an
@@ -636,12 +650,34 @@ impl egui::Plugin for Deliver {
             input.events = events;
             q.delivered = true;
         }
+        if q.row_press {
+            if input.events.contains(&Event::WindowFocused(false)) {
+                input.events.push(Event::PointerGone);
+            }
+            // egui latches these options when it processes this pass's input.
+            q.restore_click_duration = Some(ctx.options_mut(|o| {
+                std::mem::replace(&mut o.input_options.max_click_duration, f64::INFINITY)
+            }));
+        }
         drop(q);
         crate::timeline::route_wheel(ctx, input);
     }
 
     fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
         let mut q = self.q.lock().expect("the input queue");
+        if let Some(duration) = q.restore_click_duration.take() {
+            let ctx = ui.ctx();
+            ctx.options_mut(|o| o.input_options.max_click_duration = duration);
+            if ctx.input(|i| i.pointer.latest_pos().is_none()) {
+                // PointerGone alone deliberately keeps an egui drag alive.
+                ctx.stop_dragging();
+                q.row_press = false;
+                q.held = false;
+                q.pressed_under.clear();
+            } else if ctx.input(|i| !i.pointer.primary_down()) {
+                q.row_press = false;
+            }
+        }
         if q.press_this_pass {
             q.pressed_under = ui.ctx().interaction_snapshot(|s| s.contains_pointer.iter().copied().collect());
         }
